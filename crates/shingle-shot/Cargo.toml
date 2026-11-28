@@ -11,6 +11,8 @@ calloop = { workspace = true, features = ["signals"] }
 calloop-wayland-source = "0.4.1"
 libc = "0.2"
 png = "0.17"
+# Gloomy's and the launcher's version, for Lucide's icons.
+resvg = { version = "0.36", default-features = false }
 rustix = { workspace = true, features = ["pipe"] }
 serde_json.workspace = true
 shingle-config = { path = "../shingle-config" }

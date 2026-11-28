@@ -23,6 +23,7 @@ use crate::{
     text_padding,
   },
   geometry::{Handle, Point, Rect, Scale},
+  icons,
   model::{Model, TextEdit},
   text::Font,
   toolbar::{Button, Toolbar},
@@ -1308,8 +1309,8 @@ fn draw_toolbar(
   }
 }
 
-/// Draws `button`'s icon in its `square`, in a 24-unit grid: white
-/// outlines, as the lock screen and the launcher draw.
+/// Draws `button`'s icon in its `square`: Lucide's outline icon in white,
+/// or for colours and the width a dot in a 24-unit grid.
 fn draw_icon(
   pixmap: &mut Pixmap,
   square: Rect,
@@ -1323,94 +1324,27 @@ fn draw_icon(
   let top = square.y as f32 + (square.height as f32 - 24.0 * unit) / 2.0;
   let transform = Transform::from_row(unit, 0.0, 0.0, unit, left, top);
   let paint = white(if enabled { 0.95 } else { 0.35 }).skia();
+  // Lucide's outline icon, 18 of the button's 30 logical pixels.
+  let side = (square.width as f32 * 0.6).round().max(1.0) as u32;
+  if let Some(icon) = icons::icon(button, side) {
+    let opacity = if enabled { 0.95 } else { 0.35 };
+    pixmap.draw_pixmap(
+      square.x + (square.width - side as i32) / 2,
+      square.y + (square.height - side as i32) / 2,
+      icon.as_ref(),
+      &PixmapPaint {
+        opacity,
+        ..PixmapPaint::default()
+      },
+      Transform::identity(),
+      None,
+    );
+    return;
+  }
   let line = stroke(1.7, LineCap::Round, LineJoin::Round);
   let mut path = PathBuilder::new();
   let mut filled = PathBuilder::new();
   match button {
-    Button::Tool(ScreenshotTool::Move) => {
-      path.move_to(12.0, 3.0);
-      path.line_to(12.0, 21.0);
-      path.move_to(3.0, 12.0);
-      path.line_to(21.0, 12.0);
-      for (x, y, dx, dy) in [
-        (12.0, 3.0, 1.0, 0.0),
-        (12.0, 21.0, 1.0, 0.0),
-        (3.0, 12.0, 0.0, 1.0),
-        (21.0, 12.0, 0.0, 1.0),
-      ] {
-        let (inward_x, inward_y) = ((12.0 - x) / 9.0, (12.0 - y) / 9.0);
-        path.move_to(
-          x + 3.0 * inward_x - 3.0 * dx,
-          y + 3.0 * inward_y - 3.0 * dy,
-        );
-        path.line_to(x, y);
-        path.line_to(
-          x + 3.0 * inward_x + 3.0 * dx,
-          y + 3.0 * inward_y + 3.0 * dy,
-        );
-      }
-    }
-    Button::Tool(ScreenshotTool::Pen) => {
-      path.move_to(4.0, 20.0);
-      path.line_to(5.0, 15.5);
-      path.line_to(16.0, 4.5);
-      path.line_to(19.5, 8.0);
-      path.line_to(8.5, 19.0);
-      path.close();
-      path.move_to(13.5, 7.0);
-      path.line_to(17.0, 10.5);
-    }
-    Button::Tool(ScreenshotTool::Box) => {
-      if let Some(shape) = rounded(4.0, 6.0, 16.0, 12.0, 1.5) {
-        path.push_path(&shape);
-      }
-    }
-    Button::Tool(ScreenshotTool::Arrow) => {
-      path.move_to(5.0, 19.0);
-      path.line_to(18.0, 6.0);
-      path.move_to(10.0, 6.0);
-      path.line_to(18.0, 6.0);
-      path.line_to(18.0, 14.0);
-    }
-    Button::Tool(ScreenshotTool::Text) => {
-      path.move_to(6.0, 7.0);
-      path.line_to(6.0, 5.0);
-      path.line_to(18.0, 5.0);
-      path.line_to(18.0, 7.0);
-      path.move_to(12.0, 5.0);
-      path.line_to(12.0, 19.0);
-      path.move_to(9.5, 19.0);
-      path.line_to(14.5, 19.0);
-    }
-    Button::Tool(ScreenshotTool::Highlighter) => {
-      path.move_to(9.0, 15.0);
-      path.line_to(16.0, 4.0);
-      path.line_to(20.0, 6.5);
-      path.line_to(13.0, 17.5);
-      path.close();
-      path.move_to(9.0, 15.0);
-      path.line_to(7.5, 18.5);
-      path.line_to(11.0, 18.5);
-      path.line_to(13.0, 17.5);
-      path.move_to(4.0, 21.0);
-      path.line_to(20.0, 21.0);
-    }
-    Button::Tool(ScreenshotTool::Pixelate) => {
-      for row in 0..3 {
-        for column in 0..3 {
-          let x = 5.0 + column as f32 * 5.0;
-          let y = 5.0 + row as f32 * 5.0;
-          let Some(rect) = SkiaRect::from_xywh(x, y, 4.5, 4.5) else {
-            continue;
-          };
-          if (row + column) % 2 == 0 {
-            filled.push_rect(rect);
-          } else {
-            path.push_rect(rect);
-          }
-        }
-      }
-    }
     Button::Colour(index) => {
       let colour = model.colours.get(index).copied().unwrap_or(Colour::WHITE);
       if let Some(circle) = PathBuilder::from_circle(12.0, 12.0, 6.5) {
@@ -1445,37 +1379,7 @@ fn draw_icon(
         path.push_path(&ring);
       }
     }
-    Button::Undo | Button::Redo => {
-      let flip = matches!(button, Button::Redo);
-      let x = |value: f32| if flip { 24.0 - value } else { value };
-      path.move_to(x(9.0), 5.0);
-      path.line_to(x(4.5), 9.5);
-      path.line_to(x(9.0), 14.0);
-      path.move_to(x(4.5), 9.5);
-      path.line_to(x(14.0), 9.5);
-      path.cubic_to(x(23.0), 9.5, x(23.0), 20.0, x(14.0), 20.0);
-      path.line_to(x(9.0), 20.0);
-    }
-    Button::Copy => {
-      if let Some(back) = rounded(8.0, 3.5, 12.0, 13.0, 2.0) {
-        path.push_path(&back);
-      }
-      path.move_to(5.0, 8.0);
-      path.line_to(5.0, 19.0);
-      path.quad_to(5.0, 20.5, 6.5, 20.5);
-      path.line_to(15.0, 20.5);
-    }
-    Button::Save => {
-      path.move_to(12.0, 4.0);
-      path.line_to(12.0, 15.0);
-      path.move_to(7.5, 10.5);
-      path.line_to(12.0, 15.0);
-      path.line_to(16.5, 10.5);
-      path.move_to(4.5, 15.0);
-      path.line_to(4.5, 19.5);
-      path.line_to(19.5, 19.5);
-      path.line_to(19.5, 15.0);
-    }
+    _ => {}
   }
   if let Some(path) = path.finish() {
     pixmap.stroke_path(&path, &paint, &line, transform, None);

@@ -3389,6 +3389,7 @@ dependencies = [
  "calloop-wayland-source 0.4.1",
  "libc",
  "png 0.17.16",
+ "resvg",
  "rustix 1.1.6",
  "serde_json",
  "shingle-config",
