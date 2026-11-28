@@ -282,6 +282,9 @@ pub struct Xwm<C: XConnection> {
   selections: Selections,
   /// The drag and drop bridge.
   dnd: dnd::Dnd,
+  /// An event [`Xwm::has_pending_events`] took from the connection's
+  /// buffer, which [`Xwm::dispatch`] handles first.
+  read_ahead: Option<Event>,
 }
 
 impl<C: XConnection> Xwm<C> {
@@ -385,6 +388,7 @@ impl<C: XConnection> Xwm<C> {
       warned_surface_id: false,
       selections: Selections::default(),
       dnd: dnd::Dnd::default(),
+      read_ahead: None,
     })
   }
 
@@ -397,10 +401,30 @@ impl<C: XConnection> Xwm<C> {
   /// unusable.
   pub fn dispatch(&mut self) -> Result<Vec<XwmEvent>, XwmError> {
     let mut events = Vec::new();
+    if let Some(event) = self.read_ahead.take() {
+      self.handle(event, &mut events)?;
+    }
     while let Some(event) = self.connection.poll_for_event()? {
       self.handle(event, &mut events)?;
     }
     Ok(events)
+  }
+
+  /// Whether events wait that the connection's descriptor does not
+  /// announce. x11rb reads events while it waits for a reply and keeps
+  /// them in its buffer, which leaves the socket drained, so a loop
+  /// sleeping on the socket would not see them until something else woke
+  /// it. This takes one of them out of the buffer to look, which
+  /// [`Xwm::dispatch`] handles first.
+  ///
+  /// # Errors
+  ///
+  /// When the connection failed or closed.
+  pub fn has_pending_events(&mut self) -> Result<bool, XwmError> {
+    if self.read_ahead.is_none() {
+      self.read_ahead = self.connection.poll_for_event()?;
+    }
+    Ok(self.read_ahead.is_some())
   }
 
   /// Handles one event.

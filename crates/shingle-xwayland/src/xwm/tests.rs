@@ -568,6 +568,42 @@ fn dispatch_drains_events_and_reports_errors() {
   assert!(xwm.dispatch().is_err());
 }
 
+// Events x11rb read ahead leave the socket drained; the window manager
+// reports them, and the event it took out to look is handled first.
+#[test]
+fn events_read_ahead_are_reported_and_handled_in_order() {
+  let mut xwm = Xwm::start(Recording::default()).unwrap();
+  assert!(!xwm.has_pending_events().unwrap());
+  let error = |sequence| {
+    Event::Error(X11Error {
+      error_kind: x11rb::protocol::ErrorKind::Value,
+      error_code: 2,
+      sequence,
+      bad_value: 0x42,
+      minor_opcode: 0,
+      major_opcode: 12,
+      extension_name: None,
+      request_name: Some(if sequence == 1 { "First" } else { "Second" }),
+    })
+  };
+  xwm.connection.events.push_back(Ok(error(1)));
+  xwm.connection.events.push_back(Ok(error(2)));
+  assert!(xwm.has_pending_events().unwrap());
+  // Asking again takes nothing more out.
+  assert!(xwm.has_pending_events().unwrap());
+  assert_eq!(xwm.connection.events.len(), 1);
+  let events = xwm.dispatch().unwrap();
+  let failed = events
+    .iter()
+    .map(|event| match event {
+      XwmEvent::RequestFailed(text) => text.contains("First"),
+      _ => false,
+    })
+    .collect::<Vec<_>>();
+  assert_eq!(failed, [true, false]);
+  assert!(!xwm.has_pending_events().unwrap());
+}
+
 /// A started window manager with its bring-up requests cleared.
 fn started() -> Xwm<Recording> {
   let mut xwm = Xwm::start(Recording::default()).unwrap();
