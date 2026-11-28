@@ -765,14 +765,15 @@ def all_checks():
   colours (colour_checks.py) and of focus after a minimize
   (focus_checks.py), the rehearsal of a real wayfire.ini
   (rehearsal_checks.py), the time to first frame of new windows
-  (first_frame_checks.py) and views straddling two workspaces
-  (straddle_checks.py)."""
+  (first_frame_checks.py), views straddling two workspaces
+  (straddle_checks.py) and Expo's look and float (expo_checks.py)."""
   import animate_checks
   import app_checks
   import colour_checks
   import decoration_checks
   import drag_icon_checks
   import dmabuf_checks
+  import expo_checks
   import first_frame_checks
   import focus_checks
   import launcher_checks
@@ -796,7 +797,8 @@ def all_checks():
           **screencast_checks.CHECKS, **launcher_checks.CHECKS,
           **lock_checks.CHECKS, **rehearsal_checks.CHECKS,
           **animate_checks.CHECKS, **first_frame_checks.CHECKS,
-          **straddle_checks.CHECKS, **app_checks.CHECKS}
+          **straddle_checks.CHECKS, **expo_checks.CHECKS,
+          **app_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
   """Runs the check `groups` in order; returns 0 when all passed."""

@@ -34,7 +34,7 @@ namespaces:
                nested-clipboard|screencast|image-copy-capture|
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
-               first-frame|straddle|apps|
+               first-frame|straddle|expo|apps|
                app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -129,6 +129,13 @@ across a workspace's edge and captures it on both workspaces, during
 vswitch's slide with its gap between the two parts and in Expo's two
 cells, clicks the part on the neighbour through STIPC and compares the
 captures outside the slide and the focus with headless Wayfire.
+`--checks expo` (expo_checks.py) records every frame of offscreen
+Shingle around Expo, with the core background blue and Expo's magenta:
+no border around the cells, the selected one brighter, the cells
+floating slightly in 3D on every refresh and moving by at most a pixel
+a frame, the zoom out starting and the zoom in ending on the flat
+workspace, a click on a floating cell, and `[expo] float_enabled =
+false` drawing the flat layout without further frames.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -149,7 +156,7 @@ test_drag_icon_checks.py, test_resize_checks.py,
 test_nested_clipboard_checks.py, test_screencast_checks.py,
 test_app_checks.py, test_animate_checks.py, test_lock_checks.py,
 test_rehearsal_checks.py, test_first_frame_checks.py,
-test_straddle_checks.py).
+test_straddle_checks.py, test_expo_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -195,8 +202,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # drag_icon_checks.GROUPS, resize_checks.GROUPS,
 # nested_clipboard_checks.GROUPS, screencast_checks.GROUPS,
 # launcher_checks.GROUPS, animate_checks.GROUPS, lock_checks.GROUPS,
-# rehearsal_checks.GROUPS, first_frame_checks.GROUPS and
-# straddle_checks.GROUPS, kept here so
+# rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
+# straddle_checks.GROUPS and expo_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -207,7 +214,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'resize-nested', 'nested-clipboard', 'screencast',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
-                'first-frame', 'straddle') + APP_GROUPS
+                'first-frame', 'straddle', 'expo') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.

@@ -61,6 +61,8 @@ duration = 0
 offset = 40
 background = 1.0 0.0 1.0 1.0
 inactive_brightness = 1.0
+# Flat, so that the rows measured are where the layout puts them.
+float_enabled = false
 """
 WAYFIRE_INI = """[core]
 plugins = ipc ipc-rules stipc vswitch move place
