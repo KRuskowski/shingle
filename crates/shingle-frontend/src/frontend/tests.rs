@@ -32,6 +32,7 @@ use super::{Frontend, drag::DragState, switcher::SwitcherKind};
 mod captures;
 mod colours;
 mod cursor;
+mod expo;
 mod frames;
 mod lock;
 mod outputs;

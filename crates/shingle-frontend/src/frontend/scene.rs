@@ -502,9 +502,15 @@ impl Frontend {
       renderer.set_gamma_ramp(self.compositor.gamma_ramp_of(output))?;
       renderer.set_inversion(self.inverted, self.invert_preserve_hue);
       let mut snapshots = if expo_here {
-        self.with_subsurfaces(
+        // Each workspace of Expo's wall shows the output's layers, as
+        // Wayfire's workspace streams do: the background and bottom
+        // layers below the windows, the top and overlay layers above.
+        let mut all = self.compositor.layer_surfaces_on(output, false);
+        all.extend(self.with_subsurfaces(
           self.compositor.scale_surfaces_on(output, true, false),
-        )
+        ));
+        all.extend(self.compositor.layer_surfaces_on(output, true));
+        all
       } else {
         self.compositor.visible_surfaces_on(output)
       };
@@ -759,10 +765,10 @@ impl Frontend {
       scene.animations.retain(|id, _| drawn.contains(id));
       let switcher = self.switcher_view.as_ref().filter(|_| switcher_here);
       // Expo's cells as drawn now, which cut the thumbnails.
-      let expo_cells = expo_here
+      let expo_state = expo_here
         .then(|| self.expo.as_ref().or(self.expo_exit.as_ref()))
-        .flatten()
-        .map(|state| state.cells_at(now, expo_timing));
+        .flatten();
+      let expo_cells = expo_state.map(|state| state.cells_at(now, expo_timing));
       // A window being moved is drawn whole, over the workspaces.
       let moved = match &self.drag {
         Some(DragState::Move { source, .. }) => Some(*source),
@@ -1019,6 +1025,24 @@ impl Frontend {
                 copies = crate::straddle::expo_copies(cells, rect, overlapped);
               }
             }
+            // A layer surface is drawn in every workspace's cell, scaled
+            // with its workspace and dimmed with it.
+            if snapshot.layer.is_some()
+              && let Some(state) = expo_state
+              && let Some(cells) = &expo_cells
+            {
+              let transition = Timing::circle(Duration::from_millis(
+                self.expo_config.transition_length_ms,
+              ));
+              tiles = crate::expo::layer_copies(&tiles, rect, cells, |cell| {
+                state.brightness(
+                  cell,
+                  now,
+                  transition,
+                  self.expo_config.inactive_brightness,
+                )
+              });
+            }
             if let Some(window) = window
               && let Some(transition) = &scene.workspace_transition
               && let Ok(info) = self.compositor.core().window_info(window)
@@ -1208,22 +1232,28 @@ impl Frontend {
       let transition = Timing::circle(Duration::from_millis(
         self.expo_config.transition_length_ms,
       ));
-      let mut cells = Vec::new();
-      for (index, cell) in state.cells_at(now, duration).iter().enumerate() {
-        let brightness = state.brightness(
-          index,
-          now,
-          transition,
-          self.expo_config.inactive_brightness,
-        );
-        let border = [0.8 * brightness; 4];
-        cells.extend(preview_tiles(
-          *cell,
-          srgb_fill(self.expo_config.background),
-          border,
-          2,
-        ));
-      }
+      // Each workspace is cleared to the core background colour and
+      // dimmed when it is not selected, as Wayfire's workspace streams
+      // and expo draw it, without a border; `[expo] background` shows
+      // around and between the cells.
+      let mut cells = state
+        .cells_at(now, duration)
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| {
+          let brightness = state.brightness(
+            index,
+            now,
+            transition,
+            self.expo_config.inactive_brightness,
+          );
+          let mut fill = srgb_fill(self.background_color);
+          for component in &mut fill[..3] {
+            *component *= brightness;
+          }
+          RenderTile::solid(*cell, fill)
+        })
+        .collect::<Vec<_>>();
       cells.append(&mut tiles);
       tiles = cells;
     }

@@ -1,6 +1,6 @@
 //! Configured colours are drawn as the bytes Wayfire writes for them
 //! (crates/shingle-render/src/color.rs): the background, Expo's
-//! background and the drop preview, on the GPU.
+//! background and its cells and the drop preview, on the GPU.
 
 use shingle_render::srgb_fill;
 
@@ -42,17 +42,35 @@ fn expos_background_is_drawn_as_its_bytes() {
   };
   let mut config = config();
   config.expo.background = colour();
+  // An empty workspace shows the core background, undimmed here.
+  config.background_color = [0.6, 0.2, 0.4, 1.0];
+  config.expo.inactive_brightness = 1.0;
   let mut fixture = Fixture::new(config);
   fixture.window("alpha");
   fixture.tap(KEY_E, &[KEY_LEFTMETA]);
   let empty = fixture.frontend.expo.as_ref().expect("Expo is open").cells[2];
-  // Around the cells, and inside an empty workspace's cell.
+  // Around the cells.
   assert_eq!(fixture.pixel(&mut target, 0, 0), BYTES);
+  let core = (153, 51, 102);
   let centre = (
     empty.x + empty.width as i32 / 2,
     empty.y + empty.height as i32 / 2,
   );
-  assert_eq!(fixture.pixel(&mut target, centre.0, centre.1), BYTES);
+  assert_eq!(fixture.pixel(&mut target, centre.0, centre.1), core);
+  // Up to its edges, without a border: Wayfire's expo draws none.
+  let (right, bottom) = (
+    empty.x + empty.width as i32 - 1,
+    empty.y + empty.height as i32 - 1,
+  );
+  for (x, y) in [
+    (empty.x, centre.1),
+    (right, centre.1),
+    (centre.0, empty.y),
+    (centre.0, bottom),
+  ] {
+    assert_eq!(fixture.pixel(&mut target, x, y), core, "at {x}, {y}");
+  }
+  assert_eq!(fixture.pixel(&mut target, empty.x - 1, centre.1), BYTES);
 }
 
 #[test]

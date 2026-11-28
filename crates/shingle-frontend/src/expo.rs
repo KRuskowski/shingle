@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Instant};
 
 use shingle::Direction;
 use shingle_core::{Rect, WindowId};
-use shingle_render::RenderRect;
+use shingle_render::{RenderRect, RenderTile};
 
 use crate::animate::Timing;
 
@@ -92,12 +92,9 @@ impl ExpoState {
     timing: Timing,
   ) -> bool {
     let cells = self.cells_at(now, timing);
-    let Some(selected) = cells.iter().position(|cell| {
-      x >= f64::from(cell.x)
-        && y >= f64::from(cell.y)
-        && x < f64::from(cell.x) + f64::from(cell.width)
-        && y < f64::from(cell.y) + f64::from(cell.height)
-    }) else {
+    let Some(selected) =
+      cells.iter().position(|cell| rect_contains(*cell, x, y))
+    else {
       return false;
     };
     self.set_selected(selected, now);
@@ -363,6 +360,41 @@ pub fn workspace_scaled(
   }
 }
 
+/// The tiles of a layer surface, drawn on `output`, as Expo draws them in
+/// every workspace's cell of `cells`: scaled into the cell with its
+/// workspace ([`workspace_scaled`]), cut to it and dimmed by
+/// `brightness` of the cell's index.
+pub fn layer_copies<'a>(
+  tiles: &[RenderTile<'a>],
+  output: Rect,
+  cells: &[RenderRect],
+  brightness: impl Fn(usize) -> f32,
+) -> Vec<RenderTile<'a>> {
+  let wall = RenderRect {
+    x: output.x,
+    y: output.y,
+    width: output.width,
+    height: output.height,
+  };
+  let mut copies = Vec::with_capacity(tiles.len() * cells.len());
+  for (index, cell) in cells.iter().enumerate() {
+    let brightness = brightness(index);
+    for tile in tiles {
+      let mut copy = tile.clone();
+      copy.geometry = workspace_scaled(tile.geometry, wall, *cell);
+      copy.crop(*cell);
+      if copy.geometry.width == 0 || copy.geometry.height == 0 {
+        continue;
+      }
+      for component in &mut copy.color[..3] {
+        *component *= brightness;
+      }
+      copies.push(copy);
+    }
+  }
+  copies
+}
+
 /// Interpolates renderer-only rectangles without changing client geometry.
 pub fn interpolate_rect(
   origin: RenderRect,
@@ -574,6 +606,59 @@ mod tests {
       workspace_scaled(rect(1900, 100, 200, 100), wall, cell),
       rect(960, 60, 100, 50)
     );
+  }
+
+  #[test]
+  fn a_layer_is_drawn_in_every_cell_scaled_cut_and_dimmed() {
+    let output = Rect::new(0, 0, 1000, 500);
+    let cells = [
+      RenderRect {
+        x: 10,
+        y: 10,
+        width: 485,
+        height: 240,
+      },
+      RenderRect {
+        x: 505,
+        y: 10,
+        width: 485,
+        height: 240,
+      },
+    ];
+    // A wallpaper over the whole output and a panel along its top, the
+    // panel hanging 10 pixels over the left edge.
+    let tiles = [
+      RenderTile::solid(
+        RenderRect {
+          x: 0,
+          y: 0,
+          width: 1000,
+          height: 500,
+        },
+        [1.0; 4],
+      ),
+      RenderTile::solid(
+        RenderRect {
+          x: -10,
+          y: 0,
+          width: 210,
+          height: 40,
+        },
+        [1.0; 4],
+      ),
+    ];
+    let copies = layer_copies(&tiles, output, &cells, |cell| [1.0, 0.5][cell]);
+    assert_eq!(copies.len(), 4);
+    assert_eq!(copies[0].geometry, cells[0]);
+    assert_eq!(copies[2].geometry, cells[1]);
+    // Cut at the cell's left edge, 97 of its 102 drawn pixels left.
+    assert_eq!(copies[1].geometry.x, 10);
+    assert_eq!(copies[1].geometry.width, 97);
+    assert_eq!(copies[1].geometry.height, 19);
+    assert!((copies[1].uv[0] - 5.0 / 102.0).abs() < 1e-6);
+    // Dimmed in the unselected cell, alpha kept.
+    assert_eq!(copies[0].color, [1.0; 4]);
+    assert_eq!(copies[3].color, [0.5, 0.5, 0.5, 1.0]);
   }
 
   #[test]
