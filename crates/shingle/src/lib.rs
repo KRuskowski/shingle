@@ -48,6 +48,7 @@ mod alpha_modifier;
 mod buffer;
 mod buffer_lock;
 mod capture;
+mod children;
 mod clock;
 mod commit_queue;
 mod commit_timing;
@@ -113,6 +114,7 @@ pub mod trace;
 mod viewport;
 mod virtual_keyboard;
 mod virtual_pointer;
+mod wake;
 mod wayfire_shell;
 #[cfg(test)]
 mod wayland_pins;
@@ -1286,6 +1288,9 @@ pub struct Compositor {
   security_listeners: HashMap<u64, security_context::SecurityListener>,
   ipc: Option<ipc::IpcServer>,
   xwayland: Option<xwayland::Xwayland>,
+  /// The X window manager held events x11rb read ahead at the end of the
+  /// last turn, which no descriptor announces.
+  xwm_read_ahead: bool,
 }
 
 impl Compositor {
@@ -1373,17 +1378,26 @@ impl Compositor {
         },
       )
       .map_err(|error| Error::EventLoop(error.to_string()))?;
-    // The housekeeping tick (idle timeouts, IPC) is a timerfd rather than a
-    // calloop timer. calloop keeps timers in its poll timeout, which would
-    // not make the epoll descriptor readable for a backend polling it
-    // through `AsFd`.
+    // The compositor's own deadlines (idle timeouts and the rest, see
+    // `wake`) wake the loop through a one-shot timerfd that each turn
+    // arms for the next one; nothing due leaves it disarmed. It is a
+    // timerfd rather than a calloop timer: calloop keeps timers in its
+    // poll timeout, which would not make the epoll descriptor readable
+    // for a backend polling it through `AsFd`.
+    let wake_timer = one_shot_timer()?;
+    state.wake_timer = Some(wake::WakeTimer::new(
+      wake_timer
+        .try_clone()
+        .map_err(|error| Error::EventLoop(error.to_string()))?,
+    ));
     handle
       .insert_source(
-        Generic::new(tick_timer()?, Interest::READ, Mode::Level),
-        |_, timer, state| {
-          let mut expirations = [0; 8];
-          let _ = rustix::io::read(timer.as_fd(), &mut expirations);
-          state.idle_pending = true;
+        Generic::new(wake_timer, Interest::READ, Mode::Level),
+        |_, timer, state: &mut CompositorState| {
+          wake::drain_timer(timer.as_fd());
+          if let Some(wake) = &mut state.wake_timer {
+            wake.fired();
+          }
           Ok(PostAction::Continue)
         },
       )
@@ -1423,6 +1437,7 @@ impl Compositor {
       security_listeners: HashMap::new(),
       ipc: None,
       xwayland,
+      xwm_read_ahead: false,
     };
     // An eager Xwayland starts here, before the host launches any client.
     if let Some(xwayland) = &mut compositor.xwayland {
@@ -1560,8 +1575,9 @@ impl Compositor {
     &self.state.core
   }
 
-  /// The idle, lock and DPMS state machine. Its timeouts advance on the 50 ms
-  /// housekeeping tick.
+  /// The idle, lock and DPMS state machine. Its timeouts fire in the turn
+  /// the compositor's wake timer starts when the next one falls due
+  /// ([`Compositor::next_deadline`]).
   pub fn idle(&self) -> &IdleCoordinator {
     &self.state.idle
   }
@@ -1589,7 +1605,8 @@ impl Compositor {
   }
 
   /// Runs one turn of the event loop, waiting up to `timeout` (`None` blocks)
-  /// for client requests, connections, signals or the housekeeping tick, then
+  /// for client requests, connections, signals, children or the compositor's
+  /// next deadline ([`Compositor::next_deadline`]), then
   /// dispatches clients, serves IPC, advances idle timers and flushes replies.
   /// Returns the number of client requests dispatched.
   ///
@@ -1609,7 +1626,6 @@ impl Compositor {
     // changed.
     let events_before = self.state.events.len();
     output::restore(&mut self.state);
-    self.state.reap_ipc_children();
     // Left unflushed, what was sent since the last turn, such as frame
     // callbacks, would wait out the timeout.
     self.state.buffer_releases.flush();
@@ -1623,6 +1639,8 @@ impl Compositor {
       .event_loop
       .dispatch(timeout, &mut self.state)
       .map_err(|error| Error::EventLoop(error.to_string()))?;
+    // A child that exited woke this turn through its pidfd.
+    self.state.children.reap();
     if self.state.accept_pending {
       self.state.accept_pending = false;
       self.accept_clients()?;
@@ -1677,6 +1695,7 @@ impl Compositor {
     shell::flush_configures(&mut self.state);
     self.state.buffer_releases.flush();
     self.display.flush_clients()?;
+    self.arm_wake_timer();
     // Without a frontend STIPC input went to the clients in this turn.
     if !self.state.stipc_key_events
       && !self.state.stipc_pointer_events
@@ -1694,12 +1713,91 @@ impl Compositor {
   /// as the one before, as with Wayfire, which answers STIPC after the
   /// input went out.
   pub fn flush_clients(&mut self) {
+    // Buffers whose last lock went since the turn, such as those of a
+    // frame drawn after it, are released before the loop sleeps.
+    self.state.buffer_releases.flush();
     // Flushing every client skips the ones that fail; their next dispatch
     // drops them.
     let _ = self.display.flush_clients();
     if let Some(ipc) = &mut self.ipc {
       ipc.flush_held();
     }
+  }
+
+  /// The earliest time at which the compositor has work of its own: an
+  /// idle, lock or DPMS timeout, an `ext-idle-notify` timeout, the removal
+  /// of a retired output global, the X drop timeout, or at once for X
+  /// events x11rb read ahead. `None` when nothing is due until a client,
+  /// IPC, a signal or a child wakes the loop. The event loop's descriptor
+  /// becomes readable at this time by itself, so a backend polling it need
+  /// not wake for it; it is here for hosts that compute their own sleep
+  /// and for tests.
+  pub fn next_deadline(&self) -> Option<std::time::Instant> {
+    wake::next_deadline(&self.state, self.xwm_read_ahead)
+  }
+
+  /// Arms the wake timer for [`Compositor::next_deadline`], at the end of
+  /// a turn, and watches the children added during it.
+  fn arm_wake_timer(&mut self) {
+    self.state.children.watch(&self.event_loop.handle());
+    self.xwm_read_ahead = self
+      .xwayland
+      .as_mut()
+      .is_some_and(xwayland::Xwayland::has_pending_events);
+    let deadline = self.next_deadline();
+    if let Some(timer) = &mut self.state.wake_timer {
+      timer.arm(deadline, std::time::Instant::now());
+    }
+  }
+
+  /// Takes `child`, a process the host started, such as a session client
+  /// or a command of a key binding, and reaps it when it exits: its pidfd
+  /// wakes the event loop, so that no zombie waits for a later turn.
+  pub fn adopt_child(&mut self, child: std::process::Child) {
+    self.state.children.push(child);
+    self.state.children.watch(&self.event_loop.handle());
+  }
+
+  /// How many children ([`Compositor::adopt_child`], IPC's commands) were
+  /// not reaped yet.
+  pub fn child_count(&self) -> usize {
+    self.state.children.len()
+  }
+
+  /// Adds `fd` to the event loop, so that the loop's descriptor becomes
+  /// readable when `fd` is, and calls `on_readable` with it in that turn's
+  /// dispatch. `on_readable` must read what made `fd` readable (or the
+  /// host must, before its next wait), since the source is level
+  /// triggered and would wake the loop again at once otherwise. It is how
+  /// a host's own descriptors, such as the config watcher's inotify or
+  /// nested's connection to the host clipboard, wake a backend that
+  /// sleeps on the compositor's descriptor alone.
+  ///
+  /// # Errors
+  ///
+  /// [`Error::EventLoop`] when the loop refuses the descriptor.
+  pub fn watch_fd(
+    &mut self,
+    fd: OwnedFd,
+    mut on_readable: impl FnMut(BorrowedFd<'_>) + 'static,
+  ) -> Result<FdWatch, Error> {
+    self
+      .event_loop
+      .handle()
+      .insert_source(
+        Generic::new(fd, Interest::READ, Mode::Level),
+        move |_, fd, _| {
+          on_readable(fd.as_fd());
+          Ok(PostAction::Continue)
+        },
+      )
+      .map(FdWatch)
+      .map_err(|error| Error::EventLoop(error.to_string()))
+  }
+
+  /// Removes a descriptor [`Compositor::watch_fd`] added, and closes it.
+  pub fn unwatch_fd(&mut self, watch: FdWatch) {
+    self.event_loop.handle().remove(watch.0);
   }
 
   /// [`Compositor::poll`] without waiting; call it whenever the [`AsFd`]
@@ -1805,6 +1903,36 @@ impl Compositor {
     commit_timing::has_pending(&self.state) || fifo::has_pending(&self.state)
   }
 
+  /// Whether a frame now would give a client something: a constrained
+  /// update waits for one ([`Compositor::needs_frame`]), presentation
+  /// feedback waits to be presented or discarded, or a surface shown on
+  /// an output that is not dark waits for its frame callback. Callbacks
+  /// of hidden surfaces wait for the surface to show, as with
+  /// [`Compositor::frame_presented`]. A host that draws nothing, such as
+  /// headless, reports frames only while this holds, so that an idle
+  /// compositor does not wake at the refresh rate.
+  pub fn frame_wanted(&self) -> bool {
+    if self.needs_frame() || self.state.presentation.pending() > 0 {
+      return true;
+    }
+    if self.state.frame_callbacks.is_empty() {
+      return false;
+    }
+    let shown = self
+      .state
+      .outputs
+      .iter()
+      .filter(|output| !output.dark)
+      .flat_map(|output| self.state.visible_surfaces_on(&output.id))
+      .map(|surface| surface.id)
+      .collect::<std::collections::HashSet<_>>();
+    self
+      .state
+      .frame_callbacks
+      .iter()
+      .any(|callback| shown.contains(&callback.surface))
+  }
+
   /// Polls until [`Compositor::shutdown_requested`], for hosts that draw
   /// nothing, such as the `shingle --headless` binary. Nothing drains the
   /// events, so they accumulate.
@@ -1813,6 +1941,11 @@ impl Compositor {
       self.poll(None)?;
     }
     Ok(())
+  }
+
+  /// Whether events wait for [`Compositor::drain_events`].
+  pub fn has_pending_events(&self) -> bool {
+    !self.state.events.is_empty()
   }
 
   /// Takes the events produced since the last call, oldest first. The window
@@ -4383,6 +4516,11 @@ impl Compositor {
   }
 }
 
+/// A descriptor in the compositor's event loop, from
+/// [`Compositor::watch_fd`]; [`Compositor::unwatch_fd`] removes it.
+#[derive(Debug)]
+pub struct FdWatch(calloop::RegistrationToken);
+
 impl Drop for Compositor {
   /// Stops the X window manager and Xwayland before the Wayland clients
   /// are destroyed, as Wayfire does on shutdown, then removes the X
@@ -4394,10 +4532,12 @@ impl Drop for Compositor {
 
 /// The event loop's descriptor. It becomes readable whenever
 /// [`Compositor::dispatch_pending`] has work: client requests, new
-/// connections, SIGINT or SIGTERM, and a 50 ms housekeeping tick that runs
-/// idle timeouts and serves IPC clients. A backend with its own event loop
-/// polls this descriptor and calls `dispatch_pending` when it is readable,
-/// instead of calling [`Compositor::poll`] with a timeout.
+/// connections, IPC, SIGINT or SIGTERM, exited children, descriptors
+/// added with [`Compositor::watch_fd`], and a one-shot timer armed at the
+/// end of each turn for [`Compositor::next_deadline`]. Nothing wakes it on
+/// a fixed tick, so an idle compositor sleeps. A backend with its own
+/// event loop polls this descriptor and calls `dispatch_pending` when it
+/// is readable, instead of calling [`Compositor::poll`] with a timeout.
 impl AsFd for Compositor {
   fn as_fd(&self) -> BorrowedFd<'_> {
     self.event_loop.as_fd()
@@ -4414,33 +4554,6 @@ fn one_shot_timer() -> Result<OwnedFd, Error> {
     )
     .map_err(std::io::Error::from)?,
   )
-}
-
-/// Creates the timerfd behind the 50 ms housekeeping tick.
-fn tick_timer() -> Result<OwnedFd, Error> {
-  use rustix::time::{
-    Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec,
-    timerfd_create, timerfd_settime,
-  };
-  let timer = timerfd_create(
-    TimerfdClockId::Monotonic,
-    TimerfdFlags::NONBLOCK | TimerfdFlags::CLOEXEC,
-  )
-  .map_err(std::io::Error::from)?;
-  let period = Timespec {
-    tv_sec: 0,
-    tv_nsec: 50_000_000,
-  };
-  timerfd_settime(
-    &timer,
-    TimerfdTimerFlags::empty(),
-    &Itimerspec {
-      it_interval: period,
-      it_value: period,
-    },
-  )
-  .map_err(std::io::Error::from)?;
-  Ok(timer)
 }
 
 pub(crate) fn parse_output_transform(
@@ -4739,7 +4852,7 @@ pub(crate) mod tests {
       &serde_json::json!({"method": "stipc/run", "data": {"cmd": command}}),
     );
     assert_eq!(reply["result"], "ok", "{reply}");
-    let mut child = compositor.state.ipc_children.pop().expect("a child");
+    let mut child = compositor.state.children.pop().expect("a child");
     assert!(child.wait().unwrap().success());
     assert_eq!(
       std::fs::read_to_string(&out).unwrap(),
@@ -5103,8 +5216,8 @@ pub(crate) mod tests {
     assert!(readable(compositor.as_fd(), Duration::ZERO));
   }
 
-  // An IPC request is served in the turn it arrives in, not at the next
-  // housekeeping tick 50 ms later, so the descriptor a backend polls
+  // An IPC request is served in the turn it arrives in, not when
+  // something else next wakes the loop, so the descriptor a backend polls
   // wakes for connections and requests, and stops waking once they are
   // served or the client is gone.
   #[test]
@@ -5113,8 +5226,6 @@ pub(crate) mod tests {
     let (mut compositor, path) = test_compositor();
     let ipc = path.with_extension("ipc");
     compositor.enable_ipc(&ipc).unwrap();
-    // Right after a tick the next one is 50 ms away.
-    assert!(readable(compositor.as_fd(), Duration::from_millis(500)));
     compositor.dispatch_pending().expect("dispatch succeeds");
     let soon = Duration::from_millis(20);
     let mut stream =
@@ -5264,15 +5375,105 @@ pub(crate) mod tests {
     let _ = std::fs::remove_file(path);
   }
 
+  // Nothing wakes an idle compositor: no tick makes the descriptor a
+  // backend sleeps on readable.
   #[test]
-  fn event_loop_fd_is_readable_for_the_housekeeping_tick() {
+  fn an_idle_event_loop_fd_stays_unreadable() {
     let (mut compositor, _) = test_compositor();
     compositor.dispatch_pending().expect("dispatch succeeds");
+    assert_eq!(compositor.next_deadline(), None);
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(300)));
+  }
+
+  // The idle timeout wakes the loop by itself when it falls due, and the
+  // turn it wakes fires it.
+  #[test]
+  fn event_loop_fd_is_readable_when_the_idle_timeout_falls_due() {
+    let timeout = Duration::from_millis(150);
+    let (mut compositor, _) = test_compositor_with(Config {
+      idle: IdleConfig {
+        idle_timeout: Some(timeout),
+        ..IdleConfig::default()
+      },
+      ..Config::default()
+    });
+    compositor.dispatch_pending().expect("dispatch succeeds");
+    let deadline = compositor.next_deadline().expect("the idle timeout");
+    let started = std::time::Instant::now();
+    assert!(deadline <= started + timeout);
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(50)));
+    assert!(readable(compositor.as_fd(), Duration::from_secs(2)));
+    assert!(std::time::Instant::now() + Duration::from_millis(1) >= deadline);
+    compositor.dispatch_pending().expect("dispatch succeeds");
+    let events = compositor.drain_events();
+    assert!(events.iter().any(|event| matches!(event, Event::Idle)));
+    // Fired, it is not due again, and the expiration was consumed, so the
+    // descriptor does not stay readable and spin a backend's loop.
+    assert_eq!(compositor.next_deadline(), None);
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(100)));
+  }
+
+  // A child the host hands over is reaped in the turn its exit wakes.
+  #[test]
+  fn an_adopted_child_wakes_the_loop_when_it_exits() {
+    let (mut compositor, _) = test_compositor();
+    compositor.dispatch_pending().expect("dispatch succeeds");
+    let child = std::process::Command::new("sh")
+      .args(["-c", "exit 0"])
+      .spawn()
+      .expect("sh starts");
+    compositor.adopt_child(child);
+    assert_eq!(compositor.child_count(), 1);
+    assert!(readable(compositor.as_fd(), Duration::from_secs(5)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while compositor.child_count() > 0 && std::time::Instant::now() < deadline {
+      compositor.dispatch_pending().expect("dispatch succeeds");
+    }
+    assert_eq!(compositor.child_count(), 0);
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(50)));
+  }
+
+  // A host's own descriptor wakes the loop and its callback runs in the
+  // turn; once removed it wakes nothing.
+  #[test]
+  fn a_watched_descriptor_wakes_the_loop() {
+    use rustix::event::{EventfdFlags, eventfd};
+    let (mut compositor, _) = test_compositor();
+    compositor.dispatch_pending().expect("dispatch succeeds");
+    let fd = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)
+      .expect("an eventfd");
+    let signal = fd.try_clone().unwrap();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = calls.clone();
+    let watch = compositor
+      .watch_fd(fd, move |fd| {
+        let mut value = [0; 8];
+        let _ = rustix::io::read(fd, &mut value);
+        counted.set(counted.get() + 1);
+      })
+      .expect("the loop takes the eventfd");
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(50)));
+    rustix::io::write(&signal, &1_u64.to_ne_bytes()).unwrap();
     assert!(readable(compositor.as_fd(), Duration::from_millis(500)));
     compositor.dispatch_pending().expect("dispatch succeeds");
-    // Dispatching consumes the expiration, so the descriptor does not stay
-    // readable and spin a backend's loop.
-    assert!(!readable(compositor.as_fd(), Duration::ZERO));
+    assert_eq!(calls.get(), 1);
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(50)));
+    compositor.unwatch_fd(watch);
+    rustix::io::write(&signal, &1_u64.to_ne_bytes()).unwrap();
+    assert!(!readable(compositor.as_fd(), Duration::from_millis(50)));
+  }
+
+  // Headless reports frames only while one is wanted: a shown surface
+  // waits for its callback, and once the frame answered it none is.
+  #[test]
+  fn a_frame_is_wanted_while_a_shown_surface_waits_for_its_callback() {
+    let (mut compositor, path) = test_compositor();
+    assert!(!compositor.frame_wanted());
+    let _client = client_waiting_for_a_frame(&mut compositor, &path);
+    assert!(compositor.frame_wanted());
+    let output = compositor.primary_output();
+    compositor.frame_now(&output);
+    assert!(!compositor.frame_wanted());
   }
 
   // The offscreen backend draws each output that is due in turn, waiting
@@ -5313,9 +5514,6 @@ pub(crate) mod tests {
     let _output = client.bind::<WlOutput>(4);
     client.roundtrip(&mut compositor);
     let socket = client.socket();
-    // Right after a housekeeping tick the next one is 50 ms away, so that
-    // nothing else ends the wait early.
-    assert!(readable(compositor.as_fd(), Duration::from_millis(500)));
     compositor.dispatch_pending().expect("dispatch succeeds");
     compositor.set_output_info(dell_output());
     assert!(

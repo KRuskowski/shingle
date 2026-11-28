@@ -173,12 +173,19 @@ fn a_new_name_replaces_the_output_and_keeps_the_tree() {
   client.roundtrip(&mut compositor);
   assert_eq!(compositor.state.outputs.bound().count(), 1);
   assert_eq!(compositor.state.outputs.retired.len(), 1);
+  // The loop wakes for the removal by itself (crate::wake).
+  let removal = crate::output::retired_deadline(&compositor.state)
+    .expect("the removal is due later");
+  assert!(removal <= Instant::now() + RETIRED_GLOBAL_DELAY);
+  assert!(removal > Instant::now() + RETIRED_GLOBAL_DELAY / 2);
+  assert!(compositor.next_deadline().is_some_and(|due| due <= removal));
   let handle = compositor.display.handle();
   remove_retired(&mut compositor.state, &handle, Instant::now());
   assert_eq!(compositor.state.outputs.retired.len(), 1);
   let later = Instant::now() + RETIRED_GLOBAL_DELAY + Duration::from_secs(1);
   remove_retired(&mut compositor.state, &handle, later);
   assert!(compositor.state.outputs.retired.is_empty());
+  assert_eq!(crate::output::retired_deadline(&compositor.state), None);
 }
 
 #[test]

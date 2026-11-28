@@ -1022,6 +1022,17 @@ fn forget_x11_drag(state: &mut CompositorState) {
   }
 }
 
+/// When an X client's drag that was released over a Wayland surface
+/// without a drop is cancelled ([`X11_DROP_TIMEOUT`]), for the loop's
+/// wake timer ([`crate::wake`]).
+pub(crate) fn drop_deadline(state: &CompositorState) -> Option<Instant> {
+  let drag = state.data_devices.drag.as_ref()?;
+  if !drag.source.is_x11() || drag.dropped {
+    return None;
+  }
+  drag.released.map(|released| released + X11_DROP_TIMEOUT)
+}
+
 /// Moves the release of an X client's drag `by` into the past, for the
 /// timeout's tests.
 #[cfg(test)]

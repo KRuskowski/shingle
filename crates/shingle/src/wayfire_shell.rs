@@ -434,7 +434,6 @@ pub(crate) fn sync(state: &mut CompositorState, now: Instant) {
 
 /// Arms the timerfd for the earliest hotspot deadline, or disarms it.
 fn arm_timer(state: &CompositorState, now: Instant) {
-  use rustix::time::{Itimerspec, TimerfdTimerFlags, Timespec};
   let Some(timer) = &state.wayfire_shell.timer else {
     return;
   };
@@ -444,31 +443,7 @@ fn arm_timer(state: &CompositorState, now: Instant) {
     .values()
     .filter_map(|hotspot| hotspot.state.deadline)
     .min();
-  let zero = Timespec {
-    tv_sec: 0,
-    tv_nsec: 0,
-  };
-  let value = match next {
-    // A deadline that passed fires at once; zero would disarm.
-    Some(deadline) => {
-      let wait = deadline
-        .saturating_duration_since(now)
-        .max(Duration::from_nanos(1));
-      Timespec {
-        tv_sec: wait.as_secs() as _,
-        tv_nsec: wait.subsec_nanos().into(),
-      }
-    }
-    None => zero,
-  };
-  let _ = rustix::time::timerfd_settime(
-    timer.as_fd(),
-    TimerfdTimerFlags::empty(),
-    &Itimerspec {
-      it_interval: zero,
-      it_value: value,
-    },
-  );
+  crate::wake::set_timer(timer.as_fd(), next, now);
 }
 
 /// Sends `enter_fullscreen` or `leave_fullscreen` to each shell output

@@ -411,6 +411,17 @@ pub(crate) fn remove_retired(
   });
 }
 
+/// When the oldest retired output global is removed
+/// ([`remove_retired`]), for the loop's wake timer ([`crate::wake`]).
+pub(crate) fn retired_deadline(state: &CompositorState) -> Option<Instant> {
+  state
+    .outputs
+    .retired
+    .iter()
+    .map(|(_, since)| *since + RETIRED_GLOBAL_DELAY)
+    .min()
+}
+
 /// Disables the global of output `id`, which stays bindable as an inert
 /// output for [`RETIRED_GLOBAL_DELAY`], and tells every client that bound
 /// it that its surfaces, toplevels and workspace groups left it.

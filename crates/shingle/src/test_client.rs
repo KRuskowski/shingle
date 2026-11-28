@@ -38,6 +38,10 @@ use wayland_protocols::{
     ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
     ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
   },
+  ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
+  },
   ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
     ext_image_copy_capture_session_v1,
@@ -224,6 +228,8 @@ pub(crate) struct Events {
   pub(crate) control_sends: Vec<(String, OwnedFd)>,
   /// wlr-data-control and ext-data-control sources that were cancelled.
   pub(crate) control_cancelled: Vec<ObjectId>,
+  /// ext-idle-notify notifications' events, `idled` or `resumed`.
+  pub(crate) idle_notifications: Vec<&'static str>,
   /// Every wlr-screencopy frame event, in order.
   pub(crate) screencopy: Vec<zwlr_screencopy_frame_v1::Event>,
   /// Every ext-image-copy-capture session event, with its session.
@@ -1868,7 +1874,25 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for Events {
   }
 }
 
+impl Dispatch<ExtIdleNotificationV1, ()> for Events {
+  fn event(
+    events: &mut Self,
+    _: &ExtIdleNotificationV1,
+    event: ext_idle_notification_v1::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    events.idle_notifications.push(match event {
+      ext_idle_notification_v1::Event::Idled => "idled",
+      ext_idle_notification_v1::Event::Resumed => "resumed",
+      _ => "other",
+    });
+  }
+}
+
 ignore_events!(
+  ExtIdleNotifierV1,
   zxdg_exporter_v1::ZxdgExporterV1,
   zxdg_importer_v1::ZxdgImporterV1,
   zxdg_exporter_v2::ZxdgExporterV2,

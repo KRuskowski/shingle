@@ -356,6 +356,12 @@ fn a_refused_x_drop_and_a_late_one_end_unperformed() {
   drag.move_to(false);
   crate::input::pointer_button(drag.state(), LEFT, false);
   assert_eq!(drag.turn().x11_end, None);
+  // The loop wakes for the timeout by itself (crate::wake).
+  let timeout = crate::data_device::drop_deadline(drag.state())
+    .expect("the timeout is due");
+  assert!(
+    timeout <= std::time::Instant::now() + crate::data_device::X11_DROP_TIMEOUT
+  );
   crate::data_device::backdate_release(
     drag.state(),
     crate::data_device::X11_DROP_TIMEOUT + Duration::from_millis(1),
@@ -363,6 +369,7 @@ fn a_refused_x_drop_and_a_late_one_end_unperformed() {
   let plan = drag.turn();
   assert!(plan.x11_timed_out);
   assert_eq!(plan.x11_end, Some(None));
+  assert_eq!(crate::data_device::drop_deadline(drag.state()), None);
   // And one the X client refuses with XdndLeave after the release.
   drag.start_x11();
   drag.move_to(false);

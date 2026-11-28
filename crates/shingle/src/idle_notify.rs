@@ -55,6 +55,30 @@ pub(crate) fn sync(state: &mut CompositorState) {
   }
 }
 
+/// When the next notification that is not idle yet falls due, as time
+/// since the compositor started, for the loop's wake timer
+/// ([`crate::wake`]). Notifications that inhibitors hold back count only
+/// once the inhibitors are gone, which wakes the loop through the client
+/// that removed them.
+pub(crate) fn deadline(state: &CompositorState) -> Option<Duration> {
+  let inhibited = state.idle.is_idle_inhibited();
+  let last_activity = state.idle.last_activity();
+  state
+    .idle_notifications
+    .notifications
+    .values()
+    .filter(|notification| {
+      !notification.idle && (notification.ignore_inhibitors || !inhibited)
+    })
+    .map(|notification| {
+      notification
+        .created
+        .max(last_activity)
+        .saturating_add(notification.timeout)
+    })
+    .min()
+}
+
 pub(crate) fn sync_inhibitors(state: &mut CompositorState) {
   state.idle_notifications.inhibitors.retain(|_, surface| {
     state
@@ -207,5 +231,45 @@ impl Dispatch<ZwpIdleInhibitorV1, ()> for CompositorState {
     _data: &(),
   ) {
     state.idle_notifications.inhibitors.remove(&resource.id());
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::{Duration, Instant};
+
+  use wayland_client::protocol::wl_seat::WlSeat;
+  use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1;
+
+  use crate::{test_client::TestClient, tests::test_compositor};
+
+  // A notification's timeout wakes the loop by itself (crate::wake): the
+  // compositor's next deadline is the timeout, and once it fired and the
+  // notification idled nothing is due any more.
+  #[test]
+  fn a_notification_timeout_is_a_deadline_of_the_loop() {
+    let (mut compositor, path) = test_compositor();
+    let mut client = TestClient::connect(&mut compositor, &path);
+    let notifier = client.bind::<ext_idle_notifier_v1::ExtIdleNotifierV1>(1);
+    let seat = client.bind::<WlSeat>(5);
+    let before = Instant::now();
+    let _notification =
+      notifier.get_idle_notification(100, &seat, &client.handle, ());
+    client.roundtrip(&mut compositor);
+    let due = compositor.next_deadline().expect("the timeout is due");
+    assert!(due <= Instant::now() + Duration::from_millis(100));
+    assert!(due + Duration::from_millis(5) >= before);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.events.idle_notifications.is_empty()
+      && Instant::now() < deadline
+    {
+      compositor
+        .poll(Some(Duration::from_millis(500)))
+        .expect("the turn succeeds");
+      client.roundtrip(&mut compositor);
+    }
+    assert_eq!(client.events.idle_notifications, ["idled"]);
+    assert!(Instant::now() >= due);
+    assert_eq!(compositor.next_deadline(), None);
   }
 }

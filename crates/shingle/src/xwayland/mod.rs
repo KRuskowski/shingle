@@ -323,6 +323,17 @@ impl Xwayland {
     }
   }
 
+  /// Whether the window manager holds X events that x11rb read while it
+  /// waited for a reply, which leave its socket drained; the compositor
+  /// then wakes at once for them. A failed connection counts too, so that
+  /// the next turn finds the failure.
+  pub(crate) fn has_pending_events(&mut self) -> bool {
+    self
+      .xwm
+      .as_mut()
+      .is_some_and(|xwm| xwm.has_pending_events().unwrap_or(true))
+  }
+
   /// Hands Shingle's queued requests to the window manager and sends
   /// them.
   pub(crate) fn flush(
@@ -541,7 +552,7 @@ impl Xwayland {
       &environment,
       self.discard_script_output,
     ) {
-      Ok(child) => state.ipc_children.push(child),
+      Ok(child) => state.children.push(child),
       Err(error) => {
         eprintln!("shingle: cannot run the XWayland startup script: {error}");
       }

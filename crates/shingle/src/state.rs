@@ -249,7 +249,12 @@ pub(crate) struct CompositorState {
   /// find as `WAYFIRE_CONFIG_FILE`; see
   /// [`crate::Compositor::set_wayfire_config_file`].
   pub(crate) wayfire_config_file: Option<std::path::PathBuf>,
-  pub(crate) ipc_children: Vec<std::process::Child>,
+  /// Children the compositor reaps: commands IPC started, the Xwayland
+  /// startup script and the frontend's session clients.
+  pub(crate) children: crate::children::Children,
+  /// The timer that wakes the event loop at the compositor's next
+  /// deadline ([`crate::wake`]).
+  pub(crate) wake_timer: Option<crate::wake::WakeTimer>,
   /// The X display and server, for IPC and the client environment.
   pub(crate) xwayland: crate::xwayland::Status,
   pub(crate) next_surface: u64,
@@ -320,7 +325,6 @@ pub(crate) struct CompositorState {
   pub(crate) focus_sequence: u64,
   pub(crate) dispatch_pending: bool,
   pub(crate) accept_pending: bool,
-  pub(crate) idle_pending: bool,
   pub(crate) shutdown: bool,
   pub(crate) show_desktop: bool,
   pub(crate) show_desktop_windows: BTreeSet<WindowId>,
@@ -470,7 +474,8 @@ impl CompositorState {
       socket_name: socket_name.to_owned(),
       ipc_socket: None,
       wayfire_config_file: None,
-      ipc_children: Vec::new(),
+      children: Default::default(),
+      wake_timer: None,
       xwayland: crate::xwayland::Status::default(),
       next_surface: 1,
       next_serial: 1,
@@ -521,7 +526,6 @@ impl CompositorState {
       focus_sequence: 0,
       dispatch_pending: true,
       accept_pending: false,
-      idle_pending: false,
       shutdown: false,
       show_desktop: false,
       show_desktop_windows: Default::default(),
@@ -1632,19 +1636,12 @@ impl CompositorState {
     self.set_rect_of(&id, output, true)
   }
 
+  /// Fires the idle, lock and DPMS timeouts that are due. It runs every
+  /// turn: the wake timer ([`crate::wake`]) makes sure there is a turn
+  /// when the next one falls due.
   pub(crate) fn poll_idle(&mut self) {
-    if !self.idle_pending {
-      return;
-    }
-    self.idle_pending = false;
     let commands = self.idle.poll(self.now());
     self.process_idle_commands(commands);
-  }
-
-  pub(crate) fn reap_ipc_children(&mut self) {
-    self
-      .ipc_children
-      .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
   }
 
   pub(crate) fn process_idle_commands(&mut self, commands: Vec<Command>) {

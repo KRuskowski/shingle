@@ -31,8 +31,8 @@ pub(crate) struct IpcServer {
   listener: UnixListener,
   path: PathBuf,
   /// The event loop the listener and every client socket wake, so that
-  /// a request is served in the turn it arrives rather than at the next
-  /// housekeeping tick; see [`IpcServer::watch`].
+  /// a request is served in the turn it arrives rather than whenever
+  /// something else wakes the loop; see [`IpcServer::watch`].
   handle: Option<LoopHandle<'static, CompositorState>>,
   /// The listener's source in `handle`.
   listener_token: Option<RegistrationToken>,
@@ -121,8 +121,8 @@ impl IpcServer {
   /// Accepts and serves pending clients without blocking the compositor.
   /// Makes a new connection and every client's request wake `handle`'s
   /// loop, which serves IPC each turn in [`IpcServer::poll`]. Without it
-  /// IPC is served only when something else wakes the loop, such as the
-  /// 50 ms housekeeping tick.
+  /// IPC is served only when something else wakes the loop, which in an
+  /// idle compositor may be never.
   ///
   /// The sources are level-triggered and do nothing themselves: `poll`
   /// reads each socket until it would block and drops closed clients
@@ -2135,7 +2135,7 @@ fn stipc_key_binding(
   if let Some(command) = &binding.command {
     let environment = state.client_environment();
     match shingle_session::launch_command(command, &environment, false) {
-      Ok(child) => state.ipc_children.push(child),
+      Ok(child) => state.children.push(child),
       Err(error) => eprintln!("shingle: runtime command failed: {error}"),
     }
   } else {
@@ -2376,7 +2376,7 @@ fn run_command(state: &mut CompositorState, data: &Value) -> Value {
   match shingle_session::launch_command(command, &environment, false) {
     Ok(child) => {
       let pid = child.id();
-      state.ipc_children.push(child);
+      state.children.push(child);
       json!({"result": "ok", "pid": pid})
     }
     Err(error) => json_error(&format!("failed to run command: {error}")),
