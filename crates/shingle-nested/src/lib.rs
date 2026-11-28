@@ -395,6 +395,9 @@ struct App {
   /// Wakes the loop when the compositor has work; without it, clients
   /// and IPC wait for the 16 ms poll.
   waker: Option<waker::Waker>,
+  /// The host clipboard connection's descriptor in the compositor's
+  /// loop, so that what the host sends wakes the waker.
+  clipboard_watch: Option<shingle::FdWatch>,
 }
 
 impl App {
@@ -415,6 +418,9 @@ impl App {
       config.behavior.host_clipboard,
       host_socket,
     );
+    let clipboard_watch = clipboard
+      .as_ref()
+      .and_then(|clipboard| watch_clipboard(&mut frontend, clipboard));
     Ok(Self {
       frontend,
       devices,
@@ -431,7 +437,28 @@ impl App {
       outputs: outputs.max(1),
       clipboard,
       waker: None,
+      clipboard_watch,
     })
+  }
+
+  /// How long the loop waits at most between turns: the frontend's
+  /// safety cap while the waker thread wakes it for the compositor's
+  /// descriptor (docs/design/native-backend.md, "Sleeping when idle"),
+  /// else [`FALLBACK_POLL`].
+  fn poll_interval(&self) -> Duration {
+    if self.waker.is_some() {
+      shingle_frontend::MAX_SLEEP
+    } else {
+      FALLBACK_POLL
+    }
+  }
+
+  /// Drops the host clipboard bridge and its descriptor's watch.
+  fn stop_clipboard(&mut self) {
+    self.clipboard = None;
+    if let Some(watch) = self.clipboard_watch.take() {
+      self.frontend.compositor_mut().unwatch_fd(watch);
+    }
   }
 
   /// Runs the host clipboard bridge's half of a turn: what the host sent
@@ -453,9 +480,9 @@ impl App {
         "shingle: the connection to the host's clipboard failed: {error}"
       );
       clipboard.abandon(compositor);
-      self.clipboard = None;
+      self.stop_clipboard();
     } else if clipboard.idle() {
-      self.clipboard = None;
+      self.stop_clipboard();
     }
   }
 
@@ -949,7 +976,7 @@ impl ApplicationHandler for App {
     if exiting {
       return;
     }
-    let poll = Instant::now() + Duration::from_millis(16);
+    let poll = Instant::now() + self.poll_interval();
     let wake = self
       .frontend
       .next_deadline()
@@ -965,6 +992,22 @@ impl ApplicationHandler for App {
   fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
     self.frontend.shutdown();
   }
+}
+
+/// The longest wait between turns when no waker thread watches the
+/// compositor's descriptor, for clients and IPC.
+const FALLBACK_POLL: Duration = Duration::from_millis(16);
+
+/// Puts a duplicate of the host clipboard connection's descriptor into
+/// the compositor's loop. Its source does nothing: the bridge reads the
+/// connection at the start of every turn, which the descriptor waking
+/// the waker brings about.
+fn watch_clipboard(
+  frontend: &mut Frontend,
+  clipboard: &clipboard::host::HostClipboard<SelectionSourceId>,
+) -> Option<shingle::FdWatch> {
+  let fd = clipboard.poll_fd().ok()?;
+  frontend.compositor_mut().watch_fd(fd, |_| {}).ok()
 }
 
 /// Maps `(x, y)` in physical pixels of a host window of `size` physical

@@ -488,6 +488,12 @@ impl<Id: Clone + PartialEq> HostClipboard<Id> {
     self.bound.as_ref().map(|(_, bridge)| bridge.kinds())
   }
 
+  /// A duplicate of the connection's descriptor, readable when the host
+  /// sent something for [`HostClipboard::dispatch`] to read.
+  pub(crate) fn poll_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+    self.connection.backend().poll_fd().try_clone_to_owned()
+  }
+
   /// Whether the bridge has stopped for good: the host offers no
   /// data-control, or its device went.
   pub(crate) fn idle(&self) -> bool {

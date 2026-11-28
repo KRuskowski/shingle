@@ -251,3 +251,49 @@ fn two_nested_shingles_share_both_selections_through_a_real_host() {
   fixture.turns(20);
   assert_eq!(fixture.bridges[1].1.imported.len(), 1);
 }
+
+/// Whether `fd` becomes readable within `timeout`.
+fn readable(fd: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> bool {
+  use rustix::event::{PollFd, PollFlags, Timespec, poll};
+  let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+  let timeout = Timespec {
+    tv_sec: timeout.as_secs() as _,
+    tv_nsec: timeout.subsec_nanos().into(),
+  };
+  poll(&mut fds, Some(&timeout)).unwrap_or(0) > 0
+}
+
+// Sleeping when idle: nested's loop sleeps on the compositor's
+// descriptor, which holds the bridge's connection, so the descriptor
+// must become readable when the host announces a selection.
+#[test]
+fn the_bridge_descriptor_wakes_when_the_host_sends_a_selection() {
+  use std::os::fd::AsFd;
+  let mut fixture = Fixture::new();
+  fixture.turns(5);
+  let fd = fixture.bridges[1].0.poll_fd().expect("a duplicate");
+  assert!(!readable(fd.as_fd(), Duration::from_millis(50)), "idle");
+  fixture
+    .nested(0)
+    .copy(SelectionKind::Clipboard, &[UTF8, PLAIN]);
+  let deadline = Instant::now() + Duration::from_secs(10);
+  // Only the host and the copying bridge run; the second only waits.
+  while !readable(fd.as_fd(), Duration::ZERO) {
+    assert!(Instant::now() < deadline, "the host's selection never came");
+    fixture
+      .host
+      .poll(Some(Duration::ZERO))
+      .expect("the host runs");
+    let (clipboard, nested) = &mut fixture.bridges[0];
+    clipboard.dispatch(nested).expect("the host is there");
+    clipboard.sync(nested).expect("the host is there");
+    fixture
+      .host
+      .poll(Some(Duration::ZERO))
+      .expect("the host runs");
+    std::thread::sleep(Duration::from_millis(1));
+  }
+  fixture.turn_until("the second imports the clipboard", |fixture| {
+    !fixture.bridges[1].1.imported.is_empty()
+  });
+}
