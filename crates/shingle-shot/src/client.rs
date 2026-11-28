@@ -562,15 +562,17 @@ impl State {
       .toolbar()
       .filter(|(output, _)| *output == index)
       .map(|(_, bar)| bar);
+    // The frosted panel behind the toolbar or the mode bar.
+    let panel = render::panel_rect(&self.model, index);
     let surface = &mut self.surfaces[index];
-    if let Some(bar) = &bar
+    if let Some(panel) = panel
       && surface
         .backdrop
         .as_ref()
-        .is_none_or(|backdrop| backdrop.key != (index, bar.rect))
+        .is_none_or(|backdrop| backdrop.key != (index, panel))
     {
       surface.backdrop =
-        Some(BarBackdrop::new(index, bar.rect, &surface.frozen(), scale));
+        Some(BarBackdrop::new(index, panel, &surface.frozen(), scale));
     }
     let surface = &self.surfaces[index];
     let scene = Scene {

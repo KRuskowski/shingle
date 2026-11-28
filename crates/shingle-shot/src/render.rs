@@ -26,7 +26,7 @@ use crate::{
   icons,
   model::{Model, TextEdit},
   text::Font,
-  toolbar::{Button, Toolbar},
+  toolbar::{Button, MODE_TOP, Mode, ModeBar, Toolbar, logical_height},
 };
 
 /// How many source pixels the loupe shows across.
@@ -44,9 +44,19 @@ const BAR_BLUR: f64 = 14.0;
 /// Points of a stroke being drawn per damage item, so that a growing
 /// stroke damages only its end.
 const STROKE_CHUNK: usize = 24;
-/// The hint shown while choosing.
-pub const HINT: &str = "Drag a region  \u{b7}  click a window  \u{b7}  Space \
-                        for the whole output  \u{b7}  Esc to cancel";
+/// The hint shown while choosing in `mode`: that the screen is frozen,
+/// what a click or drag does, and the keys.
+pub fn hint(mode: Mode) -> String {
+  let action = match mode {
+    Mode::Region => "Drag a region",
+    Mode::Window => "Click a window",
+    Mode::Screen => "Click a screen",
+  };
+  format!(
+    "Frozen  \u{b7}  {action}  \u{b7}  R region, W window, S screen  \u{b7}  \
+     Esc to cancel"
+  )
+}
 
 /// A colour in the pixmaps' byte order: B, G, R and straight alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -701,10 +711,35 @@ pub struct Scene<'a> {
 fn hint_box(scene: &Scene) -> (f32, f32, f32, f32) {
   let size = scene.scale.length(13.0);
   let (pad_x, pad_y) = (scene.scale.length(14.0), scene.scale.length(7.0));
-  let width = scene.font.width(HINT, size) + 2.0 * pad_x;
+  let width = scene.font.width(&hint(scene.model.mode), size) + 2.0 * pad_x;
   let height = scene.font.line_height(size) + 2.0 * pad_y;
   let x = (scene.frozen.width as f32 - width) / 2.0;
-  (x.max(0.0), scene.scale.length(24.0), width, height)
+  // Below the mode bar.
+  let top = scene
+    .scale
+    .length((MODE_TOP + logical_height() + 8.0) as f32);
+  (x.max(0.0), top, width, height)
+}
+
+/// The mode bar on the scene's output, while choosing.
+fn mode_bar_of(scene: &Scene) -> Option<ModeBar> {
+  scene
+    .model
+    .mode_bar()
+    .filter(|(on, _)| *on == scene.output)
+    .map(|(_, bar)| bar)
+}
+
+/// The frosted panel behind the toolbar and the mode bar, or the panel
+/// whose backdrop is `backdrop`.
+pub fn panel_rect(model: &Model, output: usize) -> Option<Rect> {
+  if let Some((on, bar)) = model.toolbar() {
+    return (on == output).then_some(bar.rect);
+  }
+  model
+    .mode_bar()
+    .filter(|(on, _)| *on == output)
+    .map(|(_, bar)| bar.rect)
 }
 
 /// The text of the size readout of `rect`.
@@ -780,10 +815,14 @@ pub fn items(scene: &Scene, bar: Option<&Toolbar>) -> Items {
       items.push((hashed(&text), pill_rect(pill)));
     }
   }
-  if !annotating && !model.dragging_region() && region.is_none() {
-    items.push((hashed("hint"), pill_rect(hint_box(scene))));
+  if !annotating && !model.dragging_region() {
+    items.push((hashed(hint(model.mode)), pill_rect(hint_box(scene))));
+  }
+  if let Some(bar) = mode_bar_of(scene) {
+    items.push((hashed((bar.rect, model.mode)), bar.rect.inflate(2)));
   }
   if !annotating
+    && model.mode == Mode::Region
     && let Some((on, point)) = model.pointer
     && on == output
   {
@@ -838,6 +877,7 @@ pub fn items(scene: &Scene, bar: Option<&Toolbar>) -> Items {
   }
   if let Some(bar) = bar {
     let state = (
+      model.mode,
       model.tool.as_str(),
       model.colour,
       model.width.to_bits(),
@@ -900,22 +940,26 @@ pub fn draw(
       );
     }
   }
-  if !model.annotating() && !model.dragging_region() && region.is_none() {
+  if !model.annotating() && !model.dragging_region() {
     let pill = hint_box(scene);
     draw_pill(
       &mut pixmap,
       origin,
       pill,
-      HINT,
+      &hint(model.mode),
       scene.scale.length(13.0),
       scene,
     );
   }
   if !model.annotating()
+    && model.mode == Mode::Region
     && let Some((on, point)) = model.pointer
     && on == output
   {
     draw_loupe(&mut pixmap, origin, point, scene);
+  }
+  if let Some(bar) = mode_bar_of(scene) {
+    draw_mode_bar(&mut pixmap, origin, &bar, backdrop, scene);
   }
   if let Some(bar) = bar {
     draw_toolbar(&mut pixmap, origin, bar, backdrop, scene);
@@ -1197,6 +1241,79 @@ fn draw_loupe(
   );
 }
 
+/// The mode bar: each mode's icon and label, the current one on a faint
+/// white square, over the frosted panel.
+fn draw_mode_bar(
+  pixmap: &mut Pixmap,
+  origin: (i32, i32),
+  bar: &ModeBar,
+  backdrop: Option<&BarBackdrop>,
+  scene: &Scene,
+) {
+  draw_frosted(pixmap, origin, bar.rect, backdrop, scene);
+  let size = scene.scale.length(13.0);
+  for (button_rect, mode) in &bar.buttons {
+    let square = button_rect.translate(-origin.0, -origin.1);
+    if *mode == scene.model.mode {
+      draw_active(pixmap, square, scene);
+    }
+    let side = (square.height as f32 * 0.6).round().max(1.0) as u32;
+    let pad = (square.height - side as i32) / 2;
+    if let Some(icon) = icons::icon(Button::Mode(*mode), side) {
+      pixmap.draw_pixmap(
+        square.x + pad + scene.scale.length(4.0) as i32,
+        square.y + pad,
+        icon.as_ref(),
+        &PixmapPaint {
+          opacity: 0.95,
+          ..PixmapPaint::default()
+        },
+        Transform::identity(),
+        None,
+      );
+    }
+    let text_x =
+      square.x as f32 + pad as f32 + side as f32 + scene.scale.length(11.0);
+    let text_y = square.y as f32
+      + (square.height as f32 - scene.font.line_height(size)) / 2.0;
+    scene.font.draw(
+      pixmap,
+      (0, 0),
+      (text_x, text_y),
+      mode.label(),
+      size,
+      white(0.95),
+    );
+  }
+}
+
+/// A faint white rounded square behind the active button.
+fn draw_active(pixmap: &mut Pixmap, square: Rect, scene: &Scene) {
+  let Some(path) = rounded(
+    square.x as f32,
+    square.y as f32,
+    square.width as f32,
+    square.height as f32,
+    scene.scale.length(7.0),
+  ) else {
+    return;
+  };
+  pixmap.fill_path(
+    &path,
+    &white(0.16).skia(),
+    FillRule::Winding,
+    Transform::identity(),
+    None,
+  );
+  pixmap.stroke_path(
+    &path,
+    &white(0.45).skia(),
+    &stroke(scene.scale.length(1.0), LineCap::Butt, LineJoin::Round),
+    Transform::identity(),
+    None,
+  );
+}
+
 fn draw_toolbar(
   pixmap: &mut Pixmap,
   origin: (i32, i32),
@@ -1205,7 +1322,55 @@ fn draw_toolbar(
   scene: &Scene,
 ) {
   let model = scene.model;
+  draw_frosted(pixmap, origin, bar.rect, backdrop, scene);
   let rect = bar.rect.translate(-origin.0, -origin.1);
+  let separator_top = rect.y as f32 + scene.scale.length(12.0);
+  let separator_bottom = (rect.bottom()) as f32 - scene.scale.length(12.0);
+  for x in &bar.separators {
+    let x = (*x - origin.0) as f32 + 0.5;
+    let mut path = PathBuilder::new();
+    path.move_to(x, separator_top);
+    path.line_to(x, separator_bottom);
+    if let Some(path) = path.finish() {
+      pixmap.stroke_path(
+        &path,
+        &white(0.22).skia(),
+        &stroke(scene.scale.length(1.0), LineCap::Butt, LineJoin::Miter),
+        Transform::identity(),
+        None,
+      );
+    }
+  }
+  for (button_rect, button) in &bar.buttons {
+    let square = button_rect.translate(-origin.0, -origin.1);
+    let active = match button {
+      Button::Tool(tool) => *tool == model.tool,
+      Button::Mode(mode) => *mode == model.mode,
+      _ => false,
+    };
+    if active {
+      draw_active(pixmap, square, scene);
+    }
+    let enabled = match button {
+      Button::Undo => model.document.can_undo(),
+      Button::Redo => model.document.can_redo(),
+      _ => true,
+    };
+    draw_icon(pixmap, square, *button, enabled, scene);
+  }
+}
+
+/// The frosted panel of a bar at `bar`: the blurred, darkened capture of
+/// `backdrop` (else a dark veil), rounded, with a hairline outline.
+fn draw_frosted(
+  pixmap: &mut Pixmap,
+  origin: (i32, i32),
+  bar: Rect,
+  backdrop: Option<&BarBackdrop>,
+  scene: &Scene,
+) {
+  let backdrop = backdrop.filter(|backdrop| backdrop.key.1 == bar);
+  let rect = bar.translate(-origin.0, -origin.1);
   let radius = scene.scale.length(BAR_RADIUS);
   let Some(shape) = rounded(
     rect.x as f32,
@@ -1253,60 +1418,6 @@ fn draw_toolbar(
     Transform::identity(),
     None,
   );
-  let separator_top = rect.y as f32 + scene.scale.length(12.0);
-  let separator_bottom = (rect.bottom()) as f32 - scene.scale.length(12.0);
-  for x in &bar.separators {
-    let x = (*x - origin.0) as f32 + 0.5;
-    let mut path = PathBuilder::new();
-    path.move_to(x, separator_top);
-    path.line_to(x, separator_bottom);
-    if let Some(path) = path.finish() {
-      pixmap.stroke_path(
-        &path,
-        &white(0.22).skia(),
-        &stroke(scene.scale.length(1.0), LineCap::Butt, LineJoin::Miter),
-        Transform::identity(),
-        None,
-      );
-    }
-  }
-  for (button_rect, button) in &bar.buttons {
-    let square = button_rect.translate(-origin.0, -origin.1);
-    let active = match button {
-      Button::Tool(tool) => *tool == model.tool,
-      _ => false,
-    };
-    if active
-      && let Some(path) = rounded(
-        square.x as f32,
-        square.y as f32,
-        square.width as f32,
-        square.height as f32,
-        scene.scale.length(7.0),
-      )
-    {
-      pixmap.fill_path(
-        &path,
-        &white(0.16).skia(),
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-      );
-      pixmap.stroke_path(
-        &path,
-        &white(0.45).skia(),
-        &stroke(scene.scale.length(1.0), LineCap::Butt, LineJoin::Round),
-        Transform::identity(),
-        None,
-      );
-    }
-    let enabled = match button {
-      Button::Undo => model.document.can_undo(),
-      Button::Redo => model.document.can_redo(),
-      _ => true,
-    };
-    draw_icon(pixmap, square, *button, enabled, scene);
-  }
 }
 
 /// Draws `button`'s icon in its `square`: Lucide's outline icon in white,

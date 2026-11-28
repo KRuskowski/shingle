@@ -11,7 +11,7 @@ use resvg::usvg::{self, TreeParsing};
 use shingle_config::ScreenshotTool;
 use tiny_skia::{Pixmap, Transform};
 
-use crate::toolbar::Button;
+use crate::toolbar::{Button, Mode};
 
 macro_rules! lucide {
   ($name:literal) => {
@@ -27,6 +27,9 @@ macro_rules! lucide {
 /// presets and the width, which are drawn as dots.
 pub fn lucide(button: Button) -> Option<(&'static str, &'static [u8])> {
   Some(match button {
+    Button::Mode(Mode::Region) => lucide!("scan"),
+    Button::Mode(Mode::Window) => lucide!("app-window"),
+    Button::Mode(Mode::Screen) => lucide!("monitor"),
     Button::Tool(ScreenshotTool::Move) => lucide!("mouse-pointer"),
     Button::Tool(ScreenshotTool::Pen) => lucide!("pencil"),
     Button::Tool(ScreenshotTool::Box) => lucide!("square"),
@@ -79,12 +82,11 @@ mod tests {
 
   #[test]
   fn every_icon_parses_and_draws_white() {
-    let buttons = ScreenshotTool::ALL.into_iter().map(Button::Tool).chain([
-      Button::Undo,
-      Button::Redo,
-      Button::Copy,
-      Button::Save,
-    ]);
+    let buttons = ScreenshotTool::ALL
+      .into_iter()
+      .map(Button::Tool)
+      .chain(Mode::ALL.into_iter().map(Button::Mode))
+      .chain([Button::Undo, Button::Redo, Button::Copy, Button::Save]);
     for button in buttons {
       let pixmap = icon(button, 24).unwrap_or_else(|| panic!("{button:?}"));
       let opaque = pixmap

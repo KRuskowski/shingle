@@ -8,12 +8,15 @@ use shingle_config::{ScreenshotAction, ScreenshotConfig, ScreenshotTool};
 use crate::{
   annotation::{Annotation, Colour, Document, Measure, Shape},
   geometry::{Handle, Point, Rect, Scale},
-  toolbar::{Button, Toolbar},
+  toolbar::{Button, Mode, ModeBar, Toolbar},
 };
 
 /// How far the pointer moves before a press becomes a drag, in logical
 /// pixels.
 const DRAG_THRESHOLD: f32 = 3.0;
+/// How far an annotation's bounds, which include a margin around its
+/// stroke, may reach past a new region that still contains it.
+const CONTAIN_SLACK: i32 = 4;
 /// How near a handle or a stroke the pointer must be, in logical pixels.
 const REACH: f32 = 6.0;
 /// The stroke widths the width keys step through, in logical pixels.
@@ -237,6 +240,13 @@ pub struct Model {
   pub action: Finish,
   /// What the trace last reported, so that only changes are traced.
   pub status: String,
+  /// What a click chooses while choosing.
+  pub mode: Mode,
+  /// The region before a mode button went back to choosing, which Esc
+  /// restores.
+  pub previous: Option<(usize, Rect)>,
+  /// The output the annotations are on, kept while choosing again.
+  annotated: Option<usize>,
   drag: Option<Drag>,
   measure: Box<dyn Measure>,
 }
@@ -274,6 +284,9 @@ impl Model {
       width: config.width as f32,
       action: config.action.into(),
       status: String::new(),
+      mode: Mode::Region,
+      previous: None,
+      annotated: None,
       drag: None,
       measure,
     }
@@ -299,7 +312,8 @@ impl Model {
   }
 
   /// The region shown on `output`: the chosen one, the one being
-  /// dragged, or, while choosing, the window under the pointer.
+  /// dragged, or, while choosing, the window (window mode) or the output
+  /// (screen mode) under the pointer.
   pub fn shown_region(&self, output: usize) -> Option<Rect> {
     if let Some(Drag::Region {
       output: from,
@@ -314,18 +328,53 @@ impl Model {
     if let Some((on, rect)) = self.selection {
       return (on == output).then_some(rect);
     }
-    self
-      .hovered_window()
-      .filter(|window| window.output == output)
-      .map(|window| window.rect)
+    match self.mode {
+      Mode::Region => None,
+      Mode::Window => self
+        .hovered_window()
+        .filter(|window| window.output == output)
+        .map(|window| window.rect),
+      Mode::Screen => self
+        .pointer
+        .filter(|(on, point)| *on == output && !self.on_mode_bar(*on, *point))
+        .and_then(|(on, _)| self.outputs.get(on))
+        .map(Output::bounds),
+    }
   }
 
-  /// Whether the region shown is a window's, under the pointer, rather
-  /// than chosen or dragged.
+  /// Whether the region shown is the one under the pointer, in window or
+  /// screen mode, rather than chosen or dragged.
   pub fn hovering(&self) -> bool {
     self.selection.is_none()
       && !matches!(self.drag, Some(Drag::Region { moved: true, .. }))
-      && self.hovered_window().is_some()
+      && self
+        .pointer
+        .is_some_and(|(on, _)| self.shown_region(on).is_some())
+  }
+
+  /// The mode bar while choosing, on the output under the pointer (else
+  /// the first).
+  pub fn mode_bar(&self) -> Option<(usize, ModeBar)> {
+    if self.selection.is_some() {
+      return None;
+    }
+    let output = self.pointer_output();
+    let info = self.outputs.get(output)?;
+    Some((output, ModeBar::layout(info.size, info.scale)))
+  }
+
+  /// Whether `point` on `output` is on the mode bar.
+  fn on_mode_bar(&self, output: usize, point: Point) -> bool {
+    self
+      .mode_bar()
+      .is_some_and(|(on, bar)| on == output && bar.rect.contains(point))
+  }
+
+  /// Switches the capture mode while choosing.
+  pub fn set_mode(&mut self, mode: Mode) -> Effect {
+    self.mode = mode;
+    self.drag = None;
+    Effect::Redraw
   }
 
   /// Whether a new region is being dragged.
@@ -386,15 +435,42 @@ impl Model {
     Effect::Redraw
   }
 
-  /// Makes `rect` on `output` the region; annotations made on another
-  /// output are dropped, as they cannot be on this one.
+  /// Makes `rect` on `output` the region. Annotations made on another
+  /// output are dropped, as they cannot be on this one; on the same
+  /// output those the new rectangle does not contain are dropped, as one
+  /// undoable step (docs/design/screenshot.md, Decisions 11).
   fn choose(&mut self, output: usize, rect: Rect) {
-    if self.selection.is_some_and(|(on, _)| on != output) {
+    let on = self.selection.map(|(on, _)| on).or(self.annotated);
+    if on.is_some_and(|on| on != output) {
       self.document = Document::default();
+      self.selected = None;
+    } else if !self.document.annotations().is_empty() {
+      let measure = self.measure.as_ref();
+      let keep = rect.inflate(CONTAIN_SLACK);
+      self.document.change(|list| {
+        list.retain(|annotation| {
+          let bounds = annotation.bounds(measure);
+          keep.intersect(bounds) == bounds
+        })
+      });
       self.selected = None;
     }
     self.selection = Some((output, rect));
+    self.annotated = Some(output);
+    self.previous = None;
     self.drag = None;
+  }
+
+  /// Leaves the region to choose again in `mode`, keeping it for Esc and
+  /// the annotations for the new region.
+  fn choose_again(&mut self, mode: Mode) -> Effect {
+    self.previous = self.selection.take();
+    self.drawing = None;
+    self.editing = None;
+    self.selected = None;
+    self.mode = mode;
+    self.drag = None;
+    Effect::Redraw
   }
 
   /// The output the pointer is on, else the first.
@@ -422,7 +498,10 @@ impl Model {
       } => {
         let far = output != from
           || start.distance(point) >= self.length(from, DRAG_THRESHOLD);
-        if !moved && far {
+        // Only region mode drags; a window or the screen is clicked. With
+        // a region the move tool drags a new one in any mode.
+        let drags = self.mode == Mode::Region || self.selection.is_some();
+        if !moved && far && drags {
           self.drag = Some(Drag::Region {
             output: from,
             start,
@@ -517,6 +596,15 @@ impl Model {
       self.commit_text();
     }
     let Some((on, region)) = self.selection else {
+      if let Some((bar_output, bar)) = self.mode_bar()
+        && bar_output == output
+        && bar.rect.contains(point)
+      {
+        return match bar.mode_at(point) {
+          Some(mode) => self.set_mode(mode),
+          None => Effect::Redraw,
+        };
+      }
       self.drag = Some(Drag::Region {
         output,
         start: point,
@@ -636,8 +724,21 @@ impl Model {
           if let Some(rect) = self.region_to(from, start) {
             self.choose(from, rect);
           }
-        } else if let Some(window) = self.window_at(output, point).cloned() {
-          self.choose(window.output, window.rect);
+        } else if self.selection.is_none() {
+          match self.mode {
+            Mode::Region => {}
+            Mode::Window => {
+              if let Some(window) = self.window_at(output, point).cloned() {
+                self.choose(window.output, window.rect);
+              }
+            }
+            Mode::Screen => {
+              if let Some(bounds) = self.outputs.get(output).map(Output::bounds)
+              {
+                self.choose(output, bounds);
+              }
+            }
+          }
         }
       }
       Drag::RegionHandle(_) => {}
@@ -658,6 +759,12 @@ impl Model {
 
   fn toolbar_button(&mut self, button: Button) -> Effect {
     match button {
+      Button::Mode(Mode::Screen) => {
+        let output = self.selection.map_or(0, |(on, _)| on);
+        self.mode = Mode::Screen;
+        self.select_output(output)
+      }
+      Button::Mode(mode) => self.choose_again(mode),
       Button::Tool(tool) => self.set_tool(tool),
       Button::Colour(index) => self.set_colour(index),
       Button::Width => {
@@ -778,22 +885,37 @@ impl Model {
       };
     }
     match key {
-      Key::Escape => Effect::Cancel,
+      // Esc while choosing again goes back to the region it left.
+      Key::Escape => match self.previous.take() {
+        Some((output, rect)) if self.selection.is_none() => {
+          self.selection = Some((output, rect));
+          self.drag = None;
+          Effect::Redraw
+        }
+        _ => Effect::Cancel,
+      },
       Key::Space => self.select_output(self.pointer_output()),
       Key::Enter => {
         if self.annotating() {
           Effect::Finish(self.action)
-        } else if let Some(window) = self.hovered_window().cloned() {
-          self.choose(window.output, window.rect);
+        } else if let Some((output, rect)) = self
+          .pointer
+          .and_then(|(on, _)| Some((on, self.shown_region(on)?)))
+        {
+          self.choose(output, rect);
           Effect::Redraw
         } else {
           Effect::None
         }
       }
       _ if !self.annotating() => match key {
-        Key::Text(text) if text == "f" => {
-          self.select_output(self.pointer_output())
-        }
+        Key::Text(text) => match text.as_str() {
+          "f" => self.select_output(self.pointer_output()),
+          "r" => self.set_mode(Mode::Region),
+          "w" => self.set_mode(Mode::Window),
+          "s" => self.set_mode(Mode::Screen),
+          _ => Effect::None,
+        },
         _ => Effect::None,
       },
       Key::Delete | Key::Backspace => self.delete(),
@@ -907,7 +1029,11 @@ impl Model {
       };
     }
     let Some((on, region)) = self.selection else {
-      return Cursor::Crosshair;
+      return if self.on_mode_bar(output, point) {
+        Cursor::Default
+      } else {
+        Cursor::Crosshair
+      };
     };
     if let Some((_, bar)) = self.toolbar().filter(|(bar, _)| *bar == output)
       && bar.rect.contains(point)
@@ -993,8 +1119,25 @@ impl Model {
         .collect::<Vec<_>>();
       json!({"rect": rect(bar.rect), "buttons": buttons})
     });
+    let mode_bar = self.mode_bar().map(|(output, bar)| {
+      let buttons = bar
+        .buttons
+        .iter()
+        .map(|(rect_of, mode)| {
+          json!({"mode": mode.as_str(), "rect": rect(*rect_of)})
+        })
+        .collect::<Vec<_>>();
+      json!({
+        "output": self.outputs[output].name,
+        "rect": rect(bar.rect),
+        "buttons": buttons,
+      })
+    });
     json!({
       "phase": if self.annotating() { "annotate" } else { "select" },
+      "mode": self.mode.as_str(),
+      "mode_bar": mode_bar,
+      "previous": self.previous.map(|(_, region)| rect(region)),
       "selection": selection,
       "hovered": self.hovered_window().map(|window| json!({
         "title": window.title, "rect": rect(window.rect),
@@ -1100,19 +1243,28 @@ mod tests {
   }
 
   #[test]
-  fn a_click_takes_the_topmost_window_and_space_the_output() {
+  fn window_mode_takes_the_topmost_window_and_space_the_output() {
     let mut model = model(1.0);
+    // Region mode, the default, shows no window and a click takes none.
     model.pointer_motion(0, Point::new(120.0, 120.0));
+    assert!(!model.hovering());
+    model.button(true);
+    model.button(false);
+    assert_eq!(model.selection, None);
+    model.key(Key::Text("w".into()), PLAIN);
+    assert_eq!(model.mode, Mode::Window);
     assert!(model.hovering());
     assert_eq!(model.shown_region(0), Some(Rect::new(100, 100, 300, 200)));
     model.button(true);
     model.button(false);
     assert_eq!(model.selection, Some((0, Rect::new(100, 100, 300, 200))));
     let mut model = self::model(1.0);
+    model.mode = Mode::Window;
     model.pointer_motion(0, Point::new(60.0, 60.0));
     assert_eq!(model.key(Key::Enter, PLAIN), Effect::Redraw);
     assert_eq!(model.selection, Some((0, Rect::new(50, 50, 600, 400))));
     let mut model = self::model(1.0);
+    model.mode = Mode::Window;
     model.pointer_motion(1, Point::new(5.0, 5.0));
     // No window there: a click chooses nothing.
     model.button(true);
@@ -1120,6 +1272,141 @@ mod tests {
     assert_eq!(model.selection, None);
     model.key(Key::Space, PLAIN);
     assert_eq!(model.selection, Some((1, Rect::new(0, 0, 800, 600))));
+  }
+
+  #[test]
+  fn the_mode_bar_and_its_keys_switch_modes_while_choosing() {
+    let mut model = model(1.0);
+    let (on, bar) = model.mode_bar().unwrap();
+    assert_eq!(on, 0);
+    let click = |model: &mut Model, mode: Mode| {
+      let centre = bar.rect_of(mode).unwrap().centre();
+      model.pointer_motion(0, centre);
+      let effect = model.button(true);
+      model.button(false);
+      effect
+    };
+    assert_eq!(click(&mut model, Mode::Screen), Effect::Redraw);
+    assert_eq!(model.mode, Mode::Screen);
+    // The click on the bar chose nothing, and the bar is not the screen.
+    assert_eq!(model.selection, None);
+    assert_eq!(model.cursor(), Cursor::Default);
+    assert_eq!(model.shown_region(0), None);
+    click(&mut model, Mode::Window);
+    assert_eq!(model.mode, Mode::Window);
+    click(&mut model, Mode::Region);
+    assert_eq!(model.mode, Mode::Region);
+    for (key, mode) in [
+      ("s", Mode::Screen),
+      ("w", Mode::Window),
+      ("r", Mode::Region),
+    ] {
+      model.key(Key::Text(key.into()), PLAIN);
+      assert_eq!(model.mode, mode);
+    }
+    // The bar follows the pointer's output.
+    model.pointer_motion(1, Point::new(400.0, 300.0));
+    assert_eq!(model.mode_bar().unwrap().0, 1);
+    // Screen mode shows and takes the output under the pointer.
+    model.key(Key::Text("s".into()), PLAIN);
+    assert_eq!(model.shown_region(1), Some(Rect::new(0, 0, 800, 600)));
+    model.button(true);
+    model.button(false);
+    assert_eq!(model.selection, Some((1, Rect::new(0, 0, 800, 600))));
+    assert!(model.mode_bar().is_none());
+    // Once annotating, R is the box again.
+    model.key(Key::Text("r".into()), PLAIN);
+    assert_eq!(model.tool, ScreenshotTool::Box);
+    assert_eq!(model.mode, Mode::Screen);
+  }
+
+  #[test]
+  fn switching_after_a_choice_keeps_only_contained_annotations() {
+    let mut model = model(1.0);
+    drag(
+      &mut model,
+      0,
+      Point::new(40.0, 40.0),
+      Point::new(799.0, 499.0),
+    );
+    assert_eq!(model.selection, Some((0, Rect::new(40, 40, 760, 460))));
+    model.tool = ScreenshotTool::Box;
+    // One box inside the window at 100, 100, one outside it.
+    drag(
+      &mut model,
+      0,
+      Point::new(150.0, 150.0),
+      Point::new(250.0, 250.0),
+    );
+    drag(
+      &mut model,
+      0,
+      Point::new(600.0, 420.0),
+      Point::new(700.0, 480.0),
+    );
+    assert_eq!(model.document.annotations().len(), 2);
+    let (_, bar) = model.toolbar().unwrap();
+    let press = |model: &mut Model, button: Button| {
+      let centre = bar.rect_of(button).unwrap().centre();
+      model.pointer_motion(0, centre);
+      model.button(true);
+      model.button(false);
+    };
+    // Screen keeps them all: the output contains them.
+    press(&mut model, Button::Mode(Mode::Screen));
+    assert_eq!(model.selection, Some((0, Rect::new(0, 0, 1280, 720))));
+    assert_eq!(model.mode, Mode::Screen);
+    assert_eq!(model.document.annotations().len(), 2);
+    // Window goes back to choosing; Esc returns to the region.
+    let (_, bar) = model.toolbar().unwrap();
+    let centre = bar.rect_of(Button::Mode(Mode::Window)).unwrap().centre();
+    model.pointer_motion(0, centre);
+    model.button(true);
+    model.button(false);
+    assert_eq!(model.selection, None);
+    assert_eq!(model.mode, Mode::Window);
+    assert_eq!(model.previous, Some((0, Rect::new(0, 0, 1280, 720))));
+    assert_eq!(model.key(Key::Escape, PLAIN), Effect::Redraw);
+    assert_eq!(model.selection, Some((0, Rect::new(0, 0, 1280, 720))));
+    // Again, and a click on the window keeps only the box inside it.
+    let (_, bar) = model.toolbar().unwrap();
+    let centre = bar.rect_of(Button::Mode(Mode::Window)).unwrap().centre();
+    model.pointer_motion(0, centre);
+    model.button(true);
+    model.button(false);
+    model.pointer_motion(0, Point::new(120.0, 120.0));
+    model.button(true);
+    model.button(false);
+    assert_eq!(model.selection, Some((0, Rect::new(100, 100, 300, 200))));
+    assert_eq!(model.document.annotations().len(), 1);
+    // The drop is one undoable step.
+    model.key(Key::Char('z'), CTRL);
+    assert_eq!(model.document.annotations().len(), 2);
+    // Region goes back to dragging; a second Esc cancels.
+    let (_, bar) = model.toolbar().unwrap();
+    let centre = bar.rect_of(Button::Mode(Mode::Region)).unwrap().centre();
+    model.pointer_motion(0, centre);
+    model.button(true);
+    model.button(false);
+    assert_eq!(model.mode, Mode::Region);
+    drag(
+      &mut model,
+      0,
+      Point::new(10.0, 300.0),
+      Point::new(1000.0, 700.0),
+    );
+    assert_eq!(model.selection, Some((0, Rect::new(10, 300, 991, 401))));
+    assert_eq!(
+      model
+        .document
+        .annotations()
+        .iter()
+        .map(|annotation| annotation.shape.kind())
+        .collect::<Vec<_>>(),
+      ["box"]
+    );
+    model.key(Key::Text("x".into()), PLAIN);
+    assert_eq!(model.key(Key::Escape, PLAIN), Effect::Cancel);
   }
 
   #[test]
@@ -1415,7 +1702,9 @@ mod tests {
     assert_eq!(described["annotations"][0]["kind"], "arrow");
     assert_eq!(
       described["toolbar"]["buttons"].as_array().unwrap().len(),
-      18
+      21
     );
+    assert_eq!(described["mode"], "region");
+    assert!(described["mode_bar"].is_null());
   }
 }

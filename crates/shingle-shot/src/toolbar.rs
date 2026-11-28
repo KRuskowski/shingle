@@ -16,9 +16,46 @@ pub const SEPARATOR: f64 = 11.0;
 /// output's edge.
 pub const MARGIN: f64 = 10.0;
 
+/// What a click chooses while choosing: the capture mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+  /// A dragged rectangle.
+  #[default]
+  Region,
+  /// The window under the pointer.
+  Window,
+  /// The output under the pointer.
+  Screen,
+}
+
+impl Mode {
+  /// Every mode, in the bars' order.
+  pub const ALL: [Self; 3] = [Self::Region, Self::Window, Self::Screen];
+
+  /// The name the trace and the labels use.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Region => "region",
+      Self::Window => "window",
+      Self::Screen => "screen",
+    }
+  }
+
+  /// The button's label.
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::Region => "Region",
+      Self::Window => "Window",
+      Self::Screen => "Screen",
+    }
+  }
+}
+
 /// What a button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+  /// Switches the capture mode.
+  Mode(Mode),
   /// Picks a tool.
   Tool(ScreenshotTool),
   /// Picks the colour preset of this index.
@@ -49,6 +86,7 @@ pub struct Toolbar {
 /// The groups of buttons, separated, for `colours` presets.
 fn groups(colours: usize) -> Vec<Vec<Button>> {
   vec![
+    Mode::ALL.iter().copied().map(Button::Mode).collect(),
     ScreenshotTool::ALL
       .iter()
       .copied()
@@ -104,6 +142,63 @@ pub fn place(
       .min(output.1 - size.1)
   };
   (left.max(0.0), top.max(0.0))
+}
+
+/// The width of a mode button, icon and label, in logical pixels.
+pub const MODE_BUTTON: f64 = 86.0;
+/// The mode bar's distance from the output's top edge.
+pub const MODE_TOP: f64 = 16.0;
+
+/// The bar of the three modes shown while choosing, at the top centre of
+/// an output, in its physical pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModeBar {
+  /// The bar.
+  pub rect: Rect,
+  /// Each mode's button.
+  pub buttons: Vec<(Rect, Mode)>,
+}
+
+impl ModeBar {
+  /// The bar on an output of `output` physical size at `scale`.
+  pub fn layout(output: (u32, u32), scale: Scale) -> Self {
+    let count = Mode::ALL.len() as f64;
+    let width = 2.0 * PADDING + count * MODE_BUTTON + (count - 1.0) * GAP;
+    let height = logical_height();
+    let output_width = f64::from(output.0) / scale.x;
+    let left = ((output_width - width) / 2.0).max(0.0);
+    let rect = scale.rect(left, MODE_TOP, width, height);
+    let buttons = Mode::ALL
+      .iter()
+      .enumerate()
+      .map(|(index, mode)| {
+        let x = left + PADDING + index as f64 * (MODE_BUTTON + GAP);
+        (
+          scale.rect(x, MODE_TOP + PADDING, MODE_BUTTON, BUTTON),
+          *mode,
+        )
+      })
+      .collect();
+    Self { rect, buttons }
+  }
+
+  /// The mode whose button is under `point`.
+  pub fn mode_at(&self, point: Point) -> Option<Mode> {
+    self
+      .buttons
+      .iter()
+      .find(|(rect, _)| rect.contains(point))
+      .map(|(_, mode)| *mode)
+  }
+
+  /// The button of `mode`.
+  pub fn rect_of(&self, mode: Mode) -> Option<Rect> {
+    self
+      .buttons
+      .iter()
+      .find(|(_, found)| *found == mode)
+      .map(|(rect, _)| *rect)
+  }
 }
 
 impl Toolbar {
@@ -181,8 +276,9 @@ mod tests {
     let scale = Scale { x: 1.0, y: 1.0 };
     let bar =
       Toolbar::layout(Rect::new(100, 100, 800, 300), (1280, 720), scale, 6);
-    assert_eq!(bar.buttons.len(), 7 + 6 + 1 + 2 + 2);
-    assert_eq!(bar.separators.len(), 4);
+    assert_eq!(bar.buttons.len(), 3 + 7 + 6 + 1 + 2 + 2);
+    assert_eq!(bar.separators.len(), 5);
+    assert_eq!(bar.buttons[0].1, Button::Mode(Mode::Region));
     assert_eq!(bar.rect.width as f64, logical_width(6));
     // Centred below the region.
     assert_eq!(bar.rect.y, 410);
@@ -191,6 +287,22 @@ mod tests {
     assert_eq!(save.right() as f64, bar.rect.right() as f64 - PADDING);
     assert_eq!(bar.button_at(save.centre()), Some(Button::Save));
     assert_eq!(bar.button_at(Point::new(0.0, 0.0)), None);
+  }
+
+  #[test]
+  fn the_mode_bar_sits_at_the_top_centre() {
+    let scale = Scale { x: 1.0, y: 1.0 };
+    let bar = ModeBar::layout((1280, 720), scale);
+    assert_eq!(bar.rect.y, 16);
+    assert_eq!(bar.rect.x * 2 + bar.rect.width, 1280);
+    assert_eq!(bar.buttons.len(), 3);
+    let window = bar.rect_of(Mode::Window).unwrap();
+    assert_eq!(bar.mode_at(window.centre()), Some(Mode::Window));
+    assert_eq!(bar.mode_at(Point::new(0.0, 0.0)), None);
+    let doubled = ModeBar::layout((2560, 1440), Scale { x: 2.0, y: 2.0 });
+    assert_eq!(doubled.rect.width, bar.rect.width * 2);
+    assert_eq!(Mode::Screen.as_str(), "screen");
+    assert_eq!(Mode::default(), Mode::Region);
   }
 
   #[test]

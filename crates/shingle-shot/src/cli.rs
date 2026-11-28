@@ -8,8 +8,14 @@ use crate::model::Finish;
 pub const HELP: &str = "\
 shingle-shot [OPTIONS]
 
-Freezes every output and lets you choose what to keep: drag a region,
-click a window, or press Space for the whole output. Then annotate:
+Freezes every output and lets you choose what to keep. While choosing,
+the bar at the top picks the mode:
+
+  R region (drag, the default)   W window (click one)   S screen (click
+  one)   Space or F take the screen under the pointer   Esc cancels
+
+Then annotate; the toolbar's first three buttons switch the capture again
+without losing annotations the new rectangle contains:
 
   V move   P pen   R box   A arrow   T text   H highlighter   X pixelate
   1-9 colours   [ ] stroke width   Delete removes   arrows nudge
