@@ -223,6 +223,16 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 - **Command line.** `--output [NAME]` starts with a whole output, `--save-only` and `--copy-only` set what Enter does, `--path` saves to a file or directory, `--foreground` serves a copy without forking.
 - **Scaling.** Each output is drawn and saved in its own device pixels, at any scale and with several outputs.
 
+## Power menu
+
+`shingle-launcher --power` is the power menu ([design/power-menu.md](design/power-menu.md)). Ctrl+Alt+Delete runs it in data/shingle.yaml, and a Wayfire import gains the same binding unless the file binds Ctrl+Alt+Delete itself; pressing it again closes the menu. It works under Shingle and under Wayfire.
+
+- **Look.** A row of five large buttons, Lock, Log out, Suspend, Restart and Shut down, each a white Lucide outline icon over its label, on the launcher's frosted panel: the blurred desktop inside it, sharp around it. The focused button has a faint white fill.
+- **Keys and pointer.** Arrows or Tab and Enter, or the letters L, E, U, R and S; Esc or a click outside closes; the pointer focuses and a click chooses.
+- **Confirmation.** Log out, restart and shut down ask once more in place ("Restart?"); a second Enter, click or letter runs them, and they turn back after `power.confirm_seconds` (4 s).
+- **Actions.** Lock runs `lock.command` (`SHINGLE_LOCK` overrides it). Log out ends Shingle cleanly, saving its session, through the IPC method `shingle/quit` or SIGTERM, and under Wayfire runs `loginctl terminate-session`. Suspend, restart and shut down run `systemctl suspend`, `reboot` and `poweroff`, which logind allows the active local session. The `power:` section renames or hides each action or gives it a command of its own.
+- **In the launcher.** The same five are entries of the launcher's Session category and its search ("Shut down", "reboot", "sleep"), with the same question in place.
+
 ## Lock screen
 
 `shingle-lock` (crates/shingle-lock) is the lock screen, an ext-session-lock-v1 client that takes swaylock's and swaylock-effects' options and unlocks through PAM ([design/lock-screen.md](design/lock-screen.md)). The lock binding (`super+f8`) and `idle.lock_seconds` run `lock.command`, `shingle-lock` by default (`SHINGLE_LOCK` overrides it).

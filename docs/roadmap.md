@@ -147,6 +147,12 @@ The operator's request of 2026-11-28, from the native session on the Latitude 54
 
 Built in workspace `shingle-screenshot-tool` (2026-11-28), with the open questions decided on the operator's behalf for review ([design/screenshot.md](design/screenshot.md#decisions)): `shingle-shot`, a layer-shell client that freezes every output, chooses a region, a window or an output, annotates with pen, box, arrow, label, highlighter and pixelate, undo and redo, and copies (served after it closes) or saves; Print in data/shingle.yaml and in a Wayfire import that binds no Print; WCM's Screenshots page. Open: the operator's use of it on the Latitude 5450.
 
+## 10. Power menu
+
+The operator's request of 2026-11-28, from the native session on the Latitude 5450: "we also dont have a logout, restart, stop menu yet", then "get some icons for this".
+
+Built in workspace `shingle-power-menu` (2026-11-28), with the open questions decided on the operator's behalf for review ([design/power-menu.md](design/power-menu.md#decisions)): `shingle-launcher --power`, lock, log out, suspend, restart and shut down as white Lucide icons on the launcher's frosted panel, with keys, pointer and a confirmation in place for log out, restart and shut down; log out through Shingle's new IPC method `shingle/quit`; the same actions in the launcher's Session category; Ctrl+Alt+Delete in data/shingle.yaml and in a Wayfire import that does not bind it; the `power:` config section and WCM's Power page. Open: the operator's use of it on the Latitude 5450.
+
 ## Open decisions
 
 - **Removing Tilefire fallbacks.** The rename kept fallbacks for old config, session, PAM service and environment variable names. Decide when they can be dropped.
