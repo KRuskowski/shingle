@@ -125,6 +125,8 @@ Since `shingle-config-rehearsal` the operator's own `wayfire.ini` can be rehears
 
 Since `shingle-colour-and-focus-fixes` every configured colour shows the bytes Wayfire writes for it, and the gamma LUT no longer darkens dark tones; WG-7's belief that Wayfire records the view refocused after a minimize as recently focused turned out wrong, and Shingle already matched Wayfire there ([Colour and focus fixes as built](design/wayfire-gaps.md#colour-and-focus-fixes-as-built)).
 
+Since `shingle-expo-float` (the operator's request of 2026-11-28) Expo draws its cells as Wayfire does, without the white border Shingle had, each a dimmed `background_color` with the output's wallpaper and panels in it, and, as a Shingle extra on by default, the cells float very slightly in 3D while Expo is open, settling flat with the zooms; `[expo] float_enabled` and `float_intensity` (YAML `expo.float`) turn it off or scale it ([Expo's look and float as built](design/wayfire-gaps.md#expos-look-and-float-as-built)). Open: the operator's look at it on the Latitude 5450.
+
 ## 7. Soak tests and measurements
 
 Add long-running nested and native soak tests. Measure CPU, RSS, frame latency and GPU behaviour before making any resource or stability claims.

@@ -56,6 +56,8 @@ Super+E opens every configured workspace in its exact grid position. Arrow, H/J/
 
 Expo redraws current client buffers whenever their contents or layout change. Each workspace is scaled into its cell as a whole, as Wayfire's expo scales its wall, so windows keep their places and sizes relative to their workspace. Entry and exit interpolate the workspace wall and its thumbnails. Changing the selection crossfades brightness without changing compositor opacity. Output resizes and window destruction invalidate thumbnail geometry, and configuration reloads dismiss Expo. A zero duration disables the corresponding transition.
 
+Each cell is a workspace as Wayfire's expo draws it: cleared to `background_color`, with the output's wallpaper, panels and other layer surfaces scaled into it, and dimmed to `inactive_brightness` unless selected; `background` shows only around and between the cells, and no cell has a border. While Expo is open the cells float very slightly in 3D, a Shingle extra Wayfire does not have: each tilts by up to 1.5 degrees about its horizontal and vertical axes and moves up to 8 pixels towards or away from the eye, each on its own slow phase with periods of 11 to 22 seconds. The motion rises from flat during the zoom out and settles flat during the zoom in, and presses are mapped through each cell's tilt, so they land on what is drawn. `float.enabled: false` turns it off and `float.intensity` (0 to 4, default 1) scales it; a Wayfire file sets them as `[expo] float_enabled` and `float_intensity`, which Wayfire ignores, and WCM edits both.
+
 ```yaml
 expo:
   background: [0.1, 0.1, 0.1, 1.0]
@@ -67,6 +69,9 @@ expo:
   workspace_bindings:
     - workspace: 2
       binding: super+2
+  float:
+    enabled: true
+    intensity: 1.0
 ```
 
 Wayfire's `select_workspace_2 = <super> KEY_2` and i3's `bindsym Mod4+2 expo select 2` import the same direct binding. WCM edits these as comma-separated `workspace=binding` pairs alongside the other Expo options.
