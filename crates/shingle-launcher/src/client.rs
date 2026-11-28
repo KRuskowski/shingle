@@ -7,10 +7,6 @@ use std::{
   io::{BufRead, BufReader, Write},
   os::unix::net::{UnixListener, UnixStream},
   path::{Path, PathBuf},
-  sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-  },
   time::{Duration, Instant, SystemTime},
 };
 
@@ -73,9 +69,13 @@ const AXIS_STEP: f64 = 15.0;
 /// has its files' times checked.
 const ICON_RECHECK: Duration = Duration::from_secs(24 * 3600);
 /// How long the first frame waits for a capture that is not ready when
-/// the launcher could draw: a capture after the first frame could show
-/// the launcher itself, so it is not used.
+/// the launcher could draw; after it the first frame shows the veil and
+/// the blur fades in over it when it comes, since a copy asked for
+/// before the first commit cannot show the launcher however late it is.
 const CAPTURE_WAIT: Duration = Duration::from_millis(30);
+/// How often the main loop dispatches what the capture thread read for
+/// it while that thread waits.
+const DISPATCH_ELSEWHERE: Duration = Duration::from_millis(4);
 /// How long the capture thread waits for the copies at all.
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long the minimal style's backdrop takes to fade in, in seconds.
@@ -147,6 +147,9 @@ struct OutputBlur {
   /// The blur stretched to [`OutputBlur::size`], made in the capture
   /// thread for the buffer of that size, the usual case; taken once.
   stretched: Option<Vec<u8>>,
+  /// When its copy was asked for, which decides whether it can show
+  /// ([`backdrop::usable`]).
+  requested: Option<Instant>,
 }
 
 /// Which output's blur is stretched to which buffer size: (global,
@@ -158,15 +161,19 @@ struct Backdrop {
   capture: Capture,
   /// When the first frame stops waiting for the capture.
   deadline: Option<Instant>,
-  /// Set to make the capture thread stop waiting.
-  stop: Arc<AtomicBool>,
+  /// Whether the first frame came before the capture and showed the
+  /// veil, which stays until the blur fades in over it.
+  veiled: bool,
   blurred: Vec<OutputBlur>,
   /// The blur stretched to the buffer, for (global, width, height).
   image: Option<(ImageKey, Vec<u8>)>,
-  fade_start: Option<Instant>,
-  /// What the whole buffer shows: the source, the image's key and the
-  /// opacity, and a version that changes with them.
-  shown: Option<(Source, Option<ImageKey>, u32)>,
+  /// When the veil and when the blur began to fade in.
+  veil_start: Option<Instant>,
+  blur_start: Option<Instant>,
+  /// What the whole buffer shows: the source, the image's key, the
+  /// blur's and the veil's opacity, and a version that changes with
+  /// them.
+  shown: Option<(Source, Option<ImageKey>, u32, u32)>,
   version: u64,
 }
 
@@ -411,10 +418,9 @@ pub fn run(
 
   // Signals are blocked above, before the capture thread starts, so that
   // it inherits the mask.
-  let stop = Arc::new(AtomicBool::new(false));
   let capture_state = match capture {
     Some(capture) => {
-      start_capture(&handle, capture, options.started, stop.clone())?;
+      start_capture(&handle, capture, options.started)?;
       Capture::Pending
     }
     None => Capture::Off,
@@ -428,15 +434,24 @@ pub fn run(
   }
 
   // The first frame waits for the capture at most CAPTURE_WAIT from
-  // when it could be drawn.
+  // when it could be drawn. While the capture thread reads the
+  // connection, a timer dispatches what it read for the main queue,
+  // which the loop would not wake for, and wakes the first frame at the
+  // deadline.
   let deadline = (capture_state == Capture::Pending).then(|| {
     let deadline = Instant::now() + CAPTURE_WAIT;
     let _ = handle.insert_source(
-      Timer::from_deadline(deadline),
-      |_, _, state: &mut State| {
+      Timer::from_duration(DISPATCH_ELSEWHERE),
+      move |_, _, state: &mut State| {
         state.dispatch_elsewhere();
-        state.backdrop_dirty = true;
-        TimeoutAction::Drop
+        if state.first_frame.is_none() && Instant::now() >= deadline {
+          state.backdrop_dirty = true;
+        }
+        if state.backdrop.capture == Capture::Pending {
+          TimeoutAction::ToDuration(DISPATCH_ELSEWHERE)
+        } else {
+          TimeoutAction::Drop
+        }
       },
     );
     deadline
@@ -468,10 +483,11 @@ pub fn run(
     backdrop: Backdrop {
       capture: capture_state,
       deadline,
-      stop,
+      veiled: false,
       blurred: Vec::new(),
       image: None,
-      fade_start: None,
+      veil_start: None,
+      blur_start: None,
       shown: None,
       version: 0,
     },
@@ -510,7 +526,6 @@ fn start_capture(
   handle: &LoopHandle<'static, State>,
   capture: shingle_screenshot::Capture,
   started: Instant,
-  stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
   let (sender, receiver) = channel::channel::<Captured>();
   handle
@@ -523,12 +538,11 @@ fn start_capture(
   std::thread::Builder::new()
     .name("capture".to_owned())
     .spawn(move || {
-      let outcomes =
-        capture.wait_unless(CAPTURE_TIMEOUT, || stop.load(Ordering::Relaxed));
+      let outcomes = capture.wait(CAPTURE_TIMEOUT);
       let shots = outcomes
         .into_iter()
-        .filter_map(|(global, (_, outcome))| match outcome {
-          Outcome::Captured(shot) => Some((global, shot)),
+        .filter_map(|(global, finished)| match finished.outcome {
+          Outcome::Captured(shot) => Some((global, shot, finished.requested)),
           _ => None,
         })
         .collect::<Vec<_>>();
@@ -539,7 +553,7 @@ fn start_capture(
       });
       let blurred = shots
         .into_iter()
-        .filter_map(|(global, shot)| {
+        .filter_map(|(global, shot, requested)| {
           let size = (shot.width, shot.height);
           let blurred =
             backdrop::blur(size.0, size.1, &shot.bgra, backdrop::DIM)?;
@@ -549,6 +563,7 @@ fn start_capture(
             size,
             blurred,
             stretched,
+            requested,
           })
         })
         .collect();
@@ -681,8 +696,17 @@ impl State {
           );
         }
         if self.backdrop.capture == Capture::Done {
-          // A capture that could not be blurred, as one of no pixels,
-          // shows the veil rather than nothing.
+          // Only copies asked for before the first frame leave the
+          // launcher out, however late they arrive.
+          let first_commit = self
+            .first_frame
+            .map(|elapsed| self.options.started + elapsed);
+          let blurred = blurred
+            .into_iter()
+            .filter(|blur| backdrop::usable(blur.requested, first_commit))
+            .collect::<Vec<_>>();
+          // A capture that could not be blurred or used, as one of no
+          // pixels, shows the veil rather than nothing.
           if blurred.is_empty() {
             self.backdrop.capture = Capture::Missed;
           }
@@ -694,8 +718,8 @@ impl State {
   }
 
   /// Whether the first frame still waits for the capture; past
-  /// [`CAPTURE_WAIT`] it gives up on it, stops the capture thread and
-  /// shows the veil.
+  /// [`CAPTURE_WAIT`] it shows the veil, and the blur fades in over it
+  /// when the capture thread, which goes on waiting, brings it.
   fn waits_for_capture(&mut self) -> bool {
     if self.first_frame.is_some() || self.backdrop.capture != Capture::Pending {
       return false;
@@ -707,22 +731,25 @@ impl State {
     {
       return true;
     }
-    self.backdrop.stop.store(true, Ordering::Relaxed);
     eprintln!(
       "shingle-launcher: the capture was not ready in {} ms; drawing the \
-       veil",
+       veil until it is",
       CAPTURE_WAIT.as_millis()
     );
-    self.backdrop.capture = Capture::Missed;
+    self.backdrop.veiled = true;
     false
   }
 
   /// Decides what the minimal style's backdrop shows in a buffer of
   /// `size`, stretching the blur when it is new or the output changed;
   /// returns the source and its opacity, 0 to 256.
-  fn update_backdrop(&mut self, size: (u32, u32)) -> (Source, u32) {
+  fn update_backdrop(&mut self, size: (u32, u32)) -> (Source, u32, u32) {
     let backdrop = &mut self.backdrop;
-    let source = Source::of(backdrop.capture, !backdrop.blurred.is_empty());
+    let source = Source::of(
+      backdrop.capture,
+      !backdrop.blurred.is_empty(),
+      backdrop.veiled,
+    );
     let mut key = None;
     if source == Source::Blur {
       let candidates = backdrop
@@ -748,18 +775,31 @@ impl State {
       }
       key = Some(wanted);
     }
-    if source != Source::Nothing && backdrop.fade_start.is_none() {
-      backdrop.fade_start = Some(Instant::now());
+    let start = match source {
+      Source::Nothing => None,
+      Source::Veil => Some(&mut backdrop.veil_start),
+      Source::Blur => Some(&mut backdrop.blur_start),
+    };
+    if let Some(start) = start {
+      start.get_or_insert_with(Instant::now);
     }
-    let alpha = backdrop.fade_start.map_or(0, |start| {
-      backdrop::eased(start.elapsed().as_secs_f32(), FADE)
-    });
-    let shown = Some((source, key, alpha));
+    let opacity = |start: Option<Instant>| {
+      start.map_or(0, |start| {
+        backdrop::eased(start.elapsed().as_secs_f32(), FADE)
+      })
+    };
+    let blur = opacity(backdrop.blur_start);
+    let veil = if blur >= 256 {
+      0
+    } else {
+      opacity(backdrop.veil_start)
+    };
+    let shown = Some((source, key, blur, veil));
     if backdrop.shown != shown {
       backdrop.shown = shown;
       backdrop.version += 1;
     }
-    (source, alpha)
+    (source, blur, veil)
   }
 
   /// The minimal style's frame: the backdrop over the whole buffer when
@@ -772,30 +812,25 @@ impl State {
     size: (u32, u32),
     panel: (u32, u32, u32, u32),
   ) -> Result<bool, String> {
-    let (source, alpha) = self.update_backdrop(size);
+    let (source, blur, veil) = self.update_backdrop(size);
     let (left, top, panel_width, panel_height) = panel;
     self.render_coverage(frame, (panel_width, panel_height))?;
-    let veil = premultiplied(self.theme.backdrop);
     let image = match source {
       Source::Blur => self.backdrop.image.as_ref().map(|(_, image)| image),
       _ => None,
     };
-    let colour = match source {
-      Source::Veil => veil,
-      _ => [0; 4],
-    };
+    // The veil at its opacity, under the blur when the blur fades in
+    // over it.
+    let mut base = [0; 4];
+    backdrop::fade(&premultiplied(self.theme.backdrop), veil, &mut base);
     let version = self.backdrop.version;
     let scale = self.scale() as f32;
     let buffer = &mut self.buffers[index];
     let whole = buffer.painted != Some(version);
     if whole {
       match image {
-        Some(image) => backdrop::fade(image, alpha, buffer.pixels()),
-        None => {
-          let mut pixel = [0; 4];
-          backdrop::fade(&colour, alpha, &mut pixel);
-          buffer.fill(pixel);
-        }
+        Some(image) => backdrop::fade_over(image, blur, base, buffer.pixels()),
+        None => buffer.fill(base),
       }
       buffer.painted = Some(version);
     }
@@ -815,18 +850,17 @@ impl State {
     let stride = panel_width as usize * 4;
     let mut under = vec![0_u8; stride];
     let mut out = vec![0_u8; stride];
-    let mut faded_colour = [0; 4];
-    backdrop::fade(&colour, alpha, &mut faded_colour);
     for row in 0..panel_height as usize {
       let y = top as usize + row;
       match image {
         Some(image) => {
           let start = (y * size.0 as usize + left as usize) * 4;
-          backdrop::fade(&image[start..start + stride], alpha, &mut under);
+          let source = &image[start..start + stride];
+          backdrop::fade_over(source, blur, base, &mut under);
         }
         None => {
           for pixel in under.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&faded_colour);
+            pixel.copy_from_slice(&base);
           }
         }
       }
@@ -875,9 +909,13 @@ impl State {
   /// Whether the backdrop is still fading in.
   fn fading(&self) -> bool {
     self.theme.style == LauncherStyle::Minimal
-      && self.backdrop.shown.is_none_or(|(source, _, alpha)| {
-        source == Source::Nothing || alpha < 256
-      })
+      && self.backdrop.shown.is_none_or(
+        |(source, _, blur, veil)| match source {
+          Source::Nothing => true,
+          Source::Veil => veil < 256,
+          Source::Blur => blur < 256,
+        },
+      )
   }
 
   fn draw(&mut self, qh: &QueueHandle<Self>) {
@@ -1222,8 +1260,9 @@ impl State {
       .iter()
       .find(|(_, target)| *target == Target::Field)
       .map(|(rect, _)| shift(rect));
-    let backdrop = self.backdrop.shown.map(|(source, _, alpha)| {
-      json!({"source": source.name(), "opacity": f64::from(alpha) / 256.0})
+    let backdrop = self.backdrop.shown.map(|(source, _, blur, veil)| {
+      let opacity = if source == Source::Blur { blur } else { veil };
+      json!({"source": source.name(), "opacity": f64::from(opacity) / 256.0})
     });
     json!({
       "event": "frame",

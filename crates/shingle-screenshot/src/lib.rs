@@ -53,6 +53,21 @@ pub enum Outcome {
   TimedOut,
 }
 
+/// How one output's capture ended, with its output's name where it is
+/// known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+  /// The output's `wl_output` name, for outputs bound on the capture's
+  /// own queue.
+  pub name: Option<String>,
+  /// The pixels, or why there are none.
+  pub outcome: Outcome,
+  /// When the copy was asked for, sent at once. A compositor copies what
+  /// it shows after that request, so a client's surfaces committed after
+  /// it are not in the copy, whenever the copy arrives.
+  pub requested: Option<Instant>,
+}
+
 /// A frame's buffer as the compositor described it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Shape {
@@ -70,6 +85,8 @@ struct Pending {
   memory: Option<(OwnedFd, wl_buffer::WlBuffer)>,
   y_invert: bool,
   done: Option<Option<Screenshot>>,
+  /// When the copy into its buffer was asked for.
+  requested: Option<Instant>,
 }
 
 /// The state of the capture queue.
@@ -255,6 +272,7 @@ impl Capture {
           memory: None,
           y_invert: false,
           done: None,
+          requested: None,
         },
       );
     }
@@ -303,10 +321,7 @@ impl Capture {
 
   /// Waits at most `timeout` for every requested copy and returns how
   /// each ended, by global, with the output's name where it is known.
-  pub fn wait(
-    self,
-    timeout: Duration,
-  ) -> HashMap<u32, (Option<String>, Outcome)> {
+  pub fn wait(self, timeout: Duration) -> HashMap<u32, Finished> {
     self.wait_unless(timeout, || false)
   }
 
@@ -318,7 +333,7 @@ impl Capture {
     mut self,
     timeout: Duration,
     stop: impl Fn() -> bool,
-  ) -> HashMap<u32, (Option<String>, Outcome)> {
+  ) -> HashMap<u32, Finished> {
     self.dispatch_until(timeout, |pending| pending.done.is_some(), stop);
     let names = std::mem::take(&mut self.capturer.names);
     let outcomes = self
@@ -339,7 +354,12 @@ impl Capture {
             Outcome::Captured(shot)
           }
         };
-        (global, (name, outcome))
+        let finished = Finished {
+          name,
+          outcome,
+          requested: pending.requested,
+        };
+        (global, finished)
       })
       .collect();
     for output in self.bound.drain(..) {
@@ -386,6 +406,7 @@ impl Capturer {
     pool.destroy();
     pending.frame.copy(&buffer);
     pending.memory = Some((fd, buffer));
+    pending.requested = Some(Instant::now());
   }
 
   /// Reads frame `name`'s pixels once it is ready.

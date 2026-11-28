@@ -31,15 +31,15 @@ pub fn capture_outputs(
   let outcomes = capture.wait(timeout);
   if outcomes
     .values()
-    .any(|(_, outcome)| *outcome == Outcome::TimedOut)
+    .any(|finished| finished.outcome == Outcome::TimedOut)
   {
     eprintln!("shingle-lock: not every output was captured in time");
   }
   outcomes
     .into_iter()
-    .filter_map(|(global, (name, outcome))| {
-      let name = name.as_deref().unwrap_or("unnamed");
-      match outcome {
+    .filter_map(|(global, finished)| {
+      let name = finished.name.as_deref().unwrap_or("unnamed");
+      match finished.outcome {
         Outcome::Captured(shot) => return Some((global, shot)),
         Outcome::TimedOut => eprintln!(
           "shingle-lock: warning: output {global} ({name}) was not captured \

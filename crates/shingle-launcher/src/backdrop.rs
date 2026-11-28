@@ -245,6 +245,23 @@ pub fn fade(source: &[u8], alpha: u32, target: &mut [u8]) {
   }
 }
 
+/// `source`, premultiplied `ARGB8888` bytes, at opacity `alpha` (0 to
+/// 256) over `base`, one premultiplied pixel, into `target`: the blur
+/// fading in over the veil.
+pub fn fade_over(source: &[u8], alpha: u32, base: [u8; 4], target: &mut [u8]) {
+  let alpha = alpha.min(256);
+  let keep = 256 - alpha;
+  for (target, source) in target.chunks_exact_mut(4).zip(source.chunks_exact(4))
+  {
+    for channel in 0..4 {
+      let value = u32::from(source[channel]) * alpha
+        + u32::from(base[channel]) * keep
+        + 128;
+      target[channel] = (value >> 8) as u8;
+    }
+  }
+}
+
 /// Composites one row of the panel's coverage over `under` into `out`.
 ///
 /// The minimal style is drawn in white and black alone, onto a clear of
@@ -295,11 +312,26 @@ pub enum Capture {
   Off,
   /// Asked for and not ready yet.
   Pending,
-  /// Ready before the first frame, and being blurred or blurred.
+  /// Ready, and being blurred or blurred; from copies asked for before
+  /// the first frame ([`usable`]), however late they arrived.
   Done,
-  /// Failed, or ready only after the first frame, when it may show the
-  /// launcher itself.
+  /// Failed, timed out, or only from copies asked for after the first
+  /// frame, which may show the launcher itself.
   Missed,
+}
+
+/// Whether a copy asked for at `requested` can be the backdrop of a
+/// surface first committed at `first_commit`, if it was: the compositor
+/// copies what it shows after the request, so only a request before the
+/// first commit leaves the launcher out of the copy, however late the
+/// copy arrives.
+pub fn usable(
+  requested: Option<std::time::Instant>,
+  first_commit: Option<std::time::Instant>,
+) -> bool {
+  requested.is_some_and(|requested| {
+    first_commit.is_none_or(|commit| requested < commit)
+  })
 }
 
 /// What the minimal style's backdrop shows.
@@ -314,12 +346,15 @@ pub enum Source {
 }
 
 impl Source {
-  /// What the backdrop shows with the capture at `capture` and a blur
-  /// `blurred` or not yet.
-  pub fn of(capture: Capture, blurred: bool) -> Self {
+  /// What the backdrop shows with the capture at `capture`, a blur
+  /// `blurred` or not yet, and `veiled` when the first frame came before
+  /// the capture and showed the veil, which then stays until the blur
+  /// fades in over it.
+  pub fn of(capture: Capture, blurred: bool, veiled: bool) -> Self {
     match capture {
       Capture::Off | Capture::Missed => Self::Veil,
       Capture::Done if blurred => Self::Blur,
+      Capture::Done | Capture::Pending if veiled => Self::Veil,
       Capture::Done | Capture::Pending => Self::Nothing,
     }
   }
@@ -558,12 +593,44 @@ mod tests {
 
   #[test]
   fn the_backdrop_waits_for_its_blur_and_falls_back_to_the_veil() {
-    assert_eq!(Source::of(Capture::Off, false), Source::Veil);
-    assert_eq!(Source::of(Capture::Pending, false), Source::Nothing);
-    assert_eq!(Source::of(Capture::Done, false), Source::Nothing);
-    assert_eq!(Source::of(Capture::Done, true), Source::Blur);
-    assert_eq!(Source::of(Capture::Missed, true), Source::Veil);
+    assert_eq!(Source::of(Capture::Off, false, false), Source::Veil);
+    assert_eq!(Source::of(Capture::Pending, false, false), Source::Nothing);
+    assert_eq!(Source::of(Capture::Done, false, false), Source::Nothing);
+    assert_eq!(Source::of(Capture::Done, true, false), Source::Blur);
+    assert_eq!(Source::of(Capture::Missed, true, false), Source::Veil);
     assert_eq!(Source::Blur.name(), "blur");
+  }
+
+  #[test]
+  fn a_late_capture_asked_for_before_the_first_frame_replaces_the_veil() {
+    use std::time::{Duration, Instant};
+    let requested = Instant::now();
+    let first_commit = requested + Duration::from_millis(90);
+    // The first frame came before the capture: the veil shows while the
+    // thread still waits.
+    assert_eq!(Source::of(Capture::Pending, false, true), Source::Veil);
+    // The copy, asked for before the first commit, arrives 67 ms after
+    // it: usable, and the veil stays until it is blurred.
+    assert!(usable(Some(requested), Some(first_commit)));
+    assert_eq!(Source::of(Capture::Done, false, true), Source::Veil);
+    assert_eq!(Source::of(Capture::Done, true, true), Source::Blur);
+    // A copy asked for after the first commit may show the launcher.
+    assert!(!usable(
+      Some(first_commit + Duration::from_millis(1)),
+      Some(first_commit)
+    ));
+    assert!(!usable(None, Some(first_commit)));
+    // Before any frame every requested copy is usable.
+    assert!(usable(Some(requested), None));
+    assert_eq!(Source::of(Capture::Missed, false, true), Source::Veil);
+    // The blur fades in over the veil: half way it is half of each.
+    let mut target = [0_u8; 4];
+    fade_over(&[200, 100, 0, 255], 128, [0, 0, 0, 180], &mut target);
+    assert_eq!(target, [100, 50, 0, 218]);
+    fade_over(&[200, 100, 0, 255], 256, [0, 0, 0, 180], &mut target);
+    assert_eq!(target, [200, 100, 0, 255]);
+    fade_over(&[200, 100, 0, 255], 0, [0, 0, 0, 180], &mut target);
+    assert_eq!(target, [0, 0, 0, 180]);
   }
 
   #[test]
