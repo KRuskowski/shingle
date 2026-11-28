@@ -209,7 +209,11 @@ pub fn build(
   builder.drag();
   let mut main = boxed(
     Rect::new(0.0, 0.0, size.0, size.1),
-    BoxStyle::fill(theme.panel).with_border(theme.selection, 1.0),
+    outlined(
+      BoxStyle::fill(theme.panel).with_radius(theme.radius),
+      theme.panel_border,
+      theme.line,
+    ),
   );
   set_children(&mut main, builder.main);
   let mut overlay =
@@ -265,7 +269,11 @@ impl Builder<'_> {
       .unwrap_or_default();
     let mut tile = boxed(
       rect,
-      BoxStyle::fill(theme.field).with_radius(rect.width / 4.0),
+      outlined(
+        BoxStyle::fill(theme.tile).with_radius(rect.width / 4.0),
+        theme.tile_border,
+        theme.line,
+      ),
     );
     set_children(
       &mut tile,
@@ -293,13 +301,13 @@ impl Builder<'_> {
     let border = if prompt.is_some() {
       theme.accent
     } else {
-      theme.selection
+      theme.field_border
     };
     let mut field = boxed(
       rect,
       BoxStyle::fill(theme.field)
         .with_radius(6.0)
-        .with_border(border, 1.0),
+        .with_border(border, theme.line),
     );
     let mut children = Vec::new();
     let mut input_x = 0.0;
@@ -354,9 +362,13 @@ impl Builder<'_> {
       );
       let selected = index == self.model.category && !self.model.searching();
       let mut style = if selected {
-        BoxStyle::fill(theme.selection)
+        outlined(
+          BoxStyle::fill(theme.selection),
+          theme.selection_border,
+          theme.line,
+        )
       } else if self.model.hover == Target::Category(index) {
-        BoxStyle::fill(theme.field)
+        BoxStyle::fill(theme.hover)
       } else {
         BoxStyle::default()
       };
@@ -436,9 +448,13 @@ impl Builder<'_> {
       );
       let selected = index == model.selected;
       let style = if selected {
-        BoxStyle::fill(theme.selection)
+        outlined(
+          BoxStyle::fill(theme.selection),
+          theme.selection_border,
+          theme.line,
+        )
       } else if model.hover == Target::Row(index) {
-        BoxStyle::fill(theme.field)
+        BoxStyle::fill(theme.hover)
       } else {
         BoxStyle::default()
       };
@@ -636,9 +652,9 @@ impl Builder<'_> {
     let rect = Rect::new(x, y, metrics.menu_width, height);
     let mut panel = boxed(
       rect,
-      BoxStyle::fill(theme.field)
+      BoxStyle::fill(theme.menu)
         .with_radius(6.0)
-        .with_border(theme.selection, 1.0)
+        .with_border(theme.menu_border, theme.line)
         .with_shadow((0.0, 4.0), 12.0, (0.0, 0.0, 0.0, 0.5)),
     );
     let mut children = Vec::new();
@@ -693,12 +709,11 @@ impl Builder<'_> {
       width,
       metrics.row - 6.0,
     );
-    let (r, g, b, _) = theme.selection;
     let mut ghost = boxed(
       rect,
-      BoxStyle::fill((r, g, b, 0.9))
+      BoxStyle::fill(theme.ghost)
         .with_radius(5.0)
-        .with_border(theme.accent_text(), 1.0),
+        .with_border(theme.accent_text(), theme.line),
     );
     set_children(
       &mut ghost,
@@ -733,8 +748,18 @@ fn plain(text: &str) -> String {
   }
 }
 
+/// `style` with an outline of `color` and `width`, unless `color` is
+/// transparent.
+fn outlined(style: BoxStyle, color: Color, width: f32) -> BoxStyle {
+  if color.3 > 0.0 {
+    style.with_border(color, width)
+  } else {
+    style
+  }
+}
+
 /// A box at `rect` with `style` and no layout of its own.
-fn boxed(rect: Rect, style: BoxStyle) -> Widget {
+pub(crate) fn boxed(rect: Rect, style: BoxStyle) -> Widget {
   let mut widget = Widget::container();
   if let Widget::Container {
     bounds,

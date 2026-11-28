@@ -1,5 +1,5 @@
 //! `wl_shm` buffers covering the output: a premultiplied backdrop written
-//! once, and the panel's rows copied in each frame.
+//! when it changes, and the panel's rows copied in each frame.
 
 use std::{
   fs::File,
@@ -24,8 +24,9 @@ pub struct ShmBuffer {
   pub buffer: wl_buffer::WlBuffer,
   /// Whether the compositor holds it.
   pub busy: bool,
-  /// Whether the backdrop still has to be written.
-  pub fresh: bool,
+  /// The version of the backdrop written over the whole buffer, if any;
+  /// the panel's rows are written over it each frame.
+  pub painted: Option<u64>,
   /// Its size in pixels.
   pub width: u32,
   /// Its height in pixels.
@@ -93,7 +94,7 @@ impl ShmBuffer {
     Ok(Self {
       buffer,
       busy: false,
-      fresh: true,
+      painted: None,
       width,
       height,
       pool,
@@ -103,7 +104,8 @@ impl ShmBuffer {
     })
   }
 
-  fn pixels(&mut self) -> &mut [u8] {
+  /// The buffer's bytes, `ARGB8888` rows from the top.
+  pub fn pixels(&mut self) -> &mut [u8] {
     // SAFETY: the mapping is valid for `len` bytes, and only this client
     // writes it, while the compositor does not hold the buffer.
     unsafe { slice::from_raw_parts_mut(self.mapping.as_ptr().cast(), self.len) }

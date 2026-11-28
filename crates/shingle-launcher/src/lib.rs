@@ -8,10 +8,12 @@
 //! keys and the pointer change ([`model`]), the panel as Gloomy widgets
 //! ([`view`], [`theme`]) and entries' icons ([`icons`] finds them in the
 //! icon theme, [`icon_cache`] decodes and caches them, with [`xpm`] for
-//! old pixmaps). [`render`] draws that with Gloomy, [`shm`] holds the
-//! pixels for the compositor and [`launch`] runs the choice; the binary
-//! adds the Wayland client.
+//! old pixmaps). [`render`] draws that with Gloomy, [`backdrop`] blurs
+//! the output for the minimal style and composes the panel over it,
+//! [`shm`] holds the pixels for the compositor and [`launch`] runs the
+//! choice; the binary adds the Wayland client.
 
+pub mod backdrop;
 pub mod catalog;
 pub mod desktop;
 pub mod files;

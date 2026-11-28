@@ -135,8 +135,9 @@ fn with_environment<T>(
     .collect::<Vec<_>>();
   for (name, value) in overrides {
     // SAFETY: the launcher creates its renderer on the main thread before
-    // it starts any other thread, so no thread reads the environment
-    // concurrently.
+    // it starts any other thread but the capture's, which only reads the
+    // Wayland socket, its own memory file and pixels, and never the
+    // environment; so no thread reads the environment concurrently.
     unsafe { std::env::set_var(name, value) };
   }
   let result = body();
@@ -293,6 +294,30 @@ impl Renderer {
     frame: &mut Frame,
     clear: Color,
     icons: &IconStore,
+    row: impl FnMut(usize, &[u8]),
+  ) -> Result<(), String> {
+    self.render(frame, clear, Some(icons), true, row)
+  }
+
+  /// Draws `frame`, whose colours are all greys, without its icons over a
+  /// clear of red 0 and green 1, and hands each row as read back to `row`:
+  /// its red channel is the frame's colour premultiplied and green minus
+  /// red how much of what is under shows through
+  /// ([`crate::backdrop::over`]), since Gloomy blends each channel alike.
+  pub fn draw_coverage(
+    &mut self,
+    frame: &mut Frame,
+    row: impl FnMut(usize, &[u8]),
+  ) -> Result<(), String> {
+    self.render(frame, (0.0, 1.0, 0.0, 0.0), None, false, row)
+  }
+
+  fn render(
+    &mut self,
+    frame: &mut Frame,
+    clear: Color,
+    icons: Option<&IconStore>,
+    opaque: bool,
     mut row: impl FnMut(usize, &[u8]),
   ) -> Result<(), String> {
     let target = self.target.as_ref().ok_or("no target")?;
@@ -326,8 +351,14 @@ impl Renderer {
     // places images in logical pixels on a target of device pixels, so
     // the icons are drawn here at device pixels, one texel per pixel.
     let scale = self.scale;
-    for slot in &frame.icons {
-      let Some(pixels) = icons.get(&slot.icon).cloned() else {
+    let slots = if icons.is_some() {
+      &frame.icons[..]
+    } else {
+      &[]
+    };
+    for slot in slots {
+      let Some(pixels) = icons.and_then(|icons| icons.get(&slot.icon)).cloned()
+      else {
         continue;
       };
       let size = Vec2::new(pixels.width as f32, pixels.height as f32);
@@ -424,8 +455,10 @@ impl Renderer {
         let start = index * target.stride as usize;
         let end = start + line.len();
         line.copy_from_slice(&data[start..end]);
-        for pixel in line.chunks_exact_mut(4) {
-          pixel[3] = 255;
+        if opaque {
+          for pixel in line.chunks_exact_mut(4) {
+            pixel[3] = 255;
+          }
         }
         row(index, &line);
       }
@@ -622,6 +655,50 @@ mod tests {
       })
       .unwrap();
     Some((pixels, width as usize))
+  }
+
+  #[test]
+  fn coverage_is_the_white_and_what_shows_through() {
+    let mut renderer = match Renderer::new(RendererChoice::Auto) {
+      Ok(renderer) => renderer,
+      Err(error) => {
+        eprintln!("skipped, no renderer: {error}");
+        return;
+      }
+    };
+    renderer.resize(40, 20, 1.0);
+    let boxed = |x: f32, width: f32, color: Color| {
+      crate::view::boxed(
+        crate::view::Rect::new(x, 0.0, width, 20.0),
+        gloomy_core::BoxStyle::fill(color),
+      )
+    };
+    let mut main = boxed(0.0, 40.0, (0.0, 0.0, 0.0, 0.0));
+    if let gloomy_core::Widget::Container { children, .. } = &mut main {
+      children.push(boxed(0.0, 20.0, (1.0, 1.0, 1.0, 0.5)));
+      children.push(boxed(10.0, 20.0, (0.0, 0.0, 0.0, 1.0)));
+    }
+    let mut frame = Frame {
+      main,
+      overlay: gloomy_core::Widget::container(),
+      icons: Vec::new(),
+      regions: Vec::new(),
+    };
+    let mut pixels = Vec::new();
+    renderer
+      .draw_coverage(&mut frame, |_, bytes| pixels.extend_from_slice(bytes))
+      .unwrap();
+    let at = |x: usize, y: usize| {
+      let index = (y * 40 + x) * 4;
+      let pixel = &pixels[index..index + 4];
+      (pixel[2], pixel[1].saturating_sub(pixel[2]))
+    };
+    // (white, through): half white; black, through nothing; the clear.
+    let (white, through) = at(5, 10);
+    assert!((126..=129).contains(&white), "{white}");
+    assert!((126..=129).contains(&through), "{through}");
+    assert_eq!(at(25, 10), (0, 0));
+    assert_eq!(at(35, 10), (0, 255));
   }
 
   #[test]

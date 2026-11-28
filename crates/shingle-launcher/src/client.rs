@@ -7,11 +7,16 @@ use std::{
   io::{BufRead, BufReader, Write},
   os::unix::net::{UnixListener, UnixStream},
   path::{Path, PathBuf},
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
   time::{Duration, Instant, SystemTime},
 };
 
 use calloop::{
-  EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+  Dispatcher, EventLoop, Interest, LoopHandle, Mode, PostAction,
+  RegistrationToken,
   channel::{self, Event as ChannelEvent},
   generic::Generic,
   signals::{Signal, Signals},
@@ -19,7 +24,9 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use serde_json::{Value, json};
+use shingle_config::LauncherStyle;
 use shingle_launcher::{
+  backdrop::{self, Blurred, Capture, Placed, Source},
   icon_cache::{CachedIcon, IconStore, cache_path, modified, resolve},
   icons::{IconLookup, IconPaths},
   index::{Index, SearchPaths, save_cache, scan},
@@ -30,11 +37,12 @@ use shingle_launcher::{
   theme::Theme,
   view::{self, Frame, Rect},
 };
+use shingle_screenshot::{Outcome, pick_capture};
 use wayland_client::{
-  Connection, Dispatch, Proxy, QueueHandle, WEnum,
+  Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
   globals::{GlobalListContents, registry_queue_init},
   protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer,
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
   },
 };
@@ -64,6 +72,14 @@ const AXIS_STEP: f64 = 15.0;
 /// which finds icons installed into a theme since; a younger cache only
 /// has its files' times checked.
 const ICON_RECHECK: Duration = Duration::from_secs(24 * 3600);
+/// How long the first frame waits for a capture that is not ready when
+/// the launcher could draw: a capture after the first frame could show
+/// the launcher itself, so it is not used.
+const CAPTURE_WAIT: Duration = Duration::from_millis(30);
+/// How long the capture thread waits for the copies at all.
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long the minimal style's backdrop takes to fade in, in seconds.
+const FADE: f32 = 0.18;
 
 /// A size or position in logical pixels.
 type Point = (f32, f32);
@@ -113,8 +129,62 @@ struct Pointer {
   scroll: f64,
 }
 
+/// What the capture thread sends.
+enum Captured {
+  /// The copies are done, or failed, `ms` after `main` began.
+  Copied { ms: f64, count: usize },
+  /// Each output's blur, which took `ms`.
+  Blurred { ms: f64, blurred: Vec<OutputBlur> },
+}
+
+/// One output's blur.
+struct OutputBlur {
+  /// The output's global.
+  global: u32,
+  /// The capture's size in pixels.
+  size: (u32, u32),
+  blurred: Blurred,
+  /// The blur stretched to [`OutputBlur::size`], made in the capture
+  /// thread for the buffer of that size, the usual case; taken once.
+  stretched: Option<Vec<u8>>,
+}
+
+/// Which output's blur is stretched to which buffer size: (global,
+/// width, height).
+type ImageKey = (u32, u32, u32);
+
+/// The minimal style's backdrop.
+struct Backdrop {
+  capture: Capture,
+  /// When the first frame stops waiting for the capture.
+  deadline: Option<Instant>,
+  /// Set to make the capture thread stop waiting.
+  stop: Arc<AtomicBool>,
+  blurred: Vec<OutputBlur>,
+  /// The blur stretched to the buffer, for (global, width, height).
+  image: Option<(ImageKey, Vec<u8>)>,
+  fade_start: Option<Instant>,
+  /// What the whole buffer shows: the source, the image's key and the
+  /// opacity, and a version that changes with them.
+  shown: Option<(Source, Option<ImageKey>, u32)>,
+  version: u64,
+}
+
+/// The minimal style's panel as last drawn, `ARGB8888` coverage rows
+/// ([`backdrop::over`]).
+struct Coverage {
+  width: u32,
+  height: u32,
+  rows: Vec<u8>,
+}
+
+/// The main queue's source in the loop, kept to dispatch what another
+/// thread read for it.
+type WaylandDispatcher = Dispatcher<'static, WaylandSource<State>, State>;
+
 struct State {
   connection: Connection,
+  wayland: WaylandDispatcher,
   handle: LoopHandle<'static, State>,
   shm: wl_shm::WlShm,
   _seat: Option<wl_seat::WlSeat>,
@@ -134,6 +204,11 @@ struct State {
   buffers: Vec<ShmBuffer>,
   frame_pending: bool,
   dirty: bool,
+  /// Whether only the backdrop changed: its fade or its blur.
+  backdrop_dirty: bool,
+  entered: Option<u32>,
+  backdrop: Backdrop,
+  coverage: Option<Coverage>,
   model: Model,
   theme: Theme,
   renderer: Renderer,
@@ -144,16 +219,33 @@ struct State {
   exit: Option<Exit>,
 }
 
-/// Runs the launcher until it launches something or is closed. `model`,
-/// `renderer` and `theme` are ready; `connection` is the compositor.
-pub fn run(
+/// The surface and the capture, asked for as soon as the compositor is
+/// connected, so that it configures the surface and copies the output
+/// while the launcher loads its index and opens the GPU.
+pub struct Opened {
   connection: Connection,
-  model: Model,
-  renderer: Renderer,
-  theme: Theme,
-  options: Options,
-  listener: Option<UnixListener>,
-) -> Result<(), String> {
+  queue: EventQueue<State>,
+  shm: wl_shm::WlShm,
+  seat: Option<wl_seat::WlSeat>,
+  cursor_shapes: Option<WpCursorShapeManagerV1>,
+  surface: wl_surface::WlSurface,
+  layer: ZwlrLayerSurfaceV1,
+  viewport: Option<WpViewport>,
+  fractional: Option<WpFractionalScaleV1>,
+  /// Bound so that the surface's enter names the output it is on.
+  _outputs: Vec<(u32, wl_output::WlOutput)>,
+  capture: Option<shingle_screenshot::Capture>,
+}
+
+/// Creates the layer surface on `connection` and, for the minimal style
+/// with its blur, asks for the capture of every output; `timing` prints
+/// when, from `started`.
+pub fn open(
+  connection: Connection,
+  theme: &Theme,
+  timing: bool,
+  started: Instant,
+) -> Result<Opened, String> {
   let (globals, queue) = registry_queue_init::<State>(&connection)
     .map_err(|error| format!("Wayland registry: {error}"))?;
   let qh = queue.handle();
@@ -197,12 +289,97 @@ pub fn run(
     zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
   );
   surface.commit();
+  let outputs = globals
+    .contents()
+    .clone_list()
+    .into_iter()
+    .filter(|global| global.interface == "wl_output")
+    .map(|global| {
+      let output: wl_output::WlOutput = globals.registry().bind(
+        global.name,
+        global.version.min(4),
+        &qh,
+        global.name,
+      );
+      (global.name, output)
+    })
+    .collect::<Vec<_>>();
+  // The capture is waited for in a thread while the GPU opens, which
+  // also blurs it.
+  let wants_blur = theme.style == LauncherStyle::Minimal && theme.blur;
+  let capture = if wants_blur && !outputs.is_empty() {
+    match shingle_screenshot::Capture::new(&connection, &globals) {
+      Ok(mut capture) => {
+        capture.request(&outputs);
+        if timing {
+          eprintln!(
+            "shingle-launcher: capture asked for after {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0,
+          );
+        }
+        Some(capture)
+      }
+      Err(error) => {
+        eprintln!("shingle-launcher: no blurred backdrop, {error}");
+        None
+      }
+    }
+  } else {
+    let _ = connection.flush();
+    None
+  };
+  Ok(Opened {
+    connection,
+    queue,
+    shm,
+    seat,
+    cursor_shapes,
+    surface,
+    layer,
+    viewport,
+    fractional,
+    _outputs: outputs,
+    capture,
+  })
+}
 
+/// Runs the launcher until it launches something or is closed. `model`
+/// and `theme` are ready; `opened` is the surface on the compositor;
+/// `renderer` opens the GPU, which it does once the capture thread waits,
+/// so that the compositor works meanwhile.
+pub fn run(
+  opened: Opened,
+  model: Model,
+  renderer: impl FnOnce() -> Result<Renderer, String>,
+  theme: Theme,
+  options: Options,
+  listener: Option<UnixListener>,
+) -> Result<(), String> {
+  let Opened {
+    connection,
+    queue,
+    shm,
+    seat,
+    cursor_shapes,
+    surface,
+    layer,
+    viewport,
+    fractional,
+    _outputs,
+    capture,
+  } = opened;
+  let qh = queue.handle();
   let mut event_loop = EventLoop::<State>::try_new()
     .map_err(|error| format!("event loop: {error}"))?;
   let handle = event_loop.handle();
-  WaylandSource::new(connection.clone(), queue)
-    .insert(handle.clone())
+  let wayland: WaylandDispatcher = Dispatcher::new(
+    WaylandSource::new(connection.clone(), queue),
+    |_, queue: &mut EventQueue<State>, state: &mut State| {
+      queue.dispatch_pending(state)
+    },
+  );
+  handle
+    .register_dispatcher(wayland.clone())
     .map_err(|error| format!("Wayland source: {error}"))?;
   let signals =
     Signals::new(&[Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP])
@@ -232,8 +409,41 @@ pub fn run(
       .map_err(|error| format!("instance socket: {error}"))?;
   }
 
+  // Signals are blocked above, before the capture thread starts, so that
+  // it inherits the mask.
+  let stop = Arc::new(AtomicBool::new(false));
+  let capture_state = match capture {
+    Some(capture) => {
+      start_capture(&handle, capture, options.started, stop.clone())?;
+      Capture::Pending
+    }
+    None => Capture::Off,
+  };
+  let renderer = renderer()?;
+  if options.timing {
+    eprintln!(
+      "shingle-launcher: GPU ready after {:.1} ms",
+      options.started.elapsed().as_secs_f64() * 1000.0
+    );
+  }
+
+  // The first frame waits for the capture at most CAPTURE_WAIT from
+  // when it could be drawn.
+  let deadline = (capture_state == Capture::Pending).then(|| {
+    let deadline = Instant::now() + CAPTURE_WAIT;
+    let _ = handle.insert_source(
+      Timer::from_deadline(deadline),
+      |_, _, state: &mut State| {
+        state.dispatch_elsewhere();
+        state.backdrop_dirty = true;
+        TimeoutAction::Drop
+      },
+    );
+    deadline
+  });
   let mut state = State {
     connection,
+    wayland,
     handle,
     shm,
     _seat: seat,
@@ -253,6 +463,19 @@ pub fn run(
     buffers: Vec::new(),
     frame_pending: false,
     dirty: true,
+    backdrop_dirty: false,
+    entered: None,
+    backdrop: Backdrop {
+      capture: capture_state,
+      deadline,
+      stop,
+      blurred: Vec::new(),
+      image: None,
+      fade_start: None,
+      shown: None,
+      version: 0,
+    },
+    coverage: None,
     model,
     theme,
     renderer,
@@ -262,11 +485,13 @@ pub fn run(
     rescan_started: false,
     exit: None,
   };
+  // The capture thread may have read the compositor's first events.
+  state.dispatch_elsewhere();
   while state.exit.is_none() {
     event_loop
       .dispatch(None, &mut state)
       .map_err(|error| format!("event loop: {error}"))?;
-    if state.dirty && state.exit.is_none() {
+    if (state.dirty || state.backdrop_dirty) && state.exit.is_none() {
       state.draw(&qh);
     }
   }
@@ -277,6 +502,63 @@ pub fn run(
     Some(Exit::Failed(message)) => Err(message),
     _ => Ok(()),
   }
+}
+
+/// Waits for `capture` in a thread and blurs what it brings; the results
+/// arrive in the loop of `handle`.
+fn start_capture(
+  handle: &LoopHandle<'static, State>,
+  capture: shingle_screenshot::Capture,
+  started: Instant,
+  stop: Arc<AtomicBool>,
+) -> Result<(), String> {
+  let (sender, receiver) = channel::channel::<Captured>();
+  handle
+    .insert_source(receiver, |event, _, state| {
+      if let ChannelEvent::Msg(captured) = event {
+        state.captured(captured);
+      }
+    })
+    .map_err(|error| format!("capture: {error}"))?;
+  std::thread::Builder::new()
+    .name("capture".to_owned())
+    .spawn(move || {
+      let outcomes =
+        capture.wait_unless(CAPTURE_TIMEOUT, || stop.load(Ordering::Relaxed));
+      let shots = outcomes
+        .into_iter()
+        .filter_map(|(global, (_, outcome))| match outcome {
+          Outcome::Captured(shot) => Some((global, shot)),
+          _ => None,
+        })
+        .collect::<Vec<_>>();
+      let copied = Instant::now();
+      let _ = sender.send(Captured::Copied {
+        ms: (copied - started).as_secs_f64() * 1000.0,
+        count: shots.len(),
+      });
+      let blurred = shots
+        .into_iter()
+        .filter_map(|(global, shot)| {
+          let size = (shot.width, shot.height);
+          let blurred =
+            backdrop::blur(size.0, size.1, &shot.bgra, backdrop::DIM)?;
+          let stretched = Some(backdrop::stretch(&blurred, size.0, size.1));
+          Some(OutputBlur {
+            global,
+            size,
+            blurred,
+            stretched,
+          })
+        })
+        .collect();
+      let _ = sender.send(Captured::Blurred {
+        ms: copied.elapsed().as_secs_f64() * 1000.0,
+        blurred,
+      });
+    })
+    .map_err(|error| format!("capture: {error}"))?;
+  Ok(())
 }
 
 /// The first line a second instance wrote.
@@ -357,10 +639,253 @@ impl State {
     }
   }
 
+  /// Dispatches the events of the main queue that another thread read
+  /// from the connection: the loop sleeps until the connection has more
+  /// to read and would not see them.
+  fn dispatch_elsewhere(&mut self) {
+    let wayland = self.wayland.clone();
+    let mut source = wayland.as_source_mut();
+    if let Err(error) = source.queue().dispatch_pending(self) {
+      self.fail(format!("Wayland: {error}"));
+    }
+    let _ = source.queue().flush();
+  }
+
+  /// Takes what the capture thread sent.
+  fn captured(&mut self, captured: Captured) {
+    self.dispatch_elsewhere();
+    match captured {
+      Captured::Copied { ms, count } => {
+        self.trace(json!({"event": "captured", "ms": ms, "outputs": count}));
+        if self.options.timing {
+          eprintln!(
+            "shingle-launcher: capture of {count} output(s) ready after \
+             {ms:.1} ms"
+          );
+        }
+        if self.backdrop.capture == Capture::Pending {
+          self.backdrop.capture = if count > 0 {
+            Capture::Done
+          } else {
+            Capture::Missed
+          };
+          self.backdrop_dirty = true;
+        }
+      }
+      Captured::Blurred { ms, blurred } => {
+        if self.options.timing {
+          eprintln!(
+            "shingle-launcher: backdrop blurred after {:.1} ms ({ms:.1} ms \
+             to blur)",
+            self.options.started.elapsed().as_secs_f64() * 1000.0,
+          );
+        }
+        if self.backdrop.capture == Capture::Done {
+          // A capture that could not be blurred, as one of no pixels,
+          // shows the veil rather than nothing.
+          if blurred.is_empty() {
+            self.backdrop.capture = Capture::Missed;
+          }
+          self.backdrop.blurred = blurred;
+          self.backdrop_dirty = true;
+        }
+      }
+    }
+  }
+
+  /// Whether the first frame still waits for the capture; past
+  /// [`CAPTURE_WAIT`] it gives up on it, stops the capture thread and
+  /// shows the veil.
+  fn waits_for_capture(&mut self) -> bool {
+    if self.first_frame.is_some() || self.backdrop.capture != Capture::Pending {
+      return false;
+    }
+    if self
+      .backdrop
+      .deadline
+      .is_some_and(|deadline| Instant::now() < deadline)
+    {
+      return true;
+    }
+    self.backdrop.stop.store(true, Ordering::Relaxed);
+    eprintln!(
+      "shingle-launcher: the capture was not ready in {} ms; drawing the \
+       veil",
+      CAPTURE_WAIT.as_millis()
+    );
+    self.backdrop.capture = Capture::Missed;
+    false
+  }
+
+  /// Decides what the minimal style's backdrop shows in a buffer of
+  /// `size`, stretching the blur when it is new or the output changed;
+  /// returns the source and its opacity, 0 to 256.
+  fn update_backdrop(&mut self, size: (u32, u32)) -> (Source, u32) {
+    let backdrop = &mut self.backdrop;
+    let source = Source::of(backdrop.capture, !backdrop.blurred.is_empty());
+    let mut key = None;
+    if source == Source::Blur {
+      let candidates = backdrop
+        .blurred
+        .iter()
+        .map(|blur| (blur.global, None, blur.size))
+        .collect::<Vec<_>>();
+      let chosen =
+        pick_capture(&candidates, self.entered.unwrap_or(u32::MAX), None, size)
+          .unwrap_or(0);
+      let blur = &mut backdrop.blurred[chosen];
+      let wanted = (blur.global, size.0, size.1);
+      if backdrop
+        .image
+        .as_ref()
+        .is_none_or(|(key, _)| *key != wanted)
+      {
+        let image = match blur.stretched.take() {
+          Some(image) if blur.size == size => image,
+          _ => backdrop::stretch(&blur.blurred, size.0, size.1),
+        };
+        backdrop.image = Some((wanted, image));
+      }
+      key = Some(wanted);
+    }
+    if source != Source::Nothing && backdrop.fade_start.is_none() {
+      backdrop.fade_start = Some(Instant::now());
+    }
+    let alpha = backdrop.fade_start.map_or(0, |start| {
+      backdrop::eased(start.elapsed().as_secs_f32(), FADE)
+    });
+    let shown = Some((source, key, alpha));
+    if backdrop.shown != shown {
+      backdrop.shown = shown;
+      backdrop.version += 1;
+    }
+    (source, alpha)
+  }
+
+  /// The minimal style's frame: the backdrop over the whole buffer when
+  /// it changed, then the panel's coverage over it, drawn again only when
+  /// the panel changed. Returns whether the whole buffer was written.
+  fn draw_minimal(
+    &mut self,
+    index: usize,
+    frame: &mut Frame,
+    size: (u32, u32),
+    panel: (u32, u32, u32, u32),
+  ) -> Result<bool, String> {
+    let (source, alpha) = self.update_backdrop(size);
+    let (left, top, panel_width, panel_height) = panel;
+    self.render_coverage(frame, (panel_width, panel_height))?;
+    let veil = premultiplied(self.theme.backdrop);
+    let image = match source {
+      Source::Blur => self.backdrop.image.as_ref().map(|(_, image)| image),
+      _ => None,
+    };
+    let colour = match source {
+      Source::Veil => veil,
+      _ => [0; 4],
+    };
+    let version = self.backdrop.version;
+    let scale = self.scale() as f32;
+    let buffer = &mut self.buffers[index];
+    let whole = buffer.painted != Some(version);
+    if whole {
+      match image {
+        Some(image) => backdrop::fade(image, alpha, buffer.pixels()),
+        None => {
+          let mut pixel = [0; 4];
+          backdrop::fade(&colour, alpha, &mut pixel);
+          buffer.fill(pixel);
+        }
+      }
+      buffer.painted = Some(version);
+    }
+    let placed = frame
+      .icons
+      .iter()
+      .filter_map(|slot| {
+        let icon = self.icons.get(&slot.icon)?;
+        Some(Placed {
+          x: (slot.rect.x * scale).round() as i64,
+          y: (slot.rect.y * scale).round() as i64,
+          icon: icon.as_ref(),
+        })
+      })
+      .collect::<Vec<_>>();
+    let coverage = self.coverage.as_ref().expect("drawn above");
+    let stride = panel_width as usize * 4;
+    let mut under = vec![0_u8; stride];
+    let mut out = vec![0_u8; stride];
+    let mut faded_colour = [0; 4];
+    backdrop::fade(&colour, alpha, &mut faded_colour);
+    for row in 0..panel_height as usize {
+      let y = top as usize + row;
+      match image {
+        Some(image) => {
+          let start = (y * size.0 as usize + left as usize) * 4;
+          backdrop::fade(&image[start..start + stride], alpha, &mut under);
+        }
+        None => {
+          for pixel in under.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&faded_colour);
+          }
+        }
+      }
+      backdrop::compose_row(
+        row as i64,
+        &coverage.rows[row * stride..(row + 1) * stride],
+        &mut under,
+        &placed,
+        &mut out,
+      );
+      buffer.write_row(left, y as u32, &out);
+    }
+    Ok(whole)
+  }
+
+  /// Draws the minimal style's panel of `size` device pixels into
+  /// [`State::coverage`] when it changed since the last time.
+  fn render_coverage(
+    &mut self,
+    frame: &mut Frame,
+    size: (u32, u32),
+  ) -> Result<(), String> {
+    let current = !self.dirty
+      && self
+        .coverage
+        .as_ref()
+        .is_some_and(|coverage| (coverage.width, coverage.height) == size);
+    if current {
+      return Ok(());
+    }
+    let stride = size.0 as usize * 4;
+    let mut rows = vec![0_u8; stride * size.1 as usize];
+    self.renderer.draw_coverage(frame, |row, bytes| {
+      let start = row * stride;
+      let count = bytes.len().min(stride);
+      rows[start..start + count].copy_from_slice(&bytes[..count]);
+    })?;
+    self.coverage = Some(Coverage {
+      width: size.0,
+      height: size.1,
+      rows,
+    });
+    Ok(())
+  }
+
+  /// Whether the backdrop is still fading in.
+  fn fading(&self) -> bool {
+    self.theme.style == LauncherStyle::Minimal
+      && self.backdrop.shown.is_none_or(|(source, _, alpha)| {
+        source == Source::Nothing || alpha < 256
+      })
+  }
+
   fn draw(&mut self, qh: &QueueHandle<Self>) {
     if self.frame_pending {
       return;
     }
+    let waiting =
+      self.theme.style == LauncherStyle::Minimal && self.waits_for_capture();
     let Some((output, panel, origin)) = self.geometry() else {
       return;
     };
@@ -404,21 +929,43 @@ impl State {
     self
       .renderer
       .resize(panel_width, panel_height, scale as f32);
-    let buffer = &mut self.buffers[index];
-    let fresh = buffer.fresh;
-    if fresh {
-      buffer.fill(premultiplied(self.theme.backdrop));
-      buffer.fresh = false;
+    // While the first frame waits for the capture, the panel is drawn
+    // already; the frame that shows it composes it over the backdrop.
+    if waiting {
+      if let Err(error) =
+        self.render_coverage(&mut frame, (panel_width, panel_height))
+      {
+        return self.fail(format!("drawing: {error}"));
+      }
+      self.dirty = false;
+      return;
     }
-    let drawn = self.renderer.draw(
-      &mut frame,
-      self.theme.panel,
-      &self.icons,
-      |row, bytes| buffer.write_row(left, top + row as u32, bytes),
-    );
-    if let Err(error) = drawn {
-      return self.fail(format!("drawing: {error}"));
-    }
+    let drawn = match self.theme.style {
+      LauncherStyle::Minimal => self.draw_minimal(
+        index,
+        &mut frame,
+        (width, height),
+        (left, top, panel_width, panel_height),
+      ),
+      LauncherStyle::Classic => {
+        let buffer = &mut self.buffers[index];
+        let fresh = buffer.painted.is_none();
+        if fresh {
+          buffer.fill(premultiplied(self.theme.backdrop));
+          buffer.painted = Some(0);
+        }
+        self
+          .renderer
+          .draw(&mut frame, self.theme.panel, &self.icons, |row, bytes| {
+            buffer.write_row(left, top + row as u32, bytes)
+          })
+          .map(|()| fresh)
+      }
+    };
+    let fresh = match drawn {
+      Ok(whole) => whole,
+      Err(error) => return self.fail(format!("drawing: {error}")),
+    };
     let buffer = &mut self.buffers[index];
     buffer.busy = true;
     match &self.viewport {
@@ -445,6 +992,7 @@ impl State {
     self.frame_pending = true;
     self.surface.commit();
     self.dirty = false;
+    self.backdrop_dirty = false;
     self.frame = Some(frame);
     if self.first_frame.is_none() {
       let elapsed = self.options.started.elapsed();
@@ -670,9 +1218,19 @@ impl State {
         .collect::<Vec<_>>()
     });
     let panel = self.geometry().map(|(_, size, _)| size).unwrap_or_default();
+    let field = regions
+      .iter()
+      .find(|(_, target)| *target == Target::Field)
+      .map(|(rect, _)| shift(rect));
+    let backdrop = self.backdrop.shown.map(|(source, _, alpha)| {
+      json!({"source": source.name(), "opacity": f64::from(alpha) / 256.0})
+    });
     json!({
       "event": "frame",
       "ms": self.options.started.elapsed().as_secs_f64() * 1000.0,
+      "style": self.theme.style.as_str(),
+      "backdrop": backdrop,
+      "field": field,
       "query": model.query,
       "prompt": model.prompt.as_ref().map(|prompt| json!({
         "label": prompt.kind.label(), "text": prompt.text,
@@ -953,6 +1511,13 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
+    if let wl_surface::Event::Enter { output } = &event
+      && let Some(global) = output.data::<u32>()
+      && state.entered != Some(*global)
+    {
+      state.entered = Some(*global);
+      state.backdrop_dirty = true;
+    }
     // With a viewport the fractional scale is used instead.
     if let wl_surface::Event::PreferredBufferScale { factor } = event
       && factor != state.scale
@@ -977,6 +1542,9 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
   ) {
     if let wl_callback::Event::Done { .. } = event {
       state.frame_pending = false;
+      if state.fading() {
+        state.backdrop_dirty = true;
+      }
     }
   }
 }
@@ -1263,6 +1831,18 @@ impl Dispatch<WpFractionalScaleV1, ()> for State {
       state.buffers.clear();
       state.dirty = true;
     }
+  }
+}
+
+impl Dispatch<wl_output::WlOutput, u32> for State {
+  fn event(
+    _: &mut Self,
+    _: &wl_output::WlOutput,
+    _: wl_output::Event,
+    _: &u32,
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
   }
 }
 

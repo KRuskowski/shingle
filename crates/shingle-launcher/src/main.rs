@@ -11,8 +11,11 @@ use std::{
   time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use shingle_config::{LauncherConfig, ShingleConfig, default_path};
+use shingle_config::{
+  LauncherConfig, LauncherStyle, ShingleConfig, default_path,
+};
 use shingle_launcher::{
+  backdrop::{Placed, compose_row},
   files::Paths,
   history::History,
   icon_cache::{IconStore, resolve},
@@ -222,13 +225,15 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     listener = UnixListener::bind(socket).ok();
   }
   // Connect first, so that a missing compositor fails before the GPU
-  // starts.
-  let connection = match &arguments.screenshot {
+  // starts, and create the surface and ask for the capture at once, so
+  // that the compositor works on them while the index loads.
+  let opened = match &arguments.screenshot {
     Some(_) => None,
-    None => Some(
-      wayland_client::Connection::connect_to_env()
-        .map_err(|error| format!("cannot connect to Wayland: {error}"))?,
-    ),
+    None => {
+      let connection = wayland_client::Connection::connect_to_env()
+        .map_err(|error| format!("cannot connect to Wayland: {error}"))?;
+      Some(client::open(connection, &theme, arguments.timing, started)?)
+    }
   };
 
   let (index, scanned) = match load_cache(&paths.index_cache) {
@@ -257,9 +262,8 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     },
     now(),
   );
-  let renderer = Renderer::new(choice)?;
-
   if let Some(path) = arguments.screenshot {
+    let renderer = Renderer::new(choice)?;
     for character in arguments.query.chars() {
       model.key(Key::Text(character.to_string()), Modifiers::NONE);
     }
@@ -279,9 +283,9 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     icon_cache: paths.icon_cache.clone(),
   };
   let result = client::run(
-    connection.expect("connected"),
+    opened.expect("connected"),
     model,
-    renderer,
+    || Renderer::new(choice),
     theme,
     options,
     listener,
@@ -343,7 +347,8 @@ fn screenshot(
   };
   let mut pixels = vec![0_u8; width as usize * height as usize * 4];
   let stride = width as usize * 4;
-  renderer.draw(&mut frame, theme.panel, &icons, |row, bytes| {
+  // BGRA rows as RGBA.
+  let mut put = |row: usize, bytes: &[u8]| {
     let start = row * stride;
     for (target, source) in pixels[start..start + stride]
       .chunks_exact_mut(4)
@@ -351,7 +356,41 @@ fn screenshot(
     {
       target.copy_from_slice(&[source[2], source[1], source[0], 255]);
     }
-  })?;
+  };
+  match theme.style {
+    LauncherStyle::Classic => {
+      renderer.draw(&mut frame, theme.panel, &icons, put)?;
+    }
+    // The minimal style over black, since there is no output to blur.
+    LauncherStyle::Minimal => {
+      let placed = frame
+        .icons
+        .iter()
+        .filter_map(|slot| {
+          Some(Placed {
+            x: (slot.rect.x * scale).round() as i64,
+            y: (slot.rect.y * scale).round() as i64,
+            icon: icons.get(&slot.icon)?.as_ref(),
+          })
+        })
+        .collect::<Vec<_>>();
+      let mut under = vec![0_u8; stride];
+      let mut out = vec![0_u8; stride];
+      renderer.draw_coverage(&mut frame, |row, bytes| {
+        for pixel in under.chunks_exact_mut(4) {
+          pixel.copy_from_slice(&[0, 0, 0, 255]);
+        }
+        compose_row(
+          row as i64,
+          &bytes[..stride],
+          &mut under,
+          &placed,
+          &mut out,
+        );
+        put(row, &out);
+      })?;
+    }
+  }
   let saved = if path.extension().is_some_and(|extension| extension == "ppm") {
     std::fs::write(path, ppm(width, height, &pixels))
       .map_err(|error| error.to_string())
