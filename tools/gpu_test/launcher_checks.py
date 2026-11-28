@@ -54,6 +54,10 @@ LAUNCHER_VARIABLE = 'SHINGLE_LAUNCHER_BINARY'
 LAUNCHER_COMM = 'shingle-launcher'
 # The first-frame target of the design, in milliseconds.
 STARTUP_TARGET_MS = 100.0
+# In nested Shingle, which draws on lavapipe too and so competes with
+# the launcher for the CPU: the build before the minimal style took 65 to
+# 110 ms there (median of warm starts, three runs).
+NESTED_TARGET_MS = 150.0
 # Warm starts measured.
 STARTS = 7
 # Headless Wayfire with IPC and STIPC for keys, and layer-shell, which is
@@ -732,7 +736,7 @@ def _finish(launcher, launched):
   launcher.stop()
 
 def _warm_starts(results, shingle, binary, fixture, config_path, launched,
-                 label):
+                 label, target=STARTUP_TARGET_MS):
   """Times STARTS warm starts, as the launcher and the harness see them,
   and checks the median against the target; returns the launcher's times
   and how many starts showed the blur (all of them for an older
@@ -771,8 +775,8 @@ def _warm_starts(results, shingle, binary, fixture, config_path, launched,
           f'blurred {summary(blurred)}', flush=True)
   results.check(
       f'launcher: {label}: the first frame comes within '
-      f'{STARTUP_TARGET_MS:.0f} ms (median of warm starts)',
-      own and statistics.median(own) < STARTUP_TARGET_MS, summary(own))
+      f'{target:.0f} ms (median of warm starts)',
+      own and statistics.median(own) < target, summary(own))
   return own, shown
 
 def faded_in(frame):
@@ -968,7 +972,7 @@ def _nested(results, binary, launcher_binary, wl_probe, fixture):
     launcher.exited()
     _finish(launcher, launched)
     _, shown = _warm_starts(results, inner, launcher_binary, fixture,
-                            config_path, launched, 'nested')
+                            config_path, launched, 'nested', NESTED_TARGET_MS)
     results.check('launcher: in nested Shingle the minimal style shows the '
                   'blurred capture in most warm starts',
                   shown * 2 > STARTS, f'{shown} of {STARTS}')
