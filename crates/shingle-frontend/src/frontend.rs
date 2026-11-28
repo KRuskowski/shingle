@@ -1564,15 +1564,18 @@ impl Frontend {
     self.pointer_x = x;
     self.pointer_y = y;
     if self.expo.is_some() {
+      self.compositor.pointer_motion_held(device, x, y);
       self.move_expo_pointer(x, y);
       return;
     }
     if self.scale.is_some() {
+      self.compositor.pointer_motion_held(device, x, y);
       self.select_scale_at(x, y);
       return;
     }
     self.follow_zoom(x, y);
     if self.rotation_drag.is_some() {
+      self.compositor.pointer_motion_held(device, x, y);
       self.rotate_pointer(x, y);
       return;
     }
@@ -1583,6 +1586,9 @@ impl Frontend {
     }
     if self.drag.is_none() {
       self.compositor.pointer_motion(device, x, y);
+    } else {
+      // The frontend holds the pointer, but the cursor follows it.
+      self.compositor.pointer_motion_held(device, x, y);
     }
   }
 

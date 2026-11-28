@@ -668,6 +668,32 @@ fn alt_pointer_bindings_move_and_resize_with_real_alt_keys() {
 }
 
 #[test]
+fn the_cursor_follows_the_pointer_during_a_drag() {
+  let config =
+    yaml_config(concat!("pointer:\n", "  resize_button: alt+btn_right\n",));
+  let mut fixture = Fixture::new(config);
+  for app_id in ["alpha", "bravo"] {
+    fixture.window(app_id);
+  }
+  let [_, bravo] = fixture.tiles()[..] else {
+    panic!("two tiles");
+  };
+  let (x, y) = fixture.center(bravo);
+  fixture.move_pointer(x + 10.0, y);
+  fixture.key(KEY_LEFTALT, true);
+  fixture.button(BTN_RIGHT, true);
+  assert!(fixture.frontend.drag.is_some());
+  fixture.move_pointer(x + 130.0, y + 20.0);
+  let (px, py) = fixture.frontend.compositor().pointer_position();
+  assert!(
+    (px - (x + 130.0)).abs() < 1.0 && (py - (y + 20.0)).abs() < 1.0,
+    "the cursor is at ({px}, {py}), not where the pointer went"
+  );
+  fixture.button(BTN_RIGHT, false);
+  fixture.key(KEY_LEFTALT, false);
+}
+
+#[test]
 fn a_tiled_resize_grabbed_near_the_middle_moves_the_nearer_edges() {
   let config =
     yaml_config(concat!("pointer:\n", "  resize_button: alt+btn_right\n",));

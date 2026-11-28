@@ -1035,6 +1035,19 @@ pub(crate) fn pointer_relative_motion(
   pointer_motion_inner(state, x, y, Some((dx, dy, dx_unaccel, dy_unaccel)));
 }
 
+/// Moves the pointer while the frontend holds it, as during a move or
+/// resize drag, a rotation, Expo or Scale: the cursor follows it, but no
+/// client gets the motion and the pointer focus stays, as Wayfire's input
+/// grabs keep motion from clients. Without it the cursor stayed where the
+/// drag began on outputs that draw it from the compositor's position (the
+/// native backend's cursor plane; nested's host draws its own).
+pub(crate) fn pointer_move_held(state: &mut CompositorState, x: f64, y: f64) {
+  activity(state);
+  let (x, y) = crate::output::clamp(state, x, y);
+  state.input.pointer_x = x;
+  state.input.pointer_y = y;
+}
+
 pub(crate) fn pointer_warp(state: &mut CompositorState, x: f64, y: f64) {
   pointer_motion_inner(state, x, y, None);
 }

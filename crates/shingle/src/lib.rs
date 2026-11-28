@@ -2219,6 +2219,18 @@ impl Compositor {
     input_device::pointer_motion(&mut self.state, device, x, y);
   }
 
+  /// Moves the pointer, and with it the cursor, without sending the motion
+  /// to any client or changing the pointer focus: for motion the frontend
+  /// holds, such as a move or resize drag, Expo or Scale.
+  pub fn pointer_motion_held(&mut self, device: InputDeviceId, x: f64, y: f64) {
+    input_device::pointer_move_held(&mut self.state, device, x, y);
+  }
+
+  /// Where the pointer is in the output layout.
+  pub fn pointer_position(&self) -> (f64, f64) {
+    (self.state.input.pointer_x, self.state.input.pointer_y)
+  }
+
   /// Sends relative pointer motion to `zwp_relative_pointer_v1` clients.
   pub fn pointer_relative_motion(
     &mut self,

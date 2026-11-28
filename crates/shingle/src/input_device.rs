@@ -489,6 +489,19 @@ pub(crate) fn pointer_motion(
   }
 }
 
+/// Moves the pointer for a seat pointer's motion that the frontend holds
+/// ([`input::pointer_move_held`]).
+pub(crate) fn pointer_move_held(
+  state: &mut CompositorState,
+  id: InputDeviceId,
+  x: f64,
+  y: f64,
+) {
+  if delivers(state, id, InputDeviceKind::Pointer) {
+    input::pointer_move_held(state, x, y);
+  }
+}
+
 /// Feeds relative motion from a seat pointer.
 pub(crate) fn pointer_relative_motion(
   state: &mut CompositorState,
