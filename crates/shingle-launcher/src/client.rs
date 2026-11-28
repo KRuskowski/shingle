@@ -170,11 +170,9 @@ struct Backdrop {
   /// When the veil and when the blur began to fade in.
   veil_start: Option<Instant>,
   blur_start: Option<Instant>,
-  /// What the whole buffer shows: the source, the image's key, the
-  /// blur's and the veil's opacity, and a version that changes with
-  /// them.
+  /// What the panel's backdrop shows: the source, the image's key and
+  /// the blur's and the veil's opacity.
   shown: Option<(Source, Option<ImageKey>, u32, u32)>,
-  version: u64,
 }
 
 /// The minimal style's panel as last drawn, `ARGB8888` coverage rows
@@ -489,7 +487,6 @@ pub fn run(
       veil_start: None,
       blur_start: None,
       shown: None,
-      version: 0,
     },
     coverage: None,
     model,
@@ -794,17 +791,16 @@ impl State {
     } else {
       opacity(backdrop.veil_start)
     };
-    let shown = Some((source, key, blur, veil));
-    if backdrop.shown != shown {
-      backdrop.shown = shown;
-      backdrop.version += 1;
-    }
+    backdrop.shown = Some((source, key, blur, veil));
     (source, blur, veil)
   }
 
-  /// The minimal style's frame: the backdrop over the whole buffer when
-  /// it changed, then the panel's coverage over it, drawn again only when
-  /// the panel changed. Returns whether the whole buffer was written.
+  /// The minimal style's frame, frosted glass: the buffer is transparent
+  /// outside the panel, written once, so the desktop stays sharp there;
+  /// inside the panel's rounded rectangle the blurred capture, or the
+  /// veil, at its opacity, and the panel's coverage over it, drawn again
+  /// only when the panel changed. Returns whether the whole buffer was
+  /// written.
   fn draw_minimal(
     &mut self,
     index: usize,
@@ -823,16 +819,13 @@ impl State {
     // over it.
     let mut base = [0; 4];
     backdrop::fade(&premultiplied(self.theme.backdrop), veil, &mut base);
-    let version = self.backdrop.version;
     let scale = self.scale() as f32;
+    let radius = self.theme.radius * scale;
     let buffer = &mut self.buffers[index];
-    let whole = buffer.painted != Some(version);
+    let whole = buffer.painted.is_none();
     if whole {
-      match image {
-        Some(image) => backdrop::fade_over(image, blur, base, buffer.pixels()),
-        None => buffer.fill(base),
-      }
-      buffer.painted = Some(version);
+      buffer.fill([0; 4]);
+      buffer.painted = Some(0);
     }
     let placed = frame
       .icons
@@ -864,6 +857,7 @@ impl State {
           }
         }
       }
+      backdrop::round_corners(row, panel_height as usize, radius, &mut under);
       backdrop::compose_row(
         row as i64,
         &coverage.rows[row * stride..(row + 1) * stride],

@@ -1,5 +1,6 @@
 //! The minimal style's backdrop: a blurred, slightly darkened copy of the
-//! output the launcher opens on, as shingle-lock's minimal style shows
+//! output the launcher opens on, behind the panel alone, like frosted
+//! glass, while the rest of the output stays sharp
 //! (docs/design/launcher.md, section 14).
 //!
 //! The panel is drawn on lavapipe, so a GPU blur would run on the CPU
@@ -258,6 +259,37 @@ pub fn fade_over(source: &[u8], alpha: u32, base: [u8; 4], target: &mut [u8]) {
         + u32::from(base[channel]) * keep
         + 128;
       target[channel] = (value >> 8) as u8;
+    }
+  }
+}
+
+/// Cuts row `row` of a panel `height` rows high, premultiplied
+/// `ARGB8888`, to a rounded rectangle with corners of `radius` pixels,
+/// with an antialiased edge: outside the corners the row is transparent.
+pub fn round_corners(row: usize, height: usize, radius: f32, under: &mut [u8]) {
+  let width = under.len() / 4;
+  if radius <= 0.0 || width == 0 {
+    return;
+  }
+  let y = row as f32 + 0.5;
+  let from_edge = y.min(height as f32 - y);
+  if from_edge >= radius {
+    return;
+  }
+  let dy = radius - from_edge;
+  let span = (radius.ceil() as usize).min(width);
+  for column in (0..span).chain(width.saturating_sub(span).max(span)..width) {
+    let x = column as f32 + 0.5;
+    let from_side = x.min(width as f32 - x);
+    if from_side >= radius {
+      continue;
+    }
+    let dx = radius - from_side;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let kept = (radius - distance + 0.5).clamp(0.0, 1.0);
+    let kept = (kept * 256.0).round() as u32;
+    for value in &mut under[column * 4..column * 4 + 4] {
+      *value = ((u32::from(*value) * kept + 128) >> 8) as u8;
     }
   }
 }
@@ -631,6 +663,37 @@ mod tests {
     assert_eq!(target, [200, 100, 0, 255]);
     fade_over(&[200, 100, 0, 255], 0, [0, 0, 0, 180], &mut target);
     assert_eq!(target, [0, 0, 0, 180]);
+  }
+
+  #[test]
+  fn the_panels_backdrop_is_cut_to_its_rounded_corners() {
+    let (width, height, radius) = (40, 30, 8.0);
+    let row = |index: usize| {
+      let mut under = [100_u8, 100, 100, 255].repeat(width);
+      round_corners(index, height, radius, &mut under);
+      under
+    };
+    let alpha = |under: &[u8], column: usize| under[column * 4 + 3];
+    // The corner pixel is outside, the middle of the top edge inside.
+    let top = row(0);
+    assert_eq!(alpha(&top, 0), 0);
+    assert_eq!(alpha(&top, width - 1), 0);
+    assert_eq!(alpha(&top, width / 2), 255);
+    let bottom = row(height - 1);
+    assert_eq!(alpha(&bottom, 0), 0);
+    assert_eq!(alpha(&bottom, width - 1), 0);
+    // Rows past the radius and the middle of every row stay whole.
+    assert!(row(15).chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert_eq!(alpha(&row(3), 20), 255);
+    // The edge is antialiased: a row near the corner has a partial pixel.
+    let near = row(2);
+    assert!((0..8).any(|column| (1..255).contains(&alpha(&near, column))));
+    // Premultiplied: colour falls with alpha.
+    assert!(near.chunks_exact(4).all(|pixel| pixel[0] <= pixel[3]));
+    // No radius leaves the row alone.
+    let mut flat = [100_u8, 100, 100, 255].repeat(width);
+    round_corners(0, height, 0.0, &mut flat);
+    assert!(flat.chunks_exact(4).all(|pixel| pixel[3] == 255));
   }
 
   #[test]
