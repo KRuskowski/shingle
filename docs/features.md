@@ -212,6 +212,16 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 - **Scaling.** On outputs with fractional scales (with `wp_fractional_scale_v1` and `wp_viewporter`) the panel is drawn in the output's device pixels, so text and icons stay sharp at 1.25, 1.5 or 2.
 - **Look.** By default the launcher has the lock screen's minimal style: the output it opens on, captured just before it appears, blurred and a little darkened behind slim white outlines, white text and a faint dark tint, the blur fading in over 0.18 s; app icons keep their colours. Where the compositor offers no wlr-screencopy, or with `launcher.blur: false`, a dark veil takes the blur's place. `launcher.style: classic` brings back the opaque slate panel and its `colors`. The `launcher:` section of Shingle's config also sets the panel's size, font size, icon theme, terminal for terminal entries, and renderer: by default lavapipe when installed, which starts the first frame in under 50 ms on the development host where the GPU's driver alone takes over 100 ms. WCM's Launcher page edits the section.
 
+## Screenshot tool
+
+`shingle-shot` (crates/shingle-shot) is an annotating screenshot tool ([design/screenshot.md](design/screenshot.md)). Print runs it in data/shingle.yaml, and a Wayfire import gains the same binding unless the file binds Print itself. It works under Shingle and under Wayfire.
+
+- **Choosing.** Every output freezes at once, dimmed, with a loupe beside the pointer. Drag a region (its size shows beside it), click a window to take its rectangle (through Wayfire IPC, with `WAYFIRE_SOCKET` set), or press Space for the whole output under the pointer; Esc cancels. The region's handles resize it.
+- **Annotating.** V move, P pen, R box, A arrow, T text (a typed label on a pill that keeps it legible), H highlighter, X pixelate; 1 to 9 pick a colour (red, yellow, green, blue, white and black by default), `[` and `]` the stroke width; Delete removes the selected or last annotation, the arrow keys nudge it, Ctrl+Z and Ctrl+Shift+Z undo and redo. The move tool drags, resizes and recolours an annotation. A small frosted toolbar of white Lucide icons beside the region does the same.
+- **Copying and saving.** Ctrl+C copies the PNG, Ctrl+S saves it as `Screenshot_YYYY-MM-DD_HH-MM-SS.png` in `screenshot.directory` (default `$XDG_PICTURES_DIR/Screenshots`, else `~/Pictures/Screenshots`), and Enter does both (`screenshot.action`). The copy stays on the clipboard after the tool closes: a background process serves it until something else is copied.
+- **Command line.** `--output [NAME]` starts with a whole output, `--save-only` and `--copy-only` set what Enter does, `--path` saves to a file or directory, `--foreground` serves a copy without forking.
+- **Scaling.** Each output is drawn and saved in its own device pixels, at any scale and with several outputs.
+
 ## Lock screen
 
 `shingle-lock` (crates/shingle-lock) is the lock screen, an ext-session-lock-v1 client that takes swaylock's and swaylock-effects' options and unlocks through PAM ([design/lock-screen.md](design/lock-screen.md)). The lock binding (`super+f8`) and `idle.lock_seconds` run `lock.command`, `shingle-lock` by default (`SHINGLE_LOCK` overrides it).
