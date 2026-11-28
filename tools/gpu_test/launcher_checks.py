@@ -1,7 +1,8 @@
 """Real-client checks of shingle-launcher, run inside run.py's namespace.
 
 docs/design/launcher.md, section 11. Offscreen Shingle on the render node
-runs with distinctive launcher colours; `shingle-launcher --trace --timing`
+runs with distinctive launcher colours in the classic style;
+`shingle-launcher --trace --timing`
 (the release build by default, `run.py --launcher PATH`) runs as its client
 with a private XDG_DATA_HOME, XDG_STATE_HOME and XDG_CACHE_HOME and an
 XDG_DATA_DIRS holding only three `.desktop` files that start `wl_probe`
@@ -18,9 +19,15 @@ installed after the index was cached getting their icons from the
 rescan, an XPM and an SVG of text; and the
 panel at scales 1, 1.25, 1.5 and 2, which must be the output's device
 pixels and match the launcher's own `--screenshot --scale` drawing in
-the capture but for a few glyph edges. Then it checks type-to-launch again under the
-host's `wayfire`, headless in the namespace (wayfire_reference.py),
-since the launcher is meant to work there too.
+the capture but for a few glyph edges. The default minimal style runs
+over a `wl_probe --pattern` window: the capture is taken before the
+first frame, the backdrop fades in, the pattern's sharp edges are smooth
+and darkened behind it in `grim`, text and the field's outline are
+white, and `blur: false` shows a dark veil instead; its warm starts are
+timed there and in nested Shingle on lavapipe inside offscreen Shingle.
+Then it checks type-to-launch again under the host's `wayfire`, headless
+in the namespace (wayfire_reference.py), since the launcher is meant to
+work there too, with the blurred backdrop.
 
 Signals go through `run.signal_checked`, via checks.py's Shingle and Client
 helpers, and the launched probes through `signal_checked` with their comm.
@@ -54,7 +61,7 @@ STARTS = 7
 WAYFIRE_INI = """[core]
 plugins = ipc ipc-rules stipc
 """
-# Colours the checks can tell apart in captures.
+# Colours the checks can tell apart in captures, in the classic style.
 PANEL = [1.0, 0.0, 1.0, 1.0]
 BACKDROP = [0.0, 0.0, 0.0, 0.5]
 PROBES = (('alpha', 'Alpha Probe', 'Utility;'),
@@ -105,6 +112,18 @@ SCALES = (1.0, 1.25, 1.5, 2.0)
 GLYPH_TOLERANCE = 40
 MISMATCH_SHARE = 0.002
 SCALED_OUTPUT = (1920, 1080)
+# The minimal style: how many levels one pixel of the blurred backdrop may
+# differ from the next across the pattern's edges (a sharp edge is 255),
+# how bright the blur of the pattern's red and white is near the window's
+# corners (the dim is 0.75 of 255, 191, plus the dither; less where the
+# background around the window is blurred in), and the levels of the
+# white text and outline.
+SMOOTH_STEP = 12
+DIMMED = (120, 215)
+WHITE = 240
+OUTLINE = 190
+# How far either side of an edge of the pattern the steps are measured.
+EDGE_SPAN = 48
 HICOLOR_INDEX = """[Icon Theme]
 Name=Hicolor
 Directories=48x48/apps,scalable/apps
@@ -260,12 +279,13 @@ def centre(rect):
   return (int(rect['x'] + rect['width'] / 2),
           int(rect['y'] + rect['height'] / 2))
 
-def first_frame_ms(text):
-  """The launcher's own first-frame time from its `--timing` line."""
+def first_frame_ms(text, marker='first frame after'):
+  """The launcher's own first-frame time from its `--timing` line, or the
+  time after another `marker` of those lines."""
   for line in text.splitlines():
-    if 'first frame after' in line:
+    if marker in line:
       try:
-        return float(line.split('first frame after', 1)[1].split()[0])
+        return float(line.split(marker, 1)[1].split()[0])
       except (IndexError, ValueError):
         return None
   return None
@@ -276,6 +296,79 @@ def summary(values):
     return 'none'
   return (f'median {statistics.median(values):.1f} ms, '
           f'{min(values):.1f}-{max(values):.1f} ms')
+
+def steepest(values):
+  """The largest difference between neighbours of `values`, tuples of
+  channels, in any channel."""
+  return max((max(abs(a - b) for a, b in zip(first, second))
+              for first, second in zip(values, values[1:])), default=0)
+
+def edge_profiles(shot, geometry, panel):
+  """The pixels of `shot` across the pattern's two edges outside the
+  panel: along a row above the panel across the vertical edge, and along
+  a column left of it across the horizontal edge; None when the panel
+  leaves no room."""
+  middle_x = geometry['x'] + geometry['width'] // 2
+  middle_y = geometry['y'] + geometry['height'] // 2
+  row = (geometry['y'] + int(panel['y'])) // 2
+  column = (geometry['x'] + int(panel['x'])) // 2
+  if row >= panel['y'] or column >= panel['x']:
+    return None
+  across = [shot.pixel(x, row)
+            for x in range(middle_x - EDGE_SPAN, middle_x + EDGE_SPAN)]
+  down = [shot.pixel(column, y)
+          for y in range(middle_y - EDGE_SPAN, middle_y + EDGE_SPAN)]
+  return across, down
+
+def bright_pixels(shot, rect, level=WHITE):
+  """How many pixels of the trace rectangle `rect` in `shot` are white:
+  every channel at least `level`."""
+  return shot.matching(lambda r, g, b: min(r, g, b) >= level,
+                       {'x': int(rect['x']), 'y': int(rect['y']),
+                        'width': int(rect['width']),
+                        'height': int(rect['height'])})[0]
+
+def outline_level(shot, rect):
+  """The median over the middle half of the field's top edge of the
+  brightest of the rows around it, by its darkest channel: the outline's
+  white."""
+  left = int(rect['x'] + rect['width'] / 4)
+  right = int(rect['x'] + rect['width'] * 3 / 4)
+  top = int(rect['y'])
+  levels = sorted(max(min(shot.pixel(x, y)) for y in range(top - 1, top + 3))
+                  for x in range(left, right))
+  return levels[len(levels) // 2] if levels else 0
+
+def rgb_png(shot):
+  """`shot`, an xw.Capture, as a PNG."""
+  rows = b''.join(b'\x00' + bytes(shot.pixels[y * shot.width * 3:
+                                              (y + 1) * shot.width * 3])
+                  for y in range(shot.height))
+
+  def chunk(kind, data):
+    return (struct.pack('>I', len(data)) + kind + data
+            + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff))
+  return (b'\x89PNG\r\n\x1a\n'
+          + chunk(b'IHDR', struct.pack('>IIBBBBB', shot.width, shot.height, 8,
+                                       2, 0, 0, 0))
+          + chunk(b'IDAT', zlib.compress(rows))
+          + chunk(b'IEND', b''))
+
+def save_png(captures, shot, name):
+  """Keeps `shot` as NAME.png in the captures directory, if there is one;
+  returns the path or None."""
+  if not captures.directory or shot is None:
+    return None
+  path = os.path.join(captures.directory, f'{name}.png')
+  write_file(path, rgb_png(shot))
+  print(f'INFO launcher: saved {path}', flush=True)
+  return path
+
+def log_tail(text, lines=6):
+  """The last `lines` lines of a launcher's output that are not trace
+  lines."""
+  kept = [line for line in text.splitlines() if not line.startswith('{')]
+  return ' | '.join(kept[-lines:])
 
 def write_file(path, data):
   """Writes `data`, text or bytes, to `path`, creating its directory."""
@@ -436,12 +529,16 @@ def end_launched(events):
     if isinstance(pid, int):
       run.signal_checked(pid, signal.SIGTERM, 'wl_probe')
 
-def launcher_config():
-  """BASE_CONFIG with the distinctive launcher colours and the fixture's
-  icon theme."""
+def launcher_config(style='classic', **launcher):
+  """BASE_CONFIG with the fixture's icon theme and, in the classic style,
+  the distinctive launcher colours; the minimal style is the default and
+  is not named, so that an older launcher reads the file too."""
   config = dict(checks.BASE_CONFIG)
-  config['launcher'] = {'colors': {'panel': PANEL, 'backdrop': BACKDROP},
-                        'icon_theme': ICON_THEME}
+  config['launcher'] = {'icon_theme': ICON_THEME, **launcher}
+  if style == 'classic':
+    config['launcher'].update(
+        {'style': 'classic',
+         'colors': {'panel': PANEL, 'backdrop': BACKDROP}})
   return config
 
 def icon_colours(shot, frame, names):
@@ -492,7 +589,10 @@ def launcher_checks(results, binary, wl_probe, captures):
                   f'status {status}, {checks.tail(shingle.log_text())}')
   for scale in SCALES:
     _scaled(results, binary, launcher_binary, fixture, captures, scale)
-  _under_wayfire(results, launcher_binary, fixture, config_path)
+  _minimal(results, binary, launcher_binary, wl_probe, fixture, captures)
+  _veil(results, binary, launcher_binary, wl_probe, fixture, captures)
+  _nested(results, binary, launcher_binary, wl_probe, fixture)
+  _under_wayfire(results, launcher_binary, fixture)
 
 def _screenshot(shingle, binary, fixture, config_path, scale, directory):
   """The launcher's own drawing of its panel at `scale`, or None; kept in
@@ -580,8 +680,9 @@ def _scaled(results, binary, launcher_binary, fixture, captures, scale):
     end_launched(launched)
     shingle.stop()
 
-def _under_wayfire(results, binary, fixture, config_path):
-  """Type-to-launch under headless Wayfire; INFO when it cannot run."""
+def _under_wayfire(results, binary, fixture):
+  """Type-to-launch under headless Wayfire in the minimal style, with the
+  blurred backdrop; INFO when it cannot run."""
   try:
     wayfire = wayfire_reference.Wayfire('launcher-wayfire', WAYFIRE_INI)
   except RuntimeError as error:
@@ -589,11 +690,19 @@ def _under_wayfire(results, binary, fixture, config_path):
           flush=True)
     return
   launched = []
+  config_path = os.path.join(fixture.directory, 'minimal.yaml')
+  write_file(config_path, json.dumps(launcher_config('minimal')))
   try:
     launcher, frame = _start(wayfire, binary, fixture, config_path, results,
                              'under Wayfire')
     if frame is None:
       return
+    blurred = launcher.wait_frame(faded_in, timeout=10)
+    results.check('launcher: under headless Wayfire the minimal style shows '
+                  'the blurred capture of the output',
+                  blurred is not None,
+                  f'{json.dumps((launcher.frame() or {}).get("backdrop"))}, '
+                  f'{log_tail(launcher.client.output())}')
     launcher.type('beta')
     launcher.wait_frame(lambda frame: frame['rows']
                         and frame['rows'][0]['name'] == 'Beta Probe')
@@ -621,6 +730,255 @@ def _finish(launcher, launched):
   """Collects a finished launcher's launches and ends it."""
   launched.extend(launcher.events())
   launcher.stop()
+
+def _warm_starts(results, shingle, binary, fixture, config_path, launched,
+                 label):
+  """Times STARTS warm starts, as the launcher and the harness see them,
+  and checks the median against the target; returns the launcher's times
+  and how many starts showed the blur (all of them for an older
+  launcher)."""
+  own, observed, captured, blurred, sent, gpu = [], [], [], [], [], []
+  shown = 0
+  for _ in range(STARTS):
+    checks_app().wait_for_load()
+    launcher = Launcher(shingle, binary, fixture, config_path)
+    seen = xw.wait_for(lambda: first_frame_ms(launcher.client.output()),
+                       timeout=20, interval=0.002)
+    if seen is not None:
+      own.append(seen)
+      observed.append((time.monotonic() - launcher.started) * 1000)
+    # Let the backdrop finish, so that the next start finds the
+    # compositor idle again.
+    shown += launcher.wait_frame(faded_in, timeout=2) is not None
+    output = launcher.client.output()
+    for marker, values in (('output(s) ready after', captured),
+                           ('backdrop blurred after', blurred),
+                           ('capture asked for after', sent),
+                           ('GPU ready after', gpu)):
+      value = first_frame_ms(output, marker)
+      if value is not None:
+        values.append(value)
+    launcher.key('esc')
+    launcher.exited()
+    _finish(launcher, launched)
+  print(f'INFO launcher: {label}: first frame by the launcher\'s clock, '
+        f'{STARTS} warm starts: {summary(own)}', flush=True)
+  print(f'INFO launcher: {label}: first frame from exec as the harness '
+        f'sees it: {summary(observed)}', flush=True)
+  if captured or blurred:
+    print(f'INFO launcher: {label}: copies asked for {summary(sent)}; GPU '
+          f'ready {summary(gpu)}; capture ready {summary(captured)}; '
+          f'blurred {summary(blurred)}', flush=True)
+  results.check(
+      f'launcher: {label}: the first frame comes within '
+      f'{STARTUP_TARGET_MS:.0f} ms (median of warm starts)',
+      own and statistics.median(own) < STARTUP_TARGET_MS, summary(own))
+  return own, shown
+
+def faded_in(frame):
+  """Whether `frame`'s backdrop is the blur at full opacity; an older
+  launcher, which reports no backdrop, counts as faded in."""
+  if 'backdrop' not in frame:
+    return True
+  backdrop = frame.get('backdrop') or {}
+  return backdrop.get('source') == 'blur' and backdrop.get('opacity') == 1.0
+
+def _pattern_scene(shingle, wl_probe, name):
+  """A `wl_probe --pattern` window on `shingle`; (client, its geometry)
+  or (client, None)."""
+  probe = checks.Client(shingle, [wl_probe, name, '--pattern'], 'wl_probe')
+  view = xw.wait_for(lambda: shingle.view(name), timeout=15)
+  return probe, (view or {}).get('geometry')
+
+def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
+  """The default minimal style over a sharp pattern: the capture before
+  the first frame, the fade, a smooth and darkened backdrop in `grim`,
+  white text and outline, and its warm starts."""
+  shingle = checks.Shingle(binary, 'launcher-minimal',
+                           launcher_config('minimal'))
+  config_path = os.path.join(shingle.directory, 'shingle.yaml')
+  launched = []
+  probe = None
+  try:
+    shingle.call('stipc/move_cursor', {'x': 0, 'y': 0})
+    probe, geometry = _pattern_scene(shingle, wl_probe, 'minimal-pattern')
+    sharp = None
+    if geometry:
+      # Where the panel will be, roughly: the middle half.
+      middle = {'x': geometry['width'] // 4, 'y': geometry['height'] // 4}
+
+      def edges(shot):
+        profiles = edge_profiles(shot, geometry, middle)
+        return [steepest(profile) for profile in profiles] if (
+            profiles) else None
+      plain = captures.settled(
+          shingle, lambda shot: min(edges(shot) or [0]) > 200)
+      sharp = edges(plain) if plain else None
+    launcher = Launcher(shingle, launcher_binary, fixture, config_path)
+    first = launcher.wait_frame(lambda frame: True, timeout=20)
+    blurred = launcher.wait_frame(faded_in, timeout=10)
+    events = launcher.events()
+    kinds = [event.get('event') for event in events]
+    frames = [event for event in events if event.get('event') == 'frame']
+    opacities = [(frame.get('backdrop') or {}).get('opacity', 0)
+                 for frame in frames]
+    results.check(
+        'launcher: minimal: the output is captured before the first frame, '
+        'and the blur fades in behind the panel',
+        first is not None and blurred is not None
+        and first.get('style') == 'minimal'
+        and 'captured' in kinds and 'frame' in kinds
+        and kinds.index('captured') < kinds.index('frame')
+        and opacities[0] < 1.0 and opacities == sorted(opacities)
+        and len(frames) > 2,
+        f'events {kinds[:8]}, opacities {opacities[:12]}')
+    if blurred is None or geometry is None:
+      return
+    panel = blurred['panel']
+    measured = [None]
+
+    def smooth(shot):
+      profiles = edge_profiles(shot, geometry, panel)
+      measured[0] = [steepest(profile) for profile in profiles] if (
+          profiles) else None
+      return measured[0] is not None and max(measured[0]) <= SMOOTH_STEP
+    shot = captures.settled(shingle, smooth, stable=True)
+    corner = shot.pixel(geometry['x'] + 20, geometry['y'] + 20) if (
+        shot) else None
+    white_corner = shot.pixel(geometry['x'] + geometry['width'] - 20,
+                              geometry['y'] + geometry['height'] - 20) if (
+                                  shot) else None
+    results.check(
+        'launcher: minimal: grim shows the pattern blurred behind the '
+        'launcher: its edges, sharp before, change by a few levels a pixel',
+        sharp is not None and min(sharp) > 200 and measured[0] is not None
+        and max(measured[0]) <= SMOOTH_STEP,
+        f'steepest step before {sharp}, behind the launcher {measured[0]} '
+        f'(at most {SMOOTH_STEP})')
+    results.check(
+        'launcher: minimal: the blurred backdrop is slightly darkened and '
+        'keeps the colours under it',
+        corner is not None and DIMMED[0] <= corner[0] <= DIMMED[1]
+        and max(corner[1:]) < 60
+        and all(DIMMED[0] <= value <= DIMMED[1] for value in white_corner),
+        f'red corner {corner}, white corner {white_corner}')
+    save_png(captures, shot, 'launcher-minimal')
+    launcher.type('probe')
+    typed = launcher.wait_frame(
+        lambda frame: frame['query'] == 'probe' and frame['rows'])
+    counts = [None]
+
+    def white(shot):
+      field = typed.get('field')
+      entry = typed['rows'][0]['rect']
+      if field is None:
+        return False
+      counts[0] = (bright_pixels(shot, field), outline_level(shot, field),
+                   bright_pixels(shot, entry))
+      return (counts[0][0] >= 20 and counts[0][1] >= OUTLINE
+              and counts[0][2] >= 20)
+    shot = captures.settled(shingle, white, stable=True) if typed else None
+    results.check(
+        'launcher: minimal: the typed text, the entries\' names and the '
+        'search field\'s outline are white',
+        shot is not None and counts[0] is not None and white(shot),
+        f'white pixels in the field, its outline\'s level, white pixels in '
+        f'the first row: {counts[0]}')
+    save_png(captures, shot, 'launcher-minimal-typed')
+    launcher.key('esc')
+    launcher.key('esc')
+    launcher.exited()
+    _finish(launcher, launched)
+    _warm_starts(results, shingle, launcher_binary, fixture, config_path,
+                 launched, 'minimal')
+  finally:
+    end_launched(launched)
+    if probe is not None:
+      probe.stop()
+    shingle.stop()
+
+def _veil(results, binary, launcher_binary, wl_probe, fixture, captures):
+  """`blur: false`: no capture, a dark veil over the sharp pattern."""
+  shingle = checks.Shingle(binary, 'launcher-veil',
+                           launcher_config('minimal', blur=False))
+  config_path = os.path.join(shingle.directory, 'shingle.yaml')
+  launched = []
+  probe = None
+  try:
+    shingle.call('stipc/move_cursor', {'x': 0, 'y': 0})
+    probe, geometry = _pattern_scene(shingle, wl_probe, 'veil-pattern')
+    launcher = Launcher(shingle, launcher_binary, fixture, config_path)
+    veiled = launcher.wait_frame(
+        lambda frame: (frame.get('backdrop') or {}) == {
+            'source': 'veil', 'opacity': 1.0}, timeout=20)
+    corner = [None]
+
+    def dark(shot):
+      # Black at 0.7 over the red, blended in linear light as Shingle
+      # does: 149.
+      corner[0] = shot.pixel(geometry['x'] + 20, geometry['y'] + 20)
+      return corner[0][0] < 160
+    shot = captures.settled(shingle, dark, stable=True) if (
+        veiled and geometry) else None
+    results.check(
+        'launcher: minimal with blur: false captures nothing and shows a dark '
+        'veil over the output',
+        veiled is not None
+        and 'captured' not in [event.get('event')
+                               for event in launcher.events()]
+        and shot is not None and dark(shot),
+        f'backdrop {json.dumps((launcher.frame() or {}).get("backdrop"))}, '
+        f'red corner {corner[0]}')
+    save_png(captures, shot, 'launcher-veil')
+    launcher.key('esc')
+    launcher.exited()
+    _finish(launcher, launched)
+  finally:
+    end_launched(launched)
+    if probe is not None:
+      probe.stop()
+    shingle.stop()
+
+def _nested(results, binary, launcher_binary, wl_probe, fixture):
+  """Warm starts in nested Shingle on lavapipe inside offscreen Shingle,
+  in the minimal style over a pattern, with the blur."""
+  outer = checks.Shingle(binary, 'launcher-outer', checks.BASE_CONFIG)
+  inner = None
+  launched = []
+  probe = None
+  try:
+    inner = checks._nested(binary, outer, 'launcher-nested',
+                           {'VK_ICD_FILENAMES': checks.LAVAPIPE},
+                           config=launcher_config('minimal'))
+    window = xw.wait_for(lambda: checks._window_geometry(outer), timeout=30)
+    if window is None:
+      results.check('launcher: nested Shingle maps its window', False,
+                    checks.tail(inner.log_text()))
+      return
+    config_path = os.path.join(inner.directory, 'shingle.yaml')
+    probe, _ = _pattern_scene(inner, wl_probe, 'nested-pattern')
+    launcher = Launcher(inner, launcher_binary, fixture, config_path)
+    # The first start in a fresh nested Shingle may find its capture
+    # late, behind nested's own first frames on lavapipe.
+    first = launcher.wait_frame(faded_in, timeout=20)
+    print(f'INFO launcher: nested: the first start shows '
+          f'{"the blur" if first else "the veil"}: '
+          f'{log_tail(launcher.client.output(), 3)}', flush=True)
+    launcher.key('esc')
+    launcher.exited()
+    _finish(launcher, launched)
+    _, shown = _warm_starts(results, inner, launcher_binary, fixture,
+                            config_path, launched, 'nested')
+    results.check('launcher: in nested Shingle the minimal style shows the '
+                  'blurred capture in most warm starts',
+                  shown * 2 > STARTS, f'{shown} of {STARTS}')
+  finally:
+    end_launched(launched)
+    if probe is not None:
+      probe.stop()
+    if inner is not None:
+      inner.stop()
+    outer.stop()
 
 def _run_scenario(results, shingle, binary, fixture, config_path, captures,
                   launched):
@@ -934,26 +1292,8 @@ def _run_scenario(results, shingle, binary, fixture, config_path, captures,
                 status == 0, f'status {status}')
 
   # 12. Startup time, warm: the index is cached.
-  own, observed = [], []
-  for _ in range(STARTS):
-    checks_app().wait_for_load()
-    launcher = Launcher(shingle, binary, fixture, config_path)
-    seen = xw.wait_for(lambda: first_frame_ms(launcher.client.output()),
-                       timeout=20, interval=0.002)
-    if seen is not None:
-      own.append(seen)
-      observed.append((time.monotonic() - launcher.started) * 1000)
-    launcher.key('esc')
-    launcher.exited()
-    _finish(launcher, launched)
-  print(f'INFO launcher: first frame by the launcher\'s clock, '
-        f'{STARTS} warm starts: {summary(own)}', flush=True)
-  print(f'INFO launcher: first frame from exec as the harness sees it: '
-        f'{summary(observed)}', flush=True)
-  results.check(
-      f'launcher: the first frame comes within {STARTUP_TARGET_MS:.0f} ms '
-      '(median of warm starts)',
-      own and statistics.median(own) < STARTUP_TARGET_MS, summary(own))
+  _warm_starts(results, shingle, binary, fixture, config_path, launched,
+               'classic')
 
   # 13. Applications installed since the index was cached: the background
   # rescan lists them and loads their icons at once, an XPM in pixmaps

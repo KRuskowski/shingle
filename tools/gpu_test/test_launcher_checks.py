@@ -101,5 +101,60 @@ class LauncherChecksTest(unittest.TestCase):
     self.assertEqual(launcher_checks.icon_colours(shot, frame, ['A', 'B']),
                      {'A': 'yellow', 'B': None})
 
+  def test_the_minimal_style_is_measured(self):
+    Capture = launcher_checks.xw.Capture
+    self.assertEqual(launcher_checks.steepest([(0, 0, 0), (10, 0, 0),
+                                               (12, 50, 0)]), 50)
+    self.assertEqual(launcher_checks.steepest([(1, 2, 3)]), 0)
+    # A 4x4 capture: a white top-left pixel, the rest black.
+    pixels = bytearray(4 * 4 * 3)
+    pixels[0:3] = b'\xff\xff\xff'
+    shot = Capture(4, 4, bytes(pixels))
+    self.assertEqual(launcher_checks.bright_pixels(
+        shot, {'x': 0, 'y': 0, 'width': 2, 'height': 2}), 1)
+    self.assertEqual(launcher_checks.bright_pixels(
+        shot, {'x': 1, 'y': 1, 'width': 2, 'height': 2}), 0)
+    self.assertEqual(launcher_checks.outline_level(
+        shot, {'x': 0, 'y': 1, 'width': 4, 'height': 2}), 0)
+    geometry = {'x': 0, 'y': 0, 'width': 200, 'height': 200}
+    self.assertIsNone(launcher_checks.edge_profiles(
+        Capture(200, 200, bytes(200 * 200 * 3)), geometry,
+        {'x': 0, 'y': 0}))
+    across, down = launcher_checks.edge_profiles(
+        Capture(200, 200, bytes(200 * 200 * 3)), geometry,
+        {'x': 60, 'y': 60})
+    self.assertEqual(len(across), 2 * launcher_checks.EDGE_SPAN)
+    self.assertEqual(len(down), 2 * launcher_checks.EDGE_SPAN)
+    png = launcher_checks.rgb_png(shot)
+    self.assertTrue(png.startswith(b'\x89PNG\r\n\x1a\n'))
+    self.assertEqual(launcher_checks.struct.unpack('>II', png[16:24]),
+                     (4, 4))
+
+  def test_frames_tell_the_backdrop_and_logs_their_lines(self):
+    self.assertTrue(launcher_checks.faded_in({'query': ''}))
+    self.assertTrue(launcher_checks.faded_in(
+        {'backdrop': {'source': 'blur', 'opacity': 1.0}}))
+    self.assertFalse(launcher_checks.faded_in(
+        {'backdrop': {'source': 'blur', 'opacity': 0.5}}))
+    self.assertFalse(launcher_checks.faded_in({'backdrop': None}))
+    self.assertFalse(launcher_checks.faded_in(
+        {'backdrop': {'source': 'veil', 'opacity': 1.0}}))
+    text = ('shingle-launcher: GPU ready after 31.5 ms\n{"event": "frame"}\n'
+            'shingle-launcher: capture of 1 output(s) ready after 25.0 ms\n')
+    self.assertEqual(launcher_checks.first_frame_ms(text, 'GPU ready after'),
+                     31.5)
+    self.assertEqual(
+        launcher_checks.first_frame_ms(text, 'output(s) ready after'), 25.0)
+    self.assertEqual(launcher_checks.log_tail(text),
+                     'shingle-launcher: GPU ready after 31.5 ms | '
+                     'shingle-launcher: capture of 1 output(s) ready after '
+                     '25.0 ms')
+    config = launcher_checks.launcher_config('minimal', blur=False)
+    self.assertEqual(config['launcher'],
+                     {'icon_theme': launcher_checks.ICON_THEME,
+                      'blur': False})
+    self.assertEqual(launcher_checks.launcher_config()['launcher']['style'],
+                     'classic')
+
 if __name__ == '__main__':
   unittest.main()
