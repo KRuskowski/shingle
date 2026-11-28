@@ -221,6 +221,59 @@ pub(crate) fn any_print_binding(config: &ShingleConfig) -> bool {
   serde_yaml::to_value(config).is_ok_and(|value| walk(&value))
 }
 
+/// Whether any binding of `config` is exactly `wanted`: the same key and
+/// the same modifiers, in any order.
+pub(crate) fn binds_exactly(config: &ShingleConfig, wanted: &Binding) -> bool {
+  fn same(text: &str, wanted: &Binding) -> bool {
+    Binding::try_from(text.to_owned()).is_ok_and(|binding| {
+      binding.key == wanted.key
+        && binding.modifiers.len() == wanted.modifiers.len()
+        && wanted
+          .modifiers
+          .iter()
+          .all(|modifier| binding.modifiers.contains(modifier))
+    })
+  }
+  fn walk(value: &serde_yaml::Value, wanted: &Binding) -> bool {
+    match value {
+      serde_yaml::Value::String(text) => same(text, wanted),
+      serde_yaml::Value::Sequence(items) => {
+        items.iter().any(|item| walk(item, wanted))
+      }
+      serde_yaml::Value::Mapping(map) => {
+        map.values().any(|item| walk(item, wanted))
+      }
+      serde_yaml::Value::Tagged(tagged) => walk(&tagged.value, wanted),
+      _ => false,
+    }
+  }
+  serde_yaml::to_value(config).is_ok_and(|value| walk(&value, wanted))
+}
+
+/// The second key of the region tool in a Wayfire import, for laptops
+/// whose Print key is awkward: super+s, which the operator asked for
+/// (2026-11-28) and which neither Wayfire's defaults nor its plugins bind.
+pub fn super_s() -> Binding {
+  Binding::new("s", vec![crate::Modifier::Super])
+}
+
+/// Adds super+s running [`SCREENSHOT_COMMAND`] to an imported `config`
+/// unless one of its bindings is already super+s; returns whether it did.
+pub(crate) fn add_super_s_binding(config: &mut ShingleConfig) -> bool {
+  let binding = super_s();
+  if binds_exactly(config, &binding) {
+    return false;
+  }
+  config.commands.push(crate::CommandBinding {
+    binding,
+    command: SCREENSHOT_COMMAND.to_owned(),
+    repeatable: false,
+    on_release: false,
+    always: false,
+  });
+  true
+}
+
 /// Adds Print running [`SCREENSHOT_COMMAND`] to an imported `config`
 /// unless one of its bindings already uses Print; returns whether it did.
 pub(crate) fn add_print_binding(config: &mut ShingleConfig) -> bool {
@@ -326,6 +379,31 @@ mod tests {
   }
 
   #[test]
+  fn a_wayfire_import_gains_super_s_unless_it_binds_super_s() {
+    let shots = |ini: &str| {
+      let (config, _) =
+        ShingleConfig::parse_with_warnings(ini, ConfigFormat::Wayfire).unwrap();
+      config
+        .commands
+        .iter()
+        .filter(|command| command.command == SCREENSHOT_COMMAND)
+        .map(|command| String::from(command.binding.clone()))
+        .collect::<Vec<_>>()
+    };
+    let added =
+      shots("[command]\nbinding_t = <super> KEY_ENTER\ncommand_t = foot\n");
+    assert!(added.contains(&"super+s".to_owned()), "{added:?}");
+    assert!(added.contains(&"sysrq".to_owned()), "{added:?}");
+    let kept =
+      shots("[command]\nbinding_s = <super> KEY_S\ncommand_s = slack\n");
+    assert!(!kept.contains(&"super+s".to_owned()), "{kept:?}");
+    // Another modifier is another binding.
+    let other =
+      shots("[command]\nbinding_s = <super> <shift> KEY_S\ncommand_s = x\n");
+    assert!(other.contains(&"super+s".to_owned()), "{other:?}");
+  }
+
+  #[test]
   fn a_wayfire_import_gains_print_unless_it_binds_print() {
     let (config, _) = ShingleConfig::parse_with_warnings(
       "[command]\nbinding_term = <super> KEY_ENTER\ncommand_term = foot\n",
@@ -351,7 +429,8 @@ mod tests {
         .iter()
         .map(|command| command.command.as_str())
         .collect::<Vec<_>>();
-      assert_eq!(commands, ["grim"], "{ini}");
+      // Only super+s is added, which these files leave free.
+      assert_eq!(commands, ["grim", "shingle-shot"], "{ini}");
     }
   }
 }

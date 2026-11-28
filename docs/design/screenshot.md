@@ -142,3 +142,4 @@ As designed above. One detail differs from the brief: text uses the bundled Inte
 7. Window rectangles from Wayfire IPC only (section 7).
 8. The minimal look with Lucide's icons (sections 5 and 8).
 9. Print in the sample YAML, and in a Wayfire import only when the file binds no Print (section 9).
+10. super+s as well in a Wayfire import, unless the file binds super+s itself: the operator asked for a key "like super+f or s" on the Latitude 5450 (2026-11-28), where Print is awkward. Neither Wayfire's defaults nor its plugins bind super+s; Shingle's own `toggle_sticky` default `super+s` is off under a Wayfire file, so the two never meet there. The sample YAML keeps super+s for sticky and Print for the screenshot (crates/shingle-config/src/screenshot.rs, `add_super_s_binding`).

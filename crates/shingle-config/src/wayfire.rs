@@ -436,6 +436,8 @@ pub(crate) fn parse(
   // Print runs shingle-shot, a Shingle extra, unless the file binds Print
   // itself (docs/design/screenshot.md, Decisions 9).
   crate::screenshot::add_print_binding(config);
+  // And super+s, for laptops, unless the file binds super+s itself.
+  crate::screenshot::add_super_s_binding(config);
   importer.finish()
 }
 
@@ -1558,7 +1560,7 @@ mod tests {
     assert_eq!(text(&config.keybindings.close), "super+q");
     assert_eq!(text(&config.keybindings.close_alternatives[0]), "alt+f4");
     assert_eq!((config.workspaces.width, config.workspaces.height), (3, 3));
-    assert_eq!(config.commands.len(), 11);
+    assert_eq!(config.commands.len(), 12);
     let screenshot = config
       .commands
       .iter()
@@ -1781,9 +1783,11 @@ mod tests {
       "command_c = run-c\n",
       "command_orphan = nothing\n",
     ));
-    // The fourth is Print running shingle-shot, a Shingle extra.
-    assert_eq!(config.commands.len(), 4);
+    // The fourth and fifth are Print and super+s running shingle-shot,
+    // Shingle extras.
+    assert_eq!(config.commands.len(), 5);
     assert_eq!(config.commands[3].command, "shingle-shot");
+    assert_eq!(config.commands[4].command, "shingle-shot");
     assert!(config.commands[0].always);
     assert!(config.commands[1].on_release);
     assert_eq!(text(&config.commands[1].binding), "b");
@@ -1848,7 +1852,8 @@ mod tests {
     let bound = strings(&config);
     for binding in [
       "super+shift+q",
-      "super+s",
+      // super+s runs shingle-shot under a Wayfire file too
+      // (docs/design/screenshot.md).
       "super+d",
       "super+n",
       "super+f",

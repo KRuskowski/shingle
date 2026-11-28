@@ -350,8 +350,11 @@ mod tests {
       .iter()
       .map(|command| command.command.as_str())
       .collect::<Vec<_>>();
-    // Print running shingle-shot is a Shingle extra.
-    assert_eq!(commands, ["shingle-launcher", "shingle-shot"]);
+    // Print and super+s running shingle-shot are Shingle extras.
+    assert_eq!(
+      commands,
+      ["shingle-launcher", "shingle-shot", "shingle-shot"]
+    );
   }
 
   #[test]
