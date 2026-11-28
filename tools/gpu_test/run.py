@@ -34,7 +34,7 @@ namespaces:
                nested-clipboard|screencast|image-copy-capture|
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
-               first-frame|straddle|expo|apps|
+               first-frame|straddle|expo|screenshot|apps|
                app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -136,6 +136,12 @@ floating slightly in 3D on every refresh and moving by at most a pixel
 a frame, the zoom out starting and the zoom in ending on the flat
 workspace, a click on a floating cell, and `[expo] float_enabled =
 false` drawing the flat layout without further frames.
+`--checks screenshot` (screenshot_checks.py) drives shingle-shot
+(`--shot`, the release build by default) through STIPC keys and pointer:
+Print from the YAML binding, a dragged region, a box, an arrow, a label
+and a stroke, undo and redo, the saved PNG's size and pixels, the copy
+that `wl-paste` reads after the tool closed, a window from IPC, Esc,
+scale 2, two outputs and headless Wayfire.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -156,7 +162,8 @@ test_drag_icon_checks.py, test_resize_checks.py,
 test_nested_clipboard_checks.py, test_screencast_checks.py,
 test_app_checks.py, test_animate_checks.py, test_lock_checks.py,
 test_rehearsal_checks.py, test_first_frame_checks.py,
-test_straddle_checks.py, test_expo_checks.py).
+test_straddle_checks.py, test_expo_checks.py,
+test_screenshot_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -203,7 +210,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # nested_clipboard_checks.GROUPS, screencast_checks.GROUPS,
 # launcher_checks.GROUPS, animate_checks.GROUPS, lock_checks.GROUPS,
 # rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
-# straddle_checks.GROUPS and expo_checks.GROUPS, kept here so
+# straddle_checks.GROUPS, expo_checks.GROUPS and
+# screenshot_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -214,7 +222,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'resize-nested', 'nested-clipboard', 'screencast',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
-                'first-frame', 'straddle', 'expo') + APP_GROUPS
+                'first-frame', 'straddle', 'expo', 'screenshot') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
@@ -471,6 +479,8 @@ def main():
                       help='the shingle-launcher the launcher group runs')
   parser.add_argument('--lock', default='target/debug/shingle-lock',
                       help='the shingle-lock the lock group runs')
+  parser.add_argument('--shot', default='target/release/shingle-shot',
+                      help='the shingle-shot the screenshot group runs')
   parser.add_argument('--captures', metavar='DIR',
                       help='save settled captures here')
   parser.add_argument('--wayfire-ini', metavar='PATH',
@@ -519,6 +529,7 @@ def main():
     environment['SHINGLE_GPU_TEST_UID'] = str(os.getuid())
     environment['SHINGLE_LAUNCHER_BINARY'] = os.path.abspath(options.launcher)
     environment['SHINGLE_LOCK_BINARY'] = os.path.abspath(options.lock)
+    environment['SHINGLE_SHOT_BINARY'] = os.path.abspath(options.shot)
     report = os.path.join(work, REHEARSAL_REPORT)
     if options.wayfire_ini:
       environment[REHEARSAL_INI_VARIABLE] = os.path.abspath(

@@ -766,7 +766,8 @@ def all_checks():
   (focus_checks.py), the rehearsal of a real wayfire.ini
   (rehearsal_checks.py), the time to first frame of new windows
   (first_frame_checks.py), views straddling two workspaces
-  (straddle_checks.py) and Expo's look and float (expo_checks.py)."""
+  (straddle_checks.py), Expo's look and float (expo_checks.py) and
+  shingle-shot (screenshot_checks.py)."""
   import animate_checks
   import app_checks
   import colour_checks
@@ -784,6 +785,7 @@ def all_checks():
   import rehearsal_checks
   import resize_checks
   import screencast_checks
+  import screenshot_checks
   import straddle_checks
   import switcher_checks
   import vswipe_checks
@@ -798,6 +800,7 @@ def all_checks():
           **lock_checks.CHECKS, **rehearsal_checks.CHECKS,
           **animate_checks.CHECKS, **first_frame_checks.CHECKS,
           **straddle_checks.CHECKS, **expo_checks.CHECKS,
+          **screenshot_checks.CHECKS,
           **app_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
