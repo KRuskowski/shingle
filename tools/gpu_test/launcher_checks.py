@@ -824,18 +824,24 @@ def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
     events = launcher.events()
     kinds = [event.get('event') for event in events]
     frames = [event for event in events if event.get('event') == 'frame']
-    opacities = [(frame.get('backdrop') or {}).get('opacity', 0)
-                 for frame in frames]
+    # The blur fades in from the desktop, or over the veil when the
+    # capture came after the first frame.
+    shown = [((frame.get('backdrop') or {}).get('source'),
+              (frame.get('backdrop') or {}).get('opacity', 0))
+             for frame in frames]
+    blur = [opacity for source, opacity in shown if source == 'blur']
+    if 'captured' in kinds and 'frame' in kinds:
+      early = kinds.index('captured') < kinds.index('frame')
+      print(f'INFO launcher: minimal: the capture came '
+            f'{"before" if early else "after"} the first frame', flush=True)
     results.check(
-        'launcher: minimal: the output is captured before the first frame, '
-        'and the blur fades in behind the panel',
+        'launcher: minimal: the output is captured and its blur fades in '
+        'behind the panel',
         first is not None and blurred is not None
-        and first.get('style') == 'minimal'
-        and 'captured' in kinds and 'frame' in kinds
-        and kinds.index('captured') < kinds.index('frame')
-        and opacities[0] < 1.0 and opacities == sorted(opacities)
+        and first.get('style') == 'minimal' and 'captured' in kinds
+        and blur and blur[0] < 1.0 and blur == sorted(blur)
         and len(frames) > 2,
-        f'events {kinds[:8]}, opacities {opacities[:12]}')
+        f'events {kinds[:8]}, backdrops {shown[:12]}')
     if blurred is None or geometry is None:
       return
     panel = blurred['panel']
@@ -964,9 +970,11 @@ def _nested(results, binary, launcher_binary, wl_probe, fixture):
     launcher = Launcher(inner, launcher_binary, fixture, config_path)
     # The first start in a fresh nested Shingle may find its capture
     # late, behind nested's own first frames on lavapipe.
+    # Its first start in a fresh nested Shingle finds the capture late,
+    # behind nested's own first frames on lavapipe; the blur then fades
+    # in over the veil.
     first = launcher.wait_frame(faded_in, timeout=20)
-    print(f'INFO launcher: nested: the first start shows '
-          f'{"the blur" if first else "the veil"}: '
+    print(f'INFO launcher: nested: the first start: '
           f'{log_tail(launcher.client.output(), 3)}', flush=True)
     launcher.key('esc')
     launcher.exited()
@@ -974,8 +982,9 @@ def _nested(results, binary, launcher_binary, wl_probe, fixture):
     _, shown = _warm_starts(results, inner, launcher_binary, fixture,
                             config_path, launched, 'nested', NESTED_TARGET_MS)
     results.check('launcher: in nested Shingle the minimal style shows the '
-                  'blurred capture in most warm starts',
-                  shown * 2 > STARTS, f'{shown} of {STARTS}')
+                  'blurred capture in every start, late or not',
+                  first is not None and shown == STARTS,
+                  f'first {first is not None}, warm {shown} of {STARTS}')
   finally:
     end_launched(launched)
     if probe is not None:
