@@ -916,14 +916,14 @@ pub struct DriftConfig {
   /// How far it moves from its rest position, in logical pixels;
   /// default 12.
   pub amplitude: f64,
-  /// How long one cycle takes, in seconds; default 30.
+  /// How long one cycle takes, in seconds; default 90.
   pub period: f64,
   /// How strongly the blurred image flows and its lights wander: 0 holds
   /// it still, 1 is the default, up to 3.
   pub intensity: f64,
   /// How fast it flows, separately from how strongly: 1, the default,
-  /// turns the flow's waves in 26 to 55 s and moves the lights in 200 to
-  /// 250 s; 2 twice as fast; above 0 and at most 4.
+  /// turns the flow's waves in 77 to 165 s and moves the lights in 600 to
+  /// 750 s; 2 twice as fast; above 0 and at most 4.
   pub speed: f64,
 }
 
@@ -933,7 +933,7 @@ impl Default for DriftConfig {
       enabled: true,
       fps: 0.0,
       amplitude: 12.0,
-      period: 30.0,
+      period: 90.0,
       intensity: 1.0,
       speed: 1.0,
     }

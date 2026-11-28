@@ -45,12 +45,13 @@ const FLOW: f32 = 0.052;
 /// The angular speeds of the flow's and the lights' waves, in radians a
 /// second, at intensity and speed 1: none a multiple of another, so that
 /// the pattern never repeats visibly. The first six turn the flow (its
-/// waves come round in 26 to 55 s, each bent by another), the next two
-/// move the lights (in 200 to 250 s).
+/// waves come round in 77 to 165 s, each bent by another), the next two
+/// move the lights (in 600 to 750 s): so slow that it is hard to tell it
+/// moves at all (decision 47 of docs/design/lock-screen.md).
 const SPEEDS: [f64; 8] =
-  [0.174, 0.222, 0.138, 0.198, 0.246, 0.114, 0.031, 0.025];
+  [0.058, 0.074, 0.046, 0.066, 0.082, 0.038, 0.0103, 0.0083];
 /// The breathing zoom's angular speed.
-const BREATHING: f64 = 0.11;
+const BREATHING: f64 = 0.037;
 
 /// Where the background is at one moment of its movement.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1167,8 +1168,8 @@ mod tests {
     );
     assert_eq!(still, Drift::STILL);
     // The path comes round after a period, in pixels.
-    let (x30, y30) = offset(Drift::at(30.0, &config, size));
-    assert!((x30 - x0).abs() < 1e-3 && (y30 - y0).abs() < 1e-3);
+    let (x1, y1) = offset(Drift::at(config.period, &config, size));
+    assert!((x1 - x0).abs() < 1e-3 && (y1 - y0).abs() < 1e-3);
   }
 
   #[test]

@@ -348,7 +348,7 @@ lock:
     enabled: true
     fps: 0
     amplitude: 12
-    period: 30
+    period: 90
     intensity: 1
     speed: 1
   input_timeout: 5

@@ -157,11 +157,11 @@ CLEAN_SHARE = 0.25
 # mean levels: calm, and visible over a few seconds (the probe's pattern
 # on dark changes less than a desktop); and
 # how much it may change from one frame to the next.
-# At lock.drift.speed 1 it moves very slowly (under a level a second on
-# the probe's pattern over dark), so frames MOTION_SECONDS apart must
-# show it.
-MOTION = (0.2, 20.0)
-MOTION_SECONDS = 8.0
+# At lock.drift.speed 1 it barely moves (decision 47: a few tenths of a
+# level a second on the probe's pattern over dark), so frames
+# MOTION_SECONDS apart must show it.
+MOTION = (0.05, 20.0)
+MOTION_SECONDS = 20.0
 MOVED = 2.0
 FRAME_STEP = 2.0
 # Shingle's lock.unlock_fade default, in seconds.

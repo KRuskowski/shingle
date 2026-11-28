@@ -207,7 +207,7 @@ lock:
   swaylock_config: null
   style: minimal
   options: {}
-  drift: {enabled: true, fps: 0, amplitude: 12, period: 30, intensity: 1,
+  drift: {enabled: true, fps: 0, amplitude: 12, period: 90, intensity: 1,
           speed: 1}
   input_timeout: 5
   unlock_fade: 0.35
@@ -283,6 +283,7 @@ Not verified here: the native black buffer on hardware (steps in [native-testing
 45. **A visible, liquid flow, `lock.drift.intensity`.** The operator saw no movement in the merged lock: the first flow bent the image by 0.22 % at a tenth of a radian a second, a mean change of 1.2 levels a second (measured on the motion recordings), invisible under the blur. The flow now bends it by 5.2 % at 0.6 to 1.2 radians a second and the lights are 14 % strong: 6.7 levels a second on the invented desktop at intensity 1 (3.8 at 0.5, 13.3 at 2, 16 at 3, by `preview_motion`), while one frame at 60 Hz changes by under a level, so it reads as slow flowing, not as flicker. Large waves move whole colour masses and morph them; there is no periodic path that snaps back. `intensity` 0 holds the background still, 1 is the default, up to 3. Rejected: faster drift of the whole image (it reads as the screen sliding, not as a liquid) and noise textures (a texture's grain would show through the blur).
 
 46. **Slower by default, `lock.drift.speed`.** Decision 45's pace (waves round in 5 to 11 s, lights in 37 to 48 s) looked "about good" to the operator, who asked for it slower, and then slower still. The default is now five times slower, with the same reach: the waves come round in 26 to 55 s and the lights in 200 to 250 s, about 2.9 levels of mean change a second and 10 over 4 s on the invented desktop (`preview_motion`; decision 45's pace gave 6.7 and 10.5). `lock.drift.speed` (default 1, above 0 and at most 4) scales the pace without changing how far the image bends, which `intensity` sets, so the operator can tune the two apart. The lock group's motion check now compares frames 8 s apart. Supersedes decision 45's speeds.
+47. **Slower still: barely moving.** After using it on the Latitude 5450 the operator asked for the movement to be even slower, "almost to a point where it is difficult to tell if its moving" (2026-11-28). The default pace is three times slower again, with the same reach: the waves come round in 77 to 165 s, the lights in 600 to 750 s, the breathing zoom in 170 s and the Lissajous path (`lock.drift.period`) in 90 s instead of 30. `lock.drift.speed` 3 gives decision 46's pace back. The lock group's motion check compares frames 20 s apart. Supersedes decision 46's speeds.
 
 ## Open
 
