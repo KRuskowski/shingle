@@ -534,6 +534,7 @@ const SUPPORTED_METHODS: &[&str] = &[
   "list-methods",
   "scale/toggle",
   "scale/toggle_all",
+  "shingle/quit",
   "simple-tile/get-layout",
   "simple-tile/set-layout",
   "simple-tile/set-show-maximized",
@@ -3469,6 +3470,13 @@ pub(crate) fn respond(state: &mut CompositorState, message: &Value) -> Value {
       json_ok()
     }
     "wayfire-shell/toggle_menu" => toggle_menu(state, data),
+    // Shingle's own: ends the session as SIGTERM does, so the frontend
+    // saves it on the way out (shingle-launcher's power menu logs out
+    // through it, docs/design/power-menu.md).
+    "shingle/quit" => {
+      state.shutdown = true;
+      json_ok()
+    }
     _ if method.starts_with("vswitch/binding_")
       || method.starts_with("vswitch/with_win_")
       || method.starts_with("vswitch/send_win_") =>
@@ -3677,12 +3685,12 @@ mod tests {
   }
 
   #[test]
-  fn list_methods_reports_88_sorted_methods_with_input_devices() {
+  fn list_methods_reports_89_sorted_methods_with_input_devices() {
     let mut state = test_state();
     let reply = call(&mut state, "list-methods", Value::Null);
     let methods = reply["methods"].as_array().unwrap();
-    assert_eq!(methods.len(), 88);
-    assert_eq!(SUPPORTED_METHODS.len(), 88);
+    assert_eq!(methods.len(), 89);
+    assert_eq!(SUPPORTED_METHODS.len(), 89);
     assert!(SUPPORTED_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
     for method in [
       "input/list-devices",
@@ -3691,9 +3699,19 @@ mod tests {
       "wayfire/destroy-headless-output",
       "wsets/set-output-wset",
       "wsets/send-view-to-wset",
+      "shingle/quit",
     ] {
       assert!(methods.contains(&json!(method)), "{method}");
     }
+  }
+
+  #[test]
+  fn shingle_quit_requests_shutdown_and_replies_ok() {
+    let mut state = test_state();
+    assert!(!state.shutdown);
+    let reply = call(&mut state, "shingle/quit", Value::Null);
+    assert_eq!(reply["result"], "ok");
+    assert!(state.shutdown);
   }
 
   #[test]

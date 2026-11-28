@@ -148,7 +148,7 @@ MO-2 in [design/multi-output.md](design/multi-output.md#mo-2-as-built), in `shin
 
 ### Wayfire IPC
 
-88 methods (with Shingle's own `stipc/object_counts` for soak tests) and the Wayfire event set, including `input/list-devices` and `input/configure-device` for the registered seat devices (in nested, its keyboard, pointer and touch input). Disabling a device releases the input it holds. See [ipc.md](ipc.md).
+89 methods (with Shingle's own `stipc/object_counts` for soak tests and `shingle/quit` for the power menu's log out) and the Wayfire event set, including `input/list-devices` and `input/configure-device` for the registered seat devices (in nested, its keyboard, pointer and touch input). Disabling a device releases the input it holds. See [ipc.md](ipc.md).
 
 ### API documentation
 
