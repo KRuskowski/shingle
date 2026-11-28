@@ -94,10 +94,11 @@ pub enum Page {
   IdleSession,
   Launcher,
   Screenshot,
+  Power,
 }
 
 impl Page {
-  const ALL: [Self; 9] = [
+  const ALL: [Self; 10] = [
     Self::General,
     Self::Tiling,
     Self::Keybindings,
@@ -107,6 +108,7 @@ impl Page {
     Self::IdleSession,
     Self::Launcher,
     Self::Screenshot,
+    Self::Power,
   ];
 
   fn title(self) -> &'static str {
@@ -120,6 +122,7 @@ impl Page {
       Self::IdleSession => "Idle & session",
       Self::Launcher => "Launcher",
       Self::Screenshot => "Screenshots",
+      Self::Power => "Power menu",
     }
   }
 
@@ -134,6 +137,7 @@ impl Page {
       "idle" => Some(Self::IdleSession),
       "launcher" => Some(Self::Launcher),
       "screenshot" => Some(Self::Screenshot),
+      "power" => Some(Self::Power),
       _ => None,
     }
   }
@@ -151,6 +155,7 @@ impl Page {
         Self::IdleSession => "idle",
         Self::Launcher => "launcher",
         Self::Screenshot => "screenshot",
+        Self::Power => "power",
       }
     )
   }
@@ -1043,6 +1048,7 @@ pub fn build(model: &UiModel<'_>) -> Widget {
     ],
     Page::Launcher => launcher_page(config),
     Page::Screenshot => screenshot_page(config),
+    Page::Power => power_page(config),
   };
 
   let mut content_widget =
@@ -1238,6 +1244,47 @@ fn screenshot_page(config: &ShingleConfig) -> Vec<Widget> {
       30.0,
     ),
   ]
+}
+
+/// The Power menu page: the `power` section, a label, a command and a
+/// hidden checkbox per action.
+fn power_page(config: &ShingleConfig) -> Vec<Widget> {
+  let power = &config.power;
+  let mut page = vec![
+    heading("Power menu (shingle-launcher --power)"),
+    text_row(
+      "Seconds a destructive action waits for its second press",
+      "power_confirm_seconds",
+      power.confirm_seconds.to_string(),
+    ),
+  ];
+  for action in shingle_config::PowerAction::ALL {
+    let settings = power.action(action);
+    let name = action.as_str();
+    page.push(heading(action.default_label()));
+    page.push(text_row(
+      "Label (empty: its own)",
+      &format!("power_{name}_label"),
+      settings.label.clone(),
+    ));
+    page.push(text_row(
+      "Command instead of its own (empty: keep)",
+      &format!("power_{name}_command"),
+      settings.command.clone(),
+    ));
+    page.push(checkbox_row(
+      &format!("power_{name}_hidden"),
+      "Hide it from the menu and the launcher",
+      settings.hidden,
+    ));
+  }
+  page.push(label(
+    "The menu reads this when it opens; no reload is needed.",
+    15.0,
+    700.0,
+    30.0,
+  ));
+  page
 }
 
 fn binding<'a>(config: &'a ShingleConfig, name: &str) -> &'a Binding {

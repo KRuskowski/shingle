@@ -241,6 +241,7 @@ impl Editor {
             "idle" => Page::IdleSession,
             "launcher" => Page::Launcher,
             "screenshot" => Page::Screenshot,
+            "power" => Page::Power,
             _ => return,
           };
           self.capture.cancel();
@@ -761,6 +762,19 @@ impl Editor {
         screenshot.dim = dim;
         screenshot.colors = colors;
       }
+      Page::Power => {
+        let confirm_seconds = self.number("power_confirm_seconds")?;
+        let mut power = self.config.power.clone();
+        power.confirm_seconds = confirm_seconds;
+        for action in shingle_config::PowerAction::ALL {
+          let name = action.as_str();
+          let settings = power.action_mut(action);
+          settings.label = self.text(&format!("power_{name}_label"))?;
+          settings.command = self.text(&format!("power_{name}_command"))?;
+          settings.hidden = self.checkbox(&format!("power_{name}_hidden"))?;
+        }
+        self.config.power = power;
+      }
     }
     self.config.validate().map_err(|error| error.to_string())
   }
@@ -923,6 +937,38 @@ mod tests {
       Some(Widget::TextInput { value: field, .. }) => *field = value.into(),
       _ => panic!("no text input {id}"),
     }
+  }
+
+  #[test]
+  fn the_power_page_edits_the_power_section() {
+    let mut editor = Editor::new(
+      ShingleConfig::default(),
+      "in.yaml".into(),
+      "out.yaml".into(),
+    );
+    editor.handle_action("page:power");
+    assert_eq!(editor.page, Page::Power);
+    type_into(&mut editor, "power_confirm_seconds", "6");
+    type_into(&mut editor, "power_restart_label", " Reboot ");
+    type_into(&mut editor, "power_lock_command", "swaylock -f");
+    match find_widget_mut(&mut editor.ui, "power_suspend_hidden") {
+      Some(Widget::Checkbox { checked, .. }) => *checked = true,
+      _ => panic!("no hidden checkbox"),
+    }
+    assert_eq!(editor.sync_page(), Ok(()));
+    let power = &editor.config.power;
+    assert_eq!(power.confirm_seconds, 6.0);
+    assert_eq!(power.restart.label, "Reboot");
+    assert_eq!(power.lock.command, "swaylock -f");
+    assert!(power.suspend.hidden);
+    assert!(!power.shutdown.hidden);
+    type_into(&mut editor, "power_confirm_seconds", "0");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("power.confirm_seconds")
+    );
   }
 
   #[test]
