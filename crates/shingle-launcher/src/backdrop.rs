@@ -423,6 +423,16 @@ pub fn compose_row(
   icons: &[Placed],
   out: &mut [u8],
 ) {
+  icons_onto(y, under, icons);
+  over(coverage, under, out);
+}
+
+/// Composes the rows of `icons` that cross row `y` of the panel onto
+/// `row`, premultiplied `ARGB8888`. The power menu puts its white icons
+/// over the panel's coverage with it, so that its tint does not grey
+/// them.
+pub fn icons_onto(y: i64, row: &mut [u8], icons: &[Placed]) {
+  let under = row;
   let width = (under.len() / 4) as i64;
   for placed in icons {
     let icon = placed.icon;
@@ -442,7 +452,6 @@ pub fn compose_row(
       &mut under[left as usize * 4..right as usize * 4],
     );
   }
-  over(coverage, under, out);
 }
 
 /// The eased opacity, 0 to 256, of a fade `elapsed` of `duration`
@@ -621,6 +630,32 @@ mod tests {
     let mut under = grey.clone();
     compose_row(3, &clear, &mut under, &icons, &mut out);
     assert_eq!(out, grey);
+  }
+
+  #[test]
+  fn icons_onto_the_composed_row_keep_their_colour_over_the_tint() {
+    let white = IconPixels {
+      width: 1,
+      height: 1,
+      rgba: vec![255, 255, 255, 255],
+    };
+    let icons = [Placed {
+      x: 1,
+      y: 0,
+      icon: &white,
+    }];
+    // A 30 % black tint over grey, as the panel's.
+    let tint = [0, 255 - 77, 0, 77].repeat(2);
+    let mut under = [100, 100, 100, 255].repeat(2);
+    let mut out = vec![0; 8];
+    compose_row(0, &tint, &mut under, &[], &mut out);
+    icons_onto(0, &mut out, &icons);
+    assert_eq!(&out[4..], &[255, 255, 255, 255]);
+    assert!(out[0] < 100);
+    // Under the tint the same icon would be greyed.
+    let mut under = [100, 100, 100, 255].repeat(2);
+    compose_row(0, &tint, &mut under, &icons, &mut out);
+    assert!(out[4] < 200, "{out:?}");
   }
 
   #[test]

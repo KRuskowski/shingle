@@ -20,14 +20,17 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use serde_json::{Value, json};
-use shingle_config::LauncherStyle;
+use shingle_config::{LauncherStyle, PowerConfig};
 use shingle_launcher::{
   backdrop::{self, Blurred, Capture, Placed, Source},
   icon_cache::{CachedIcon, IconStore, cache_path, modified, resolve},
   icons::{IconLookup, IconPaths},
   index::{Index, SearchPaths, save_cache, scan},
   launch::{client_environment, command_line, spawn},
+  lucide,
   model::{Button, Effect, Key, Model, Modifiers, Row, Target},
+  power::{self, PowerAction, PowerEffect, PowerMenu, Ran, RealSystem},
+  power_view,
   render::Renderer,
   shm::{ShmBuffer, premultiplied},
   theme::Theme,
@@ -104,6 +107,16 @@ pub struct Options {
   pub icon_theme: String,
   /// The directory of the icon caches.
   pub icon_cache: PathBuf,
+  /// The power menu's actions, for the menu and the Session entries.
+  pub power: PowerConfig,
+  /// What the power actions run with.
+  pub power_environment: power::Environment,
+}
+
+/// What the instance is: the launcher or the power menu, which the
+/// single-instance socket tells a second instance.
+pub fn mode_name(power: bool) -> &'static str {
+  if power { "power" } else { "launcher" }
 }
 
 /// What ended the run.
@@ -215,6 +228,13 @@ struct State {
   backdrop: Backdrop,
   coverage: Option<Coverage>,
   model: Model,
+  /// The power menu, when the instance is one; the launcher's model is
+  /// then empty and unused.
+  power: Option<PowerMenu>,
+  /// The power actions' system: commands, IPC and the compositor.
+  system: RealSystem,
+  /// The timer that turns an armed confirmation back, and its deadline.
+  expiry: Option<(Instant, RegistrationToken)>,
   theme: Theme,
   renderer: Renderer,
   frame: Option<Frame>,
@@ -242,12 +262,13 @@ pub struct Opened {
   capture: Option<shingle_screenshot::Capture>,
 }
 
-/// Creates the layer surface on `connection` and, for the minimal style
-/// with its blur, asks for the capture of every output; `timing` prints
-/// when, from `started`.
+/// Creates the layer surface of `namespace` on `connection` and, for the
+/// minimal style with its blur, asks for the capture of every output;
+/// `timing` prints when, from `started`.
 pub fn open(
   connection: Connection,
   theme: &Theme,
+  namespace: &str,
   timing: bool,
   started: Instant,
 ) -> Result<Opened, String> {
@@ -282,7 +303,7 @@ pub fn open(
     &surface,
     None,
     zwlr_layer_shell_v1::Layer::Overlay,
-    "shingle-launcher".to_owned(),
+    namespace.to_owned(),
     &qh,
     (),
   );
@@ -355,11 +376,13 @@ pub fn open(
 pub fn run(
   opened: Opened,
   model: Model,
+  power: Option<PowerMenu>,
   renderer: impl FnOnce() -> Result<Renderer, String>,
   theme: Theme,
   options: Options,
   listener: Option<UnixListener>,
 ) -> Result<(), String> {
+  let mode = mode_name(power.is_some());
   let Opened {
     connection,
     queue,
@@ -401,9 +424,12 @@ pub fn run(
     handle
       .insert_source(
         Generic::new(listener, Interest::READ, Mode::Level),
-        |_, listener, state| {
-          while let Ok((stream, _)) = listener.accept() {
-            if read_command(stream).as_deref() == Some("close") {
+        move |_, listener, state| {
+          while let Ok((mut stream, _)) = listener.accept() {
+            if read_command(&stream).as_deref() == Some("close") {
+              // The second instance opens itself when this one is the
+              // other mode.
+              let _ = stream.write_all(format!("{mode}\n").as_bytes());
               state.trace(json!({"event": "close", "by": "second instance"}));
               state.exit.get_or_insert(Exit::Closed);
             }
@@ -454,6 +480,9 @@ pub fn run(
     );
     deadline
   });
+  let system = RealSystem {
+    wayland: connection.backend().poll_fd().try_clone_to_owned().ok(),
+  };
   let mut state = State {
     connection,
     wayland,
@@ -490,6 +519,9 @@ pub fn run(
     },
     coverage: None,
     model,
+    power,
+    system,
+    expiry: None,
     theme,
     renderer,
     frame: None,
@@ -574,7 +606,7 @@ fn start_capture(
 }
 
 /// The first line a second instance wrote.
-fn read_command(stream: UnixStream) -> Option<String> {
+fn read_command(stream: &UnixStream) -> Option<String> {
   stream
     .set_read_timeout(Some(Duration::from_millis(200)))
     .ok()?;
@@ -583,13 +615,16 @@ fn read_command(stream: UnixStream) -> Option<String> {
   Some(line.trim().to_owned())
 }
 
-/// Asks the launcher listening on `path` to close; returns whether one
-/// answered.
-pub fn close_running(path: &Path) -> bool {
-  match UnixStream::connect(path) {
-    Ok(mut stream) => stream.write_all(b"close\n").is_ok(),
-    Err(_) => false,
-  }
+/// Asks the instance listening on `path` to close; returns its mode
+/// ([`mode_name`]) when one answered, empty from an older launcher that
+/// does not say, and `None` when none listens.
+pub fn close_running(path: &Path) -> Option<String> {
+  let mut stream = UnixStream::connect(path).ok()?;
+  stream.write_all(b"close\n").ok()?;
+  let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+  let mut line = String::new();
+  let _ = BufReader::new(&stream).read_line(&mut line);
+  Some(line.trim().to_owned())
 }
 
 impl State {
@@ -627,7 +662,10 @@ impl State {
 
   /// The icon size in logical and in device pixels.
   fn icon_pixels(&self) -> (u32, u32) {
-    let size = view::icon_size(&self.theme);
+    let size = match self.power {
+      Some(_) => power_view::icon_size(&self.theme),
+      None => view::icon_size(&self.theme),
+    };
     let pixels = (f64::from(size) * self.scale()).round().max(1.0) as u32;
     (size as u32, pixels)
   }
@@ -643,12 +681,33 @@ impl State {
     )
   }
 
-  /// Loads the icon cache of the size drawn now, unless it is loaded.
+  /// Loads the icon cache of the size drawn now, unless it is loaded;
+  /// the power menu draws its built-in icons instead, with slimmer
+  /// strokes than the cache's.
   fn load_icons(&mut self) {
     let (_, pixels) = self.icon_pixels();
-    if self.icons.pixels != pixels {
-      self.icons = IconStore::load(&self.icon_cache_path(), pixels);
+    if self.icons.pixels == pixels {
+      return;
     }
+    let Some(menu) = &self.power else {
+      self.icons = IconStore::load(&self.icon_cache_path(), pixels);
+      return;
+    };
+    let mut icons = IconStore::new(pixels);
+    for button in &menu.buttons {
+      let name = power::icon(button.action);
+      let drawn = lucide::svg(&name)
+        .and_then(|svg| lucide::draw(svg, pixels, power_view::STROKE).ok());
+      icons.icons.insert(
+        name,
+        CachedIcon {
+          source: PathBuf::new(),
+          modified: 0,
+          pixels: drawn.map(std::sync::Arc::new),
+        },
+      );
+    }
+    self.icons = icons;
   }
 
   /// Dispatches the events of the main queue that another thread read
@@ -858,13 +917,20 @@ impl State {
         }
       }
       backdrop::round_corners(row, panel_height as usize, radius, &mut under);
+      // The power menu's white icons go over the panel's tint.
+      let (below, above) = if self.power.is_some() {
+        (&[][..], &placed[..])
+      } else {
+        (&placed[..], &[][..])
+      };
       backdrop::compose_row(
         row as i64,
         &coverage.rows[row * stride..(row + 1) * stride],
         &mut under,
-        &placed,
+        below,
         &mut out,
       );
+      backdrop::icons_onto(row as i64, &mut out, above);
       buffer.write_row(left, y as u32, &out);
     }
     Ok(whole)
@@ -948,9 +1014,13 @@ impl State {
     let mut frame = {
       let icons = &self.icons;
       let measure = self.renderer.measurer();
-      view::build(&self.model, &self.theme, panel, &measure, &|icon| {
-        icons.get(icon).is_some()
-      })
+      let loaded = |icon: &str| icons.get(icon).is_some();
+      match &self.power {
+        Some(menu) => {
+          power_view::build(menu, &self.theme, panel, &measure, &loaded)
+        }
+        None => view::build(&self.model, &self.theme, panel, &measure, &loaded),
+      }
     };
     // The panel's device rectangle, from its rounded edges, so that it
     // meets the backdrop without a gap at any scale.
@@ -1050,7 +1120,7 @@ impl State {
   /// the end.
   fn start_icons(&mut self) {
     let (_, pixels) = self.icon_pixels();
-    if !self.icon_passes.insert(pixels) {
+    if self.power.is_some() || !self.icon_passes.insert(pixels) {
       return;
     }
     let names = self.icon_names();
@@ -1173,8 +1243,73 @@ impl State {
       .collect()
   }
 
+  /// The power menu's frame as JSON, in output coordinates, for the
+  /// harness.
+  fn describe_power(
+    &self,
+    menu: &PowerMenu,
+    origin: (f32, f32),
+    buffer: (u32, u32),
+  ) -> Value {
+    let shift = |rect: &Rect| {
+      json!({
+        "x": rect.x + origin.0, "y": rect.y + origin.1,
+        "width": rect.width, "height": rect.height,
+      })
+    };
+    let frame = self.frame.as_ref();
+    let buttons = frame
+      .map(|frame| frame.regions.as_slice())
+      .unwrap_or_default()
+      .iter()
+      .filter_map(|(rect, target)| match target {
+        Target::Row(index) => {
+          let button = &menu.buttons[*index];
+          let icon =
+            frame.and_then(|frame| {
+              frame.icons.iter().find(|slot| slot.row == *index).map(
+                |slot| json!({"name": slot.icon, "rect": shift(&slot.rect)}),
+              )
+            });
+          Some(json!({
+            "action": button.action.as_str(),
+            "label": menu.label(*index),
+            "selected": *index == menu.selected,
+            "armed": menu.is_armed(*index),
+            "rect": shift(rect),
+            "icon": icon,
+          }))
+        }
+        _ => None,
+      })
+      .collect::<Vec<_>>();
+    let panel = self.geometry().map(|(_, size, _)| size).unwrap_or_default();
+    let backdrop = self.backdrop.shown.map(|(source, _, blur, veil)| {
+      let opacity = if source == Source::Blur { blur } else { veil };
+      json!({"source": source.name(), "opacity": f64::from(opacity) / 256.0})
+    });
+    json!({
+      "event": "frame",
+      "mode": "power",
+      "ms": self.options.started.elapsed().as_secs_f64() * 1000.0,
+      "style": self.theme.style.as_str(),
+      "backdrop": backdrop,
+      "buttons": buttons,
+      "hint": menu.hint(),
+      "status": menu.status,
+      "panel": {
+        "x": origin.0, "y": origin.1, "width": panel.0, "height": panel.1,
+      },
+      "scale": self.scale(),
+      "buffer": {"width": buffer.0, "height": buffer.1},
+    })
+  }
+
   /// The frame as JSON, in output coordinates, for the harness.
   fn describe(&self, origin: (f32, f32), buffer: (u32, u32)) -> Value {
+    if let Some(menu) = &self.power {
+      return self.describe_power(menu, origin, buffer);
+    }
     let model = &self.model;
     let shift = |rect: &Rect| {
       json!({
@@ -1216,6 +1351,7 @@ impl State {
           Row::Entry(position) => json!({
             "id": model.catalog.entries[position].id,
             "name": model.catalog.names[position],
+            "armed": model.is_armed(position),
             "favourite": model.catalog.is_favourite(position),
             "selected": *row == model.selected,
             "rect": shift(rect),
@@ -1288,7 +1424,7 @@ impl State {
   /// Rescans the index in a thread after the first frame; a different
   /// result replaces the shown one and the cache.
   fn start_rescan(&mut self) {
-    if self.rescan_started {
+    if self.rescan_started || self.power.is_some() {
       return;
     }
     self.rescan_started = true;
@@ -1327,10 +1463,103 @@ impl State {
     }
   }
 
+  /// Runs power action `action`; a failure is shown in the status line
+  /// and the instance stays open.
+  fn run_power(&mut self, action: PowerAction) {
+    let result = power::execute(
+      action,
+      &self.options.power,
+      &self.options.power_environment,
+      &mut self.system,
+    );
+    match result {
+      Ok(ran) => {
+        let (how, what) = match &ran {
+          Ran::Command(line) => ("command", json!(line)),
+          Ran::DryRun(line) => ("dry-run", json!(line)),
+          Ran::Ipc(method) => ("ipc", json!(method)),
+          Ran::Terminated(pid) => ("sigterm", json!(pid)),
+        };
+        self.trace(json!({
+          "event": "power", "action": action.as_str(), "how": how,
+          "ran": what,
+        }));
+        self.exit.get_or_insert(Exit::Launched);
+      }
+      Err(message) => {
+        eprintln!("shingle-launcher: {}: {message}", action.as_str());
+        self.trace(json!({
+          "event": "power", "action": action.as_str(), "error": message,
+        }));
+        match &mut self.power {
+          Some(menu) => menu.status = message,
+          None => self.model.status = message,
+        }
+        self.dirty = true;
+      }
+    }
+  }
+
+  /// Applies what the power menu asks for.
+  fn apply_power(&mut self, effect: PowerEffect) {
+    match effect {
+      PowerEffect::None => {}
+      PowerEffect::Redraw => self.dirty = true,
+      PowerEffect::Close => {
+        self.trace(json!({"event": "close"}));
+        self.exit.get_or_insert(Exit::Closed);
+      }
+      PowerEffect::Run(action) => self.run_power(action),
+    }
+    self.schedule_expiry();
+  }
+
+  /// Sets a timer for the deadline of an armed confirmation, so that the
+  /// button or row turns back when its time is up.
+  fn schedule_expiry(&mut self) {
+    let deadline = match &self.power {
+      Some(menu) => menu.confirmation.deadline(),
+      None => self.model.confirmation.deadline(),
+    };
+    if self.expiry.map(|(at, _)| at) == deadline {
+      return;
+    }
+    if let Some((_, token)) = self.expiry.take() {
+      self.handle.remove(token);
+    }
+    let Some(deadline) = deadline else {
+      return;
+    };
+    let inserted = self.handle.insert_source(
+      Timer::from_deadline(deadline),
+      |_, _, state: &mut State| {
+        state.expiry = None;
+        let now = Instant::now();
+        let expired = match &mut state.power {
+          Some(menu) => menu.expire(now),
+          None => state.model.expire(now),
+        };
+        if expired {
+          state.trace(json!({"event": "disarmed"}));
+          state.dirty = true;
+        }
+        state.schedule_expiry();
+        TimeoutAction::Drop
+      },
+    );
+    if let Ok(token) = inserted {
+      self.expiry = Some((deadline, token));
+    }
+  }
+
   fn apply(&mut self, effect: Effect) {
+    if matches!(effect, Effect::Redraw) {
+      self.schedule_expiry();
+    }
     match effect {
       Effect::None => {}
       Effect::Redraw => self.dirty = true,
+      Effect::Power(action) => self.run_power(action),
       Effect::Close => {
         self.trace(json!({"event": "close"}));
         self.exit.get_or_insert(Exit::Closed);
@@ -1403,11 +1632,24 @@ impl State {
     let text = xkb_state.key_get_utf8(keycode);
     let repeats = xkb_state.get_keymap().key_repeats(keycode);
     if let Some(key) = translate(keysym, &text, modifiers) {
-      let effect = self.model.key(key, modifiers);
-      self.apply(effect);
+      self.key_event(key, modifiers);
     }
     if repeats {
       self.start_repeat(code);
+    }
+  }
+
+  /// Hands a key to the power menu or the launcher.
+  fn key_event(&mut self, key: Key, modifiers: Modifiers) {
+    match &mut self.power {
+      Some(menu) => {
+        let effect = menu.key(&key, modifiers, Instant::now());
+        self.apply_power(effect);
+      }
+      None => {
+        let effect = self.model.key(key, modifiers);
+        self.apply(effect);
+      }
     }
   }
 
@@ -1452,8 +1694,7 @@ impl State {
     let keysym = xkb_state.key_get_one_sym(keycode);
     let text = xkb_state.key_get_utf8(keycode);
     if let Some(key) = translate(keysym, &text, modifiers) {
-      let effect = self.model.key(key, modifiers);
-      self.apply(effect);
+      self.key_event(key, modifiers);
     }
   }
 }
@@ -1781,6 +2022,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
           _ => Button::Other,
         };
         let pressed = button_state == wl_pointer::ButtonState::Pressed;
+        if let Some(menu) = &mut state.power {
+          let effect =
+            menu.pointer_button(button, pressed, target, Instant::now());
+          state.apply_power(effect);
+          return;
+        }
         let effect = state.model.pointer_button(button, pressed, point, target);
         state.apply(effect);
       }
@@ -1792,6 +2039,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         let Some(pointer) = &mut state.pointer else {
           return;
         };
+        if state.power.is_some() {
+          return;
+        }
         pointer.scroll += value;
         let rows = (pointer.scroll / AXIS_STEP).trunc();
         if rows != 0.0 {
@@ -1811,6 +2061,11 @@ impl State {
       return;
     };
     let (point, target) = self.pointer_target(at);
+    if let Some(menu) = &mut self.power {
+      let effect = menu.pointer_motion(target);
+      self.apply_power(effect);
+      return;
+    }
     let effect = self.model.pointer_motion(point, target);
     self.apply(effect);
   }

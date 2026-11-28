@@ -1,13 +1,17 @@
 //! The launcher's state and what keys and pointer events do to it, without
 //! Wayland or a GPU (docs/design/launcher.md, section 10).
 
-use std::path::PathBuf;
+use std::{
+  path::PathBuf,
+  time::{Duration, Instant},
+};
 
 use crate::{
   catalog::{Catalog, CategoryKey, Found},
   history::History,
   index::{Entry, EntryKind, Index, action_id},
   layout::{Layout, LayoutStore},
+  power::{Confirmation, PowerAction, entry_action},
 };
 
 /// The category the launcher opens on, unless the user has favourites.
@@ -92,6 +96,8 @@ pub enum Effect {
   Redraw,
   /// Run this and exit.
   Launch(Launch),
+  /// Run this power action and exit (docs/design/power-menu.md).
+  Power(PowerAction),
   /// Exit without launching.
   Close,
 }
@@ -295,6 +301,11 @@ pub struct Model {
   pub hover: Target,
   /// A message for the status line, such as a failed write.
   pub status: String,
+  /// The power entry, by ID, whose destructive action waits for its
+  /// confirmation.
+  pub confirmation: Confirmation<String>,
+  /// The power menu's entries, shown with the index's.
+  power: Vec<Entry>,
   results: Vec<Found>,
   press: Option<Press>,
 }
@@ -334,8 +345,46 @@ impl Model {
       drag: None,
       hover: Target::Panel,
       status: String::new(),
+      confirmation: Confirmation::new(Duration::from_secs(4)),
+      power: Vec::new(),
       results: Vec::new(),
       press: None,
+    }
+  }
+
+  /// The launcher with the power menu's `entries` in its Session
+  /// category, whose destructive actions wait `timeout` for their
+  /// confirmation.
+  pub fn with_power(mut self, entries: Vec<Entry>, timeout: Duration) -> Self {
+    self.power = entries;
+    self.confirmation = Confirmation::new(timeout);
+    self.rebuild(None);
+    self
+  }
+
+  /// Whether the entry at `position` waits for its confirmation.
+  pub fn is_armed(&self, position: usize) -> bool {
+    self
+      .catalog
+      .entries
+      .get(position)
+      .is_some_and(|entry| self.confirmation.armed() == Some(&entry.id))
+  }
+
+  /// Turns an armed power entry back once its time is up at `now`;
+  /// returns whether that needs a frame.
+  pub fn expire(&mut self, now: Instant) -> bool {
+    self.confirmation.expire(now)
+  }
+
+  /// Disarms the confirmation unless its entry is still the selected
+  /// one.
+  fn keep_confirmation(&mut self) {
+    let selected = self.selected_entry().map(|entry| entry.id.clone());
+    if self.confirmation.armed().is_some()
+      && self.confirmation.armed() != selected.as_ref()
+    {
+      self.confirmation.clear();
     }
   }
 
@@ -420,7 +469,12 @@ impl Model {
     let selected = select
       .map(str::to_owned)
       .or_else(|| self.selected_entry().map(|entry| entry.id.clone()));
-    self.catalog = Catalog::build(&self.index, &self.layout, &self.history);
+    self.catalog = Catalog::build_with(
+      &self.index,
+      &self.power,
+      &self.layout,
+      &self.history,
+    );
     self.category = self
       .catalog
       .category_index(&key)
@@ -526,6 +580,11 @@ impl Model {
   /// What activating row `row` does: launch its entry or run the query.
   fn activate(&mut self, row: usize) -> Effect {
     match self.rows().get(row) {
+      Some(Row::Entry(position))
+        if self.catalog.entries[*position].kind == EntryKind::Power =>
+      {
+        self.power_entry(row, *position)
+      }
       Some(Row::Entry(position)) => {
         let entry = &self.catalog.entries[*position];
         let launch = Launch {
@@ -542,6 +601,24 @@ impl Model {
       Some(Row::Run) => self.run_query(),
       None => Effect::None,
     }
+  }
+
+  /// Runs the power entry at `position`, shown in row `row`, or asks
+  /// once more for a destructive one.
+  fn power_entry(&mut self, row: usize, position: usize) -> Effect {
+    let id = self.catalog.entries[position].id.clone();
+    let Some(action) = entry_action(&id) else {
+      return Effect::None;
+    };
+    self.selected = row;
+    self.clamp_selection();
+    if action.destructive()
+      && !self.confirmation.request(id.clone(), Instant::now())
+    {
+      return Effect::Redraw;
+    }
+    self.record(&id);
+    Effect::Power(action)
   }
 
   /// Launches action `action` of the entry at `position`.
@@ -583,6 +660,19 @@ impl Model {
 
   /// Handles a key.
   pub fn key(&mut self, key: Key, modifiers: Modifiers) -> Effect {
+    let armed = self.confirmation.armed().is_some();
+    if key == Key::Escape && self.confirmation.clear() {
+      return Effect::Redraw;
+    }
+    let effect = self.handle_key(key, modifiers);
+    self.keep_confirmation();
+    if armed && self.confirmation.armed().is_none() && effect == Effect::None {
+      return Effect::Redraw;
+    }
+    effect
+  }
+
+  fn handle_key(&mut self, key: Key, modifiers: Modifiers) -> Effect {
     if self.drag.is_some() {
       if key == Key::Escape {
         self.drag = None;
@@ -1092,6 +1182,22 @@ impl Model {
 
   /// A button went down (`pressed`) or up at `at`, over `target`.
   pub fn pointer_button(
+    &mut self,
+    button: Button,
+    pressed: bool,
+    at: (f32, f32),
+    target: Target,
+  ) -> Effect {
+    let armed = self.confirmation.armed().is_some();
+    let effect = self.handle_button(button, pressed, at, target);
+    self.keep_confirmation();
+    if armed && self.confirmation.armed().is_none() && effect == Effect::None {
+      return Effect::Redraw;
+    }
+    effect
+  }
+
+  fn handle_button(
     &mut self,
     button: Button,
     pressed: bool,

@@ -31,6 +31,9 @@ pub enum EntryKind {
   Command,
   /// A shortcut the user added in the launcher.
   Shortcut,
+  /// One of the power menu's actions, in the Session category
+  /// ([`crate::power::entries`]); never in the cache.
+  Power,
 }
 
 /// One thing the launcher can start.

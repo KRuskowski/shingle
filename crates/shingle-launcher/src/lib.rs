@@ -12,6 +12,11 @@
 //! the output for the minimal style and composes the panel over it,
 //! [`shm`] holds the pixels for the compositor and [`launch`] runs the
 //! choice; the binary adds the Wayland client.
+//!
+//! `shingle-launcher --power` is the power menu
+//! (docs/design/power-menu.md): [`power`] holds its state, confirmation
+//! and actions, [`power_view`] its panel and [`lucide`] its built-in
+//! icons, which the launcher's Session entries show too.
 
 pub mod backdrop;
 pub mod catalog;
@@ -23,8 +28,11 @@ pub mod icons;
 pub mod index;
 pub mod launch;
 pub mod layout;
+pub mod lucide;
 pub mod matching;
 pub mod model;
+pub mod power;
+pub mod power_view;
 pub mod render;
 pub mod search;
 pub mod shm;

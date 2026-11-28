@@ -479,8 +479,17 @@ impl Builder<'_> {
               .cloned()
               .unwrap_or_default()
           };
+          // A power entry waiting for its confirmation asks in place.
+          let (name, detail) = if model.is_armed(position) {
+            (
+              crate::power::question(&catalog.names[position]),
+              "Enter or click again".to_owned(),
+            )
+          } else {
+            (catalog.names[position].clone(), detail)
+          };
           Some((
-            catalog.names[position].as_str(),
+            name,
             detail,
             entry.icon.as_str(),
             catalog.is_favourite(position),
@@ -495,7 +504,7 @@ impl Builder<'_> {
             &action.icon
           };
           Some((
-            action.name.as_str(),
+            action.name.clone(),
             catalog.names[position].clone(),
             icon.as_str(),
             false,
@@ -529,12 +538,12 @@ impl Builder<'_> {
               row: index,
             });
           } else {
-            children.push(self.letter_tile(name, icon_rect));
+            children.push(self.letter_tile(&name, icon_rect));
           }
           let detail = self.fit(&detail, rect.width * 0.4, metrics.small);
           let detail_width = (self.measure)(&detail, metrics.small);
           let name = self.fit(
-            name,
+            &name,
             rect.width - detail_width - text_left - 24.0,
             theme.font_size,
           );
@@ -731,7 +740,7 @@ impl Builder<'_> {
 
 impl Theme {
   /// The accent, lightened enough to read as text on the panel.
-  fn accent_text(&self) -> Color {
+  pub(crate) fn accent_text(&self) -> Color {
     let (r, g, b, a) = self.accent;
     let lift = |value: f32| value + (1.0 - value) * 0.45;
     (lift(r), lift(g), lift(b), a)
@@ -740,7 +749,7 @@ impl Theme {
 
 /// `text` with `<` and `>` replaced when both occur, since Gloomy reads
 /// such a label as markup.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
   if text.contains('<') && text.contains('>') {
     text.replace('<', "‹").replace('>', "›")
   } else {
@@ -750,7 +759,7 @@ fn plain(text: &str) -> String {
 
 /// `style` with an outline of `color` and `width`, unless `color` is
 /// transparent.
-fn outlined(style: BoxStyle, color: Color, width: f32) -> BoxStyle {
+pub(crate) fn outlined(style: BoxStyle, color: Color, width: f32) -> BoxStyle {
   if color.3 > 0.0 {
     style.with_border(color, width)
   } else {
@@ -787,7 +796,7 @@ pub(crate) fn boxed(rect: Rect, style: BoxStyle) -> Widget {
   widget
 }
 
-fn set_children(widget: &mut Widget, new: Vec<Widget>) {
+pub(crate) fn set_children(widget: &mut Widget, new: Vec<Widget>) {
   if let Widget::Container { children, .. } = widget {
     *children = new;
   }
@@ -795,7 +804,7 @@ fn set_children(widget: &mut Widget, new: Vec<Widget>) {
 
 /// A one-line label in `rect`, centred vertically; `rect.width` is where a
 /// right-aligned label ends.
-fn label(
+pub(crate) fn label(
   text: &str,
   rect: Rect,
   size: f32,

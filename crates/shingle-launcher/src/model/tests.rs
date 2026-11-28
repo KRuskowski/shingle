@@ -618,3 +618,69 @@ fn the_menu_key_and_a_right_click_open_the_actions() {
   press(&mut model, Key::Menu);
   assert_eq!(model.menu.unwrap().items[0].1, "Add to Favourites");
 }
+
+fn with_power() -> Fixture {
+  let fixture = fixture();
+  let config = shingle_config::PowerConfig::default();
+  let model = fixture.model.with_power(
+    crate::power::entries(&config),
+    std::time::Duration::from_secs(4),
+  );
+  Fixture { model, ..fixture }
+}
+
+#[test]
+fn power_entries_are_found_and_listed_under_session_not_all() {
+  let Fixture { mut model, .. } = with_power();
+  select_category(&mut model, named(crate::power::SESSION));
+  assert_eq!(
+    row_names(&model),
+    ["Lock", "Log out", "Restart", "Shut down", "Suspend"]
+  );
+  select_category(&mut model, CategoryKey::All);
+  assert!(!row_names(&model).iter().any(|name| name == "Restart"));
+  typed(&mut model, "reboot");
+  assert_eq!(row_names(&model)[0], "Restart");
+  model.key(Key::Escape, Modifiers::NONE);
+  typed(&mut model, "lock");
+  assert_eq!(
+    press(&mut model, Key::Enter),
+    Effect::Power(PowerAction::Lock)
+  );
+}
+
+#[test]
+fn a_destructive_power_entry_asks_once_more_in_place() {
+  let Fixture { mut model, .. } = with_power();
+  typed(&mut model, "shut down");
+  assert_eq!(row_names(&model)[0], "Shut down");
+  assert_eq!(press(&mut model, Key::Enter), Effect::Redraw);
+  let position = model.catalog.position("power:shutdown").unwrap();
+  assert!(model.is_armed(position));
+  assert_eq!(
+    press(&mut model, Key::Enter),
+    Effect::Power(PowerAction::Shutdown)
+  );
+  assert!(!model.is_armed(position));
+  // Esc disarms first, then clears the search; moving on disarms too.
+  press(&mut model, Key::Enter);
+  assert_eq!(press(&mut model, Key::Escape), Effect::Redraw);
+  assert!(!model.is_armed(position));
+  assert_eq!(model.query, "shut down");
+  press(&mut model, Key::Enter);
+  press(&mut model, Key::Down);
+  assert!(!model.is_armed(position));
+  // Time turns it back.
+  press(&mut model, Key::Up);
+  press(&mut model, Key::Enter);
+  let later = Instant::now() + std::time::Duration::from_secs(5);
+  assert!(model.expire(later));
+  assert!(!model.is_armed(position));
+  // A click asks, a second click on the same row runs it.
+  let click = |model: &mut Model| {
+    model.pointer_button(Button::Left, true, (40.0, 50.0), Target::Row(0));
+    model.pointer_button(Button::Left, false, (40.0, 50.0), Target::Row(0))
+  };
+  assert_eq!(click(&mut model), Effect::Redraw);
+  assert_eq!(click(&mut model), Effect::Power(PowerAction::Shutdown));
+}

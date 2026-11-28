@@ -26,7 +26,7 @@ pub enum CategoryKey {
   Recent,
   /// A category by name: a listed one or a default one.
   Named(String),
-  /// Every shown entry except commands on `$PATH`.
+  /// Every shown entry except commands on `$PATH` and the power entries.
   All,
   /// The hidden entries.
   Hidden,
@@ -61,7 +61,19 @@ impl Catalog {
   /// The catalog of `index` with `layout` applied and Recent from
   /// `history`.
   pub fn build(index: &Index, layout: &Layout, history: &History) -> Self {
+    Self::build_with(index, &[], layout, history)
+  }
+
+  /// The catalog of `index` and the `extra` entries, such as the power
+  /// menu's, with `layout` applied and Recent from `history`.
+  pub fn build_with(
+    index: &Index,
+    extra: &[Entry],
+    layout: &Layout,
+    history: &History,
+  ) -> Self {
     let mut entries = index.entries.clone();
+    entries.extend(extra.iter().cloned());
     entries.extend(layout.shortcuts.iter().map(|shortcut| Entry {
       id: shortcut.id.clone(),
       kind: EntryKind::Shortcut,
@@ -180,7 +192,10 @@ impl Catalog {
         .into_iter()
         .filter(|position| {
           !self.hidden[*position]
-            && self.entries[*position].kind != EntryKind::Command
+            && !matches!(
+              self.entries[*position].kind,
+              EntryKind::Command | EntryKind::Power
+            )
         })
         .collect(),
     });

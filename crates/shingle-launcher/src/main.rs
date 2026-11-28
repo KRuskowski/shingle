@@ -1,5 +1,6 @@
 //! `shingle-launcher`: shows the launcher on the focused output, launches
-//! what is chosen and exits (docs/design/launcher.md).
+//! what is chosen and exits (docs/design/launcher.md); with `--power`,
+//! the power menu (docs/design/power-menu.md).
 
 mod client;
 
@@ -11,22 +12,23 @@ use std::{
   time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use shingle_config::{
-  LauncherConfig, LauncherStyle, ShingleConfig, default_path,
-};
+use shingle_config::{LauncherStyle, ShingleConfig, default_path};
 use shingle_launcher::{
-  backdrop::{Placed, compose_row},
+  backdrop::{Placed, compose_row, icons_onto},
   files::Paths,
   history::History,
-  icon_cache::{IconStore, resolve},
+  icon_cache::{CachedIcon, IconStore, resolve},
   icons::{IconLookup, IconPaths, gnome_theme, run_gsettings, theme_name},
-  index::{SearchPaths, load_cache, save_cache, scan},
+  index::{Index, SearchPaths, load_cache, save_cache, scan},
   launch::pick_terminal,
-  layout::LayoutStore,
+  layout::{Layout, LayoutStore},
+  lucide,
   model::{Key, Model, Modifiers, Row, Storage},
+  power::{self, PowerMenu},
+  power_view,
   render::{Renderer, RendererChoice},
   theme::Theme,
-  view,
+  view::{self, Frame},
 };
 
 const HELP: &str = "\
@@ -37,9 +39,13 @@ Enter launches; Ctrl+D favourites, F2 renames, Ctrl+N adds a shortcut
 from the typed text, Ctrl+M moves to a category, Ctrl+H hides. Running it
 again while it is open closes it.
 
-  --config PATH       Read the launcher section of this Shingle config
-                      (default: Shingle's own, $XDG_CONFIG_HOME/shingle/
-                      shingle.yaml)
+  --power             Show the power menu instead: lock (L), log out (E),
+                      suspend (U), restart (R) and shut down (S); arrows
+                      or Tab and Enter, or a click. Log out, restart and
+                      shut down ask once more.
+  --config PATH       Read the launcher, power and lock sections of this
+                      Shingle config (default: Shingle's own,
+                      $XDG_CONFIG_HOME/shingle/shingle.yaml)
   --trace             Print one JSON line per frame and per launch
   --timing            Print how long the first frame took
   --screenshot PATH   Draw the panel to a PNG (a PPM for a .ppm path)
@@ -56,6 +62,7 @@ $XDG_CACHE_HOME/shingle/launcher-icons.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Arguments {
+  power: bool,
   config: Option<PathBuf>,
   trace: bool,
   timing: bool,
@@ -85,6 +92,7 @@ fn parse(
       Some("--config") => {
         parsed.config = Some(PathBuf::from(value("--config")?))
       }
+      Some("--power") => parsed.power = true,
       Some("--trace") => parsed.trace = true,
       Some("--timing") => parsed.timing = true,
       Some("--screenshot") => {
@@ -153,22 +161,32 @@ fn socket_path(runtime: &Path, display: Option<OsString>) -> PathBuf {
   runtime.join(format!("shingle-launcher-{display}.sock"))
 }
 
-/// The `launcher` section of the config at `path`, or of Shingle's own;
-/// the defaults when there is none or it does not load.
-fn launcher_config(path: Option<&Path>) -> LauncherConfig {
+/// The config at `path`, or Shingle's own; the defaults when there is
+/// none or it does not load.
+fn load_config(path: Option<&Path>) -> ShingleConfig {
   let path = path.map(Path::to_owned).unwrap_or_else(default_path);
   if !path.exists() {
-    return LauncherConfig::default();
+    return ShingleConfig::default();
   }
   match ShingleConfig::load(Some(&path)) {
-    Ok(config) => config.launcher,
+    Ok(config) => config,
     Err(error) => {
       eprintln!(
-        "shingle-launcher: {}: {error}; using the default look",
+        "shingle-launcher: {}: {error}; using the defaults",
         path.display()
       );
-      LauncherConfig::default()
+      ShingleConfig::default()
     }
+  }
+}
+
+/// Waits until the instance asked to close removed its socket at `path`,
+/// at most half a second, so that its exit does not remove the socket of
+/// the instance that takes over.
+fn wait_until_gone(path: &Path) {
+  let until = Instant::now() + std::time::Duration::from_millis(500);
+  while path.exists() && Instant::now() < until {
+    std::thread::sleep(std::time::Duration::from_millis(5));
   }
 }
 
@@ -183,8 +201,14 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
   let var = |name: &str| std::env::var_os(name);
   let paths = Paths::from_env(var);
   let search_paths = SearchPaths::from_env(var);
-  let config = launcher_config(arguments.config.as_deref());
-  let theme = Theme::from_config(&config);
+  let full = load_config(arguments.config.as_deref());
+  let config = &full.launcher;
+  let power_environment = power::Environment::from_env(var, &full.lock.command);
+  let menu = arguments.power.then(|| PowerMenu::new(&full.power));
+  let mut theme = Theme::from_config(config);
+  if let Some(menu) = &menu {
+    theme = power_view::themed(&theme, menu.buttons.len());
+  }
   let choice = RendererChoice::from(config.renderer);
   let terminal =
     pick_terminal(&config.terminal, var("TERMINAL"), &search_paths.path_dirs);
@@ -214,12 +238,21 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     .as_deref()
     .map(|runtime| socket_path(runtime, var("WAYLAND_DISPLAY")));
   let mut listener = None;
+  let mode = client::mode_name(arguments.power);
   if arguments.screenshot.is_none()
     && let Some(socket) = &socket
   {
-    if client::close_running(socket) {
-      eprintln!("shingle-launcher: closed the open launcher");
-      return Ok(());
+    // The binding toggles; the other mode takes over from an open one.
+    match client::close_running(socket) {
+      Some(open) if open.is_empty() || open == mode => {
+        eprintln!("shingle-launcher: closed the open {mode}");
+        return Ok(());
+      }
+      Some(open) => {
+        eprintln!("shingle-launcher: closed the open {open}");
+        wait_until_gone(socket);
+      }
+      None => {}
     }
     let _ = std::fs::remove_file(socket);
     listener = UnixListener::bind(socket).ok();
@@ -232,9 +265,61 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     None => {
       let connection = wayland_client::Connection::connect_to_env()
         .map_err(|error| format!("cannot connect to Wayland: {error}"))?;
-      Some(client::open(connection, &theme, arguments.timing, started)?)
+      let namespace = if arguments.power {
+        "shingle-power-menu"
+      } else {
+        "shingle-launcher"
+      };
+      Some(client::open(
+        connection,
+        &theme,
+        namespace,
+        arguments.timing,
+        started,
+      )?)
     }
   };
+  let options = |search_paths, terminal, icon_theme| client::Options {
+    trace: arguments.trace,
+    timing: arguments.timing,
+    started,
+    index_cache: paths.index_cache.clone(),
+    search_paths,
+    terminal,
+    icon_paths: IconPaths::from_env(var),
+    icon_theme,
+    icon_cache: paths.icon_cache.clone(),
+    power: full.power.clone(),
+    power_environment: power_environment.clone(),
+  };
+  // The power menu needs neither the index nor the layout.
+  if let Some(menu) = menu {
+    if let Some(path) = &arguments.screenshot {
+      let renderer = Renderer::new(choice)?;
+      let scale = arguments.scale.unwrap_or(1.0);
+      return screenshot_power(path, &menu, renderer, &theme, scale);
+    }
+    let model = Model::new(
+      Index::default(),
+      Layout::default(),
+      History::default(),
+      Storage::default(),
+      now(),
+    );
+    let result = client::run(
+      opened.expect("connected"),
+      model,
+      Some(menu),
+      || Renderer::new(choice),
+      theme,
+      options(search_paths, terminal, icon_theme),
+      listener,
+    );
+    if let Some(socket) = socket {
+      let _ = std::fs::remove_file(socket);
+    }
+    return result;
+  }
 
   let (index, scanned) = match load_cache(&paths.index_cache) {
     Some(index) => (index, false),
@@ -261,6 +346,10 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
       history: Some(paths.history.clone()),
     },
     now(),
+  )
+  .with_power(
+    power::entries(&full.power),
+    power::confirm_timeout(&full.power),
   );
   if let Some(path) = arguments.screenshot {
     let renderer = Renderer::new(choice)?;
@@ -271,20 +360,11 @@ fn run(arguments: Arguments, started: Instant) -> Result<(), String> {
     let scale = arguments.scale.unwrap_or(1.0);
     return screenshot(&path, &mut model, renderer, &theme, icons, scale);
   }
-  let options = client::Options {
-    trace: arguments.trace,
-    timing: arguments.timing,
-    started,
-    index_cache: paths.index_cache.clone(),
-    search_paths,
-    terminal,
-    icon_paths,
-    icon_theme,
-    icon_cache: paths.icon_cache.clone(),
-  };
+  let options = options(search_paths, terminal, icon_theme);
   let result = client::run(
     opened.expect("connected"),
     model,
+    None,
     || Renderer::new(choice),
     theme,
     options,
@@ -339,12 +419,69 @@ fn screenshot(
     );
     icons.icons.insert(name, icon);
   }
-  let mut frame = {
+  let frame = {
     let measure = renderer.measurer();
     view::build(model, theme, size, &measure, &|icon| {
       icons.get(icon).is_some()
     })
   };
+  let size = (width, height);
+  save_frame(path, frame, renderer, (theme, false), &icons, size, scale)
+}
+
+/// Draws the power menu's panel alone at `scale` to a PNG at `path`, as
+/// [`screenshot`] draws the launcher's.
+fn screenshot_power(
+  path: &Path,
+  menu: &PowerMenu,
+  mut renderer: Renderer,
+  theme: &Theme,
+  scale: f32,
+) -> Result<(), String> {
+  let size = (theme.width, theme.height);
+  let width = (size.0 * scale).round() as u32;
+  let height = (size.1 * scale).round() as u32;
+  renderer.resize(width, height, scale);
+  let pixels = (power_view::icon_size(theme) * scale).round().max(1.0) as u32;
+  let mut icons = IconStore::new(pixels);
+  for button in &menu.buttons {
+    let name = power::icon(button.action);
+    let drawn = lucide::svg(&name)
+      .and_then(|svg| lucide::draw(svg, pixels, power_view::STROKE).ok());
+    icons.icons.insert(
+      name,
+      CachedIcon {
+        source: PathBuf::new(),
+        modified: 0,
+        pixels: drawn.map(std::sync::Arc::new),
+      },
+    );
+  }
+  let frame = {
+    let measure = renderer.measurer();
+    power_view::build(menu, theme, size, &measure, &|icon| {
+      icons.get(icon).is_some()
+    })
+  };
+  let size = (width, height);
+  save_frame(path, frame, renderer, (theme, true), &icons, size, scale)
+}
+
+/// Draws `frame` of a panel of `size` device pixels with `icons` at
+/// `scale` in `look`'s theme, the minimal style over black, and writes it
+/// to `path`: a PNG, or a PPM for a `.ppm` path. `look` also says whether
+/// the icons go over the panel's tint, as the power menu's do.
+fn save_frame(
+  path: &Path,
+  mut frame: Frame,
+  mut renderer: Renderer,
+  look: (&Theme, bool),
+  icons: &IconStore,
+  size: (u32, u32),
+  scale: f32,
+) -> Result<(), String> {
+  let (theme, icons_above) = look;
+  let (width, height) = size;
   let mut pixels = vec![0_u8; width as usize * height as usize * 4];
   let stride = width as usize * 4;
   // BGRA rows as RGBA.
@@ -359,7 +496,7 @@ fn screenshot(
   };
   match theme.style {
     LauncherStyle::Classic => {
-      renderer.draw(&mut frame, theme.panel, &icons, put)?;
+      renderer.draw(&mut frame, theme.panel, icons, put)?;
     }
     // The minimal style over black, since there is no output to blur.
     LauncherStyle::Minimal => {
@@ -380,13 +517,13 @@ fn screenshot(
         for pixel in under.chunks_exact_mut(4) {
           pixel.copy_from_slice(&[0, 0, 0, 255]);
         }
-        compose_row(
-          row as i64,
-          &bytes[..stride],
-          &mut under,
-          &placed,
-          &mut out,
-        );
+        let (below, above) = if icons_above {
+          (&[][..], &placed[..])
+        } else {
+          (&placed[..], &[][..])
+        };
+        compose_row(row as i64, &bytes[..stride], &mut under, below, &mut out);
+        icons_onto(row as i64, &mut out, above);
         put(row, &out);
       })?;
     }
@@ -448,6 +585,7 @@ mod tests {
     assert_eq!(
       parsed,
       Arguments {
+        power: false,
         config: None,
         trace: true,
         timing: true,
@@ -456,6 +594,10 @@ mod tests {
         scale: Some(1.5),
       }
     );
+    let Ok(Action::Run(parsed)) = arguments(&["--power"]) else {
+      panic!("not parsed");
+    };
+    assert!(parsed.power);
     assert!(matches!(arguments(&["--help"]), Ok(Action::Help)));
     assert!(arguments(&["--bogus"]).is_err());
     assert!(arguments(&["--screenshot"]).is_err());

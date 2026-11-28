@@ -385,7 +385,8 @@ fn fit(image: image::RgbaImage, side: u32) -> Result<IconPixels, String> {
 
 /// What looking up `icon` found: its file, the file's time and its
 /// pixels, decoded only when `known` does not already hold the same file
-/// at the same time.
+/// at the same time. A built-in icon ([`crate::lucide`]) is drawn
+/// without a lookup.
 pub fn resolve(
   lookup: &mut IconLookup,
   icon: &str,
@@ -394,6 +395,9 @@ pub fn resolve(
   pixels: u32,
   known: Option<&CachedIcon>,
 ) -> CachedIcon {
+  if let Some(builtin) = crate::lucide::resolve(icon, pixels) {
+    return builtin;
+  }
   let Some(source) = lookup.find(icon, size, scale) else {
     return CachedIcon {
       source: PathBuf::new(),
