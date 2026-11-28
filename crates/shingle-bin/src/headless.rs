@@ -15,6 +15,7 @@ use shingle::{
   InputDeviceKind, OutputInfo,
 };
 use shingle_config::ShingleConfig;
+use shingle_frontend::MAX_SLEEP;
 use shingle_session::{
   Durability, SessionSnapshot, SessionStore, SyncCommand, launch_autostart,
   launch_program, launch_saved,
@@ -121,7 +122,10 @@ pub fn run(
   if let Some(child) = spawn_client(&spawn, &environment)? {
     session_children.push(child);
   }
-  let _session_children = session_children;
+  // Reaped as they exit, through their pidfds.
+  for child in session_children {
+    compositor.adopt_child(child);
+  }
   run_with_frames(&mut compositor)?;
   // The exit waits for no disk (docs/design/session-exit.md).
   shut_down(compositor, |snapshot| {
@@ -175,26 +179,51 @@ pub(crate) fn add_outputs(
 /// its refresh rate as wlroots' headless backend does for Wayfire, so that
 /// clients waiting for frame callbacks or FIFO barriers keep drawing.
 /// Without it, a nested Shingle in a headless one drew one frame only.
-/// Outputs created over IPC are paced as soon as they appear. Events are
-/// drained each turn, which is when IPC watchers get them.
+/// Frames are reported only while one is wanted
+/// ([`Compositor::frame_wanted`]), as wlroots schedules a headless frame
+/// only when something asks for it, so that an idle headless Shingle
+/// sleeps (docs/design/native-backend.md, "Sleeping when idle"); then at
+/// most [`MAX_SLEEP`]. Outputs created over IPC are paced as soon as they
+/// appear. Events are drained each turn, which is when IPC watchers get
+/// them.
 fn run_with_frames(compositor: &mut Compositor) -> Result<(), shingle::Error> {
   let mut pacer = FramePacer::default();
   while !compositor.shutdown_requested() {
     let now = Instant::now();
+    let wanted = compositor.frame_wanted();
     let outputs = compositor
       .outputs()
       .into_iter()
       .filter(|output| !output.dark)
       .map(|output| (output.handle.name().to_owned(), output.info.refresh_mhz))
       .collect::<Vec<_>>();
-    for name in pacer.due(now, &outputs) {
+    for name in pacer.due(now, &outputs, wanted) {
       compositor.frame_now(&shingle::OutputHandle::new(name));
     }
-    let wake = pacer.next_wake().unwrap_or(now + frame_interval(0));
+    let wake = wake_time(
+      now,
+      wanted.then(|| pacer.next_wake()).flatten(),
+      compositor.next_deadline(),
+    );
     compositor.poll(Some(wake.saturating_duration_since(Instant::now())))?;
     compositor.drain_events();
   }
   Ok(())
+}
+
+/// When the headless loop wakes after a turn at `now`: the next frame
+/// while one is wanted, the compositor's next deadline, and otherwise
+/// after [`MAX_SLEEP`].
+fn wake_time(
+  now: Instant,
+  frame: Option<Instant>,
+  deadline: Option<Instant>,
+) -> Instant {
+  [Some(now + MAX_SLEEP), frame, deadline]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(now + MAX_SLEEP)
 }
 
 /// When each output's next frame is due.
@@ -205,11 +234,17 @@ struct FramePacer {
 
 impl FramePacer {
   /// The outputs, given by name and refresh rate in millihertz, whose
-  /// frame is due at `now`; each gets its next deadline one interval
-  /// later, or one interval after `now` if it fell behind. A new output's
-  /// first frame is one interval away, and outputs that are gone are
-  /// forgotten.
-  fn due(&mut self, now: Instant, outputs: &[(String, u32)]) -> Vec<String> {
+  /// frame is due at `now` while a frame is `wanted`; each gets its next
+  /// deadline one interval later, or one interval after `now` if it fell
+  /// behind, as after an idle spell. A new output's first frame is one
+  /// interval away, and outputs that are gone are forgotten. Unwanted,
+  /// no frame is due.
+  fn due(
+    &mut self,
+    now: Instant,
+    outputs: &[(String, u32)],
+    wanted: bool,
+  ) -> Vec<String> {
     self
       .next
       .retain(|name, _| outputs.iter().any(|(output, _)| output == name));
@@ -217,9 +252,12 @@ impl FramePacer {
     for (name, refresh_mhz) in outputs {
       let interval = frame_interval(*refresh_mhz);
       let next = self.next.entry(name.clone()).or_insert(now + interval);
-      if now >= *next {
+      if wanted && now >= *next {
         due.push(name.clone());
-        *next = (*next + interval).max(now);
+        *next += interval;
+        if *next <= now {
+          *next = now + interval;
+        }
       }
     }
     due
@@ -309,13 +347,13 @@ mod tests {
     let start = Instant::now();
     let outputs = [("A".to_owned(), 60_000), ("B".to_owned(), 30_000)];
     let mut pacer = FramePacer::default();
-    assert!(pacer.due(start, &outputs).is_empty());
+    assert!(pacer.due(start, &outputs, true).is_empty());
     let count = |pacer: &mut FramePacer, name: &str| {
       let mut frames = 0;
       for step in 1..=1000 {
         let now = start + Duration::from_millis(step);
         frames += pacer
-          .due(now, &outputs)
+          .due(now, &outputs, true)
           .iter()
           .filter(|due| due.as_str() == name)
           .count();
@@ -323,20 +361,61 @@ mod tests {
       frames
     };
     let mut first = FramePacer::default();
-    first.due(start, &outputs);
+    first.due(start, &outputs, true);
     assert_eq!(count(&mut first, "A"), 60);
     let mut second = FramePacer::default();
-    second.due(start, &outputs);
+    second.due(start, &outputs, true);
     assert_eq!(count(&mut second, "B"), 30);
     // An output that is gone is forgotten; a new one starts one frame on.
     let later = start + Duration::from_secs(2);
     let replaced = [("C".to_owned(), 60_000)];
-    assert!(pacer.due(later, &replaced).is_empty());
+    assert!(pacer.due(later, &replaced, true).is_empty());
     assert_eq!(
       pacer.next_wake(),
       Some(later + frame_interval(60_000)),
       "only C is paced"
     );
+  }
+
+  // Sleeping when idle: no frame is due while none is wanted, and the
+  // first one after an idle spell comes at once and paces on from there.
+  #[test]
+  fn frames_are_due_only_while_one_is_wanted() {
+    let start = Instant::now();
+    let outputs = [("A".to_owned(), 60_000)];
+    let mut pacer = FramePacer::default();
+    pacer.due(start, &outputs, true);
+    let idle = start + Duration::from_secs(5);
+    assert!(pacer.due(idle, &outputs, false).is_empty());
+    assert_eq!(pacer.due(idle, &outputs, true), ["A"]);
+    let interval = frame_interval(60_000);
+    assert_eq!(pacer.next_wake(), Some(idle + interval));
+    assert!(pacer.due(idle + interval / 2, &outputs, true).is_empty());
+  }
+
+  #[test]
+  fn an_idle_headless_loop_sleeps_until_the_cap_or_a_deadline() {
+    let now = Instant::now();
+    assert_eq!(wake_time(now, None, None), now + MAX_SLEEP);
+    let frame = now + Duration::from_millis(16);
+    assert_eq!(wake_time(now, Some(frame), None), frame);
+    let deadline = now + Duration::from_millis(300);
+    assert_eq!(wake_time(now, None, Some(deadline)), deadline);
+    let late = now + Duration::from_secs(5);
+    assert_eq!(wake_time(now, None, Some(late)), now + MAX_SLEEP);
+  }
+
+  // An idle compositor wants no headless frame, so its loop sleeps.
+  #[test]
+  fn an_idle_compositor_wants_no_frame() {
+    let path = std::env::temp_dir()
+      .join(format!("shingle-headless-wanted-{}", std::process::id()));
+    let mut compositor =
+      Compositor::with_socket_path(Config::default(), &path).unwrap();
+    compositor.dispatch_pending().unwrap();
+    assert!(!compositor.frame_wanted(), "an idle compositor wants none");
+    drop(compositor);
+    let _ = std::fs::remove_file(path);
   }
 
   #[test]

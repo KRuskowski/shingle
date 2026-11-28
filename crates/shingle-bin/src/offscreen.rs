@@ -44,10 +44,10 @@ use crate::headless::{add_outputs, frame_interval, register_stipc_devices};
 /// How long a frame may take on the GPU before it is given up.
 const GPU_WAIT: Duration = Duration::from_secs(1);
 
-/// The longest wait between turns while no frame is wanted, for config
-/// reload, drag and gesture timers and child reaping
-/// ([`Frontend::next_deadline`]).
-const TICK: Duration = Duration::from_millis(16);
+/// The longest wait between turns while no frame is wanted and nothing
+/// is due ([`Frontend::next_deadline`]): the frontend's safety cap, with
+/// no fixed tick (docs/design/native-backend.md, "Sleeping when idle").
+const IDLE_WAIT: Duration = shingle_frontend::MAX_SLEEP;
 
 /// Runs Shingle offscreen with `config` and `outputs` outputs until
 /// SIGINT, SIGTERM or a quit request, then saves the session. The other
@@ -213,14 +213,14 @@ impl Pacer {
   }
 
   /// How long to wait at `now`: until the next frame when one is wanted,
-  /// otherwise at most [`TICK`], and never past `deadline`.
+  /// otherwise at most [`IDLE_WAIT`], and never past `deadline`.
   fn wait(
     &self,
     now: Instant,
     redraw: bool,
     deadline: Option<Instant>,
   ) -> Duration {
-    let mut wake = now + TICK;
+    let mut wake = now + IDLE_WAIT;
     if redraw {
       wake = wake.min(self.next);
     }
@@ -355,7 +355,7 @@ impl Outputs {
   }
 
   /// How long to wait at `now`: until the next frame of an output in
-  /// `wanted`, otherwise at most [`TICK`], and never past `deadline`.
+  /// `wanted`, otherwise at most [`IDLE_WAIT`], and never past `deadline`.
   fn wait(
     &self,
     now: Instant,
@@ -369,7 +369,7 @@ impl Outputs {
         target.pacer.wait(now, wanted.contains(output), deadline)
       })
       .min()
-      .unwrap_or_else(|| Pacer::new(TICK, now).wait(now, false, deadline))
+      .unwrap_or_else(|| Pacer::new(IDLE_WAIT, now).wait(now, false, deadline))
   }
 
   /// The render target of `output`, if it is drawn.
@@ -605,7 +605,7 @@ mod tests {
     assert!(pacer.ready(start));
     let now = start + Duration::from_millis(10);
     assert_eq!(pacer.wait(now, true, None), Duration::from_millis(6));
-    assert_eq!(pacer.wait(now, false, None), TICK);
+    assert_eq!(pacer.wait(now, false, None), IDLE_WAIT);
     let deadline = now + Duration::from_millis(2);
     assert_eq!(
       pacer.wait(now, false, Some(deadline)),
