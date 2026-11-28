@@ -18,7 +18,8 @@
 | `shingle-auth` | PAM authentication for the lock client. |
 | `shingle-lock` | The lock screen: an `ext-session-lock-v1` client with swaylock's options, screenshots through wlr-screencopy blurred and drifting on the GPU, the clock and the password input in the minimal or the swaylock style. |
 | `shingle-wcm` | Graphical configuration manager built on [Gloomy](https://github.com/KRuskowski/gloomy). |
-| `shingle-launcher` | Application launcher: a layer-shell client drawing Gloomy widgets on lavapipe into `wl_shm`, with discovery, fuzzy matching, frecency and the user's layout file in a library unit-tested without Wayland ([design/launcher.md](design/launcher.md)). |
+| `shingle-screenshot` | Screenshots of outputs through wlr-screencopy on their own event queue, which `shingle-lock` and `shingle-launcher` share: requests sent at once and waited for on any thread, 8-, 10- and 24-bit shm formats, and the choice of a capture for an output (`pick_capture`). |
+| `shingle-launcher` | Application launcher: a layer-shell client drawing Gloomy widgets on lavapipe into `wl_shm`, by default in the minimal style over a blurred capture of its output, with discovery, fuzzy matching, frecency and the user's layout file in a library unit-tested without Wayland ([design/launcher.md](design/launcher.md)). |
 
 ## Where things live
 
@@ -152,6 +153,7 @@
 | Launcher discovery, index cache, matching, frecency, layout file, categories, keys and edits | `crates/shingle-launcher/src/index.rs`, `matching.rs`, `search.rs`, `history.rs`, `layout.rs`, `catalog.rs`, `model.rs` (tests in `model/tests.rs`) |
 | Launcher panel as Gloomy widgets, drawing on lavapipe and readback, layer surface and input | `crates/shingle-launcher/src/view.rs`, `render.rs`, `shm.rs`, `client.rs`; real-run checks `tools/gpu_test/launcher_checks.py` |
 | Launcher icons: icon theme lookup, decoding and the icon cache | `crates/shingle-launcher/src/icons.rs`, `icon_cache.rs` |
+| Launcher minimal style: the blur of the capture, the dithered stretch, the fade and the panel composed over it from its coverage | `crates/shingle-launcher/src/backdrop.rs`, `theme.rs`, `render.rs` (`draw_coverage`), `client.rs` (`start_capture`, `draw_minimal`); the capture client `crates/shingle-screenshot/src/lib.rs` |
 | WCM's pages, the Launcher page among them | `crates/shingle-wcm/src/ui.rs`, `app.rs` |
 
 ## Design rules

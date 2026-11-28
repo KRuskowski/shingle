@@ -21,7 +21,7 @@ Sources: Shingle on branch `shingle-launcher`, cut from `master` at `a546046`; G
 | 9 | The user's layout | One human-readable YAML file, `$XDG_DATA_HOME/shingle/launcher.yaml`: favourites in order, categories in order with their entries in order, renames, hidden entries and custom shortcuts with a name and a command. It is written on every change, atomically (a temporary file renamed over it). |
 | 10 | Keyboard | Typing filters at once, Enter launches the selection, Escape clears and then closes. Ctrl+D favourites, F2 renames, Ctrl+N adds a shortcut from the typed text, Ctrl+M moves to a category, Ctrl+H hides, Ctrl+Up and Ctrl+Down reorder, Delete removes a shortcut. Tab and Shift+Tab, or Left and Right with an empty query, change category; Shift+F2 renames it and Ctrl+Shift+Up and Down move it. |
 | 11 | Mouse | A click launches or selects a category; a right click opens a context menu with the same edits; dragging an entry reorders it in its list, onto a category moves it there, and onto Favourites favourites it. The wheel scrolls. |
-| 12 | Theming | A `launcher:` section in Shingle's YAML config: panel size, font size, colours (backdrop, panel, field, text, dim text, accent, selection), terminal and renderer. Colours are the bytes shown, as every colour of Shingle's config. Defaults are a dark slate panel with a blue accent. A Wayfire or i3 configuration gets the defaults. |
+| 12 | Theming | A `launcher:` section in Shingle's YAML config: style, blur, panel size, font size, colours of the classic style (backdrop, panel, field, text, dim text, accent, selection), terminal and renderer. Colours are the bytes shown, as every colour of Shingle's config. The default style is the minimal one (row 20); `style: classic` is a dark slate panel with a blue accent. A Wayfire or i3 configuration gets the defaults. |
 | 13 | Launching | Commands run through crates/shingle-session's `launch_command` (`/bin/sh -c`) with a `ClientEnvironment` built from the launcher's own environment, which Shingle (or Wayfire) gave it: its `WAYLAND_DISPLAY`, `DISPLAY` and `WAYFIRE_SOCKET` pass on and `WAYLAND_SOCKET` never does. Shingle learns each window's launch identity from `/proc` as for any client, so session restore relaunches it. |
 | 14 | Binding | `data/shingle.yaml` binds `super+space` to `shingle-launcher`. A Wayfire import adds no launcher binding, but a `[command]` binding that runs a bare `rofi -show drun`, `run` or `combi` runs `shingle-launcher` instead, with a warning, as `swaylock` becomes `shingle-lock`; `/usr/bin/rofi`, `-dmenu`, other modes and commands with shell syntax keep rofi (revised 2026-11-28 at the operator's request after the first native session). |
 | 15 | Startup target | First frame under 100 ms after `exec` in a release build on this host, measured by the launcher itself and by the GPU harness. Met: 44 to 53 ms median of warm starts ([As built](#as-built)), and still met with icons ([Icons as built](#icons-actions-scale-and-wcm-as-built)). |
@@ -29,6 +29,7 @@ Sources: Shingle on branch `shingle-launcher`, cut from `master` at `a546046`; G
 | 17 | Desktop actions | `[Desktop Action …]` groups are sub-entries: search lists an action when the query matches its name, and the entry's context menu, opened by a right click, the Menu key or Shift+F10, starts with its actions ([section 13](#13-desktop-actions)). |
 | 18 | Fractional scale | With `wp_fractional_scale_v1` and `wp_viewporter` the buffer has the output's device pixels at the preferred scale and the viewport gives its logical size; Gloomy draws text at that scale and icons are decoded at it ([section 2](#2-surface)). |
 | 19 | WCM | A Launcher page in shingle-wcm edits the `launcher:` section like the other pages ([section 8](#8-theming)). |
+| 20 | Minimal style | The default look is shingle-lock's minimal style: a capture of the output the launcher opens on, taken through wlr-screencopy before its first frame, blurred on the CPU, a little darkened and faded in behind a faint dark tint, slim white outlines and white text; app icons keep their colours. Without a capture, a dark veil ([section 14](#14-the-minimal-style)). |
 
 ## What exists today
 
@@ -53,7 +54,7 @@ A second invocation while one is open closes the first, so pressing the binding 
 
 The launcher creates one `zwlr_layer_surface_v1` on the overlay layer with namespace `shingle-launcher`, on the compositor's choice of output (the focused one, as Shingle and Wayfire pick when the output is null). It anchors to all four edges with size 0×0, so the compositor configures it to the whole output, sets an exclusive zone of -1 so panels do not push it, and asks for exclusive keyboard interactivity, so every key goes to it while it is open.
 
-The buffer covers the output. Outside the panel it is a translucent black backdrop (`launcher.colors.backdrop`, premultiplied `ARGB8888`), which is written once per buffer; each frame then draws only the panel and copies its rectangle into the free buffer, damaging that rectangle alone. A click on the backdrop closes the launcher, as clicking outside rofi does.
+The buffer covers the output. Outside the panel it is a backdrop, premultiplied `ARGB8888`, which is written over the whole buffer when it changes; each frame then draws only the panel and copies its rectangle into the free buffer, damaging that rectangle alone. In the classic style the backdrop is translucent black (`launcher.colors.backdrop`), written once per buffer; in the minimal style it is the blurred capture of the output, written while it fades in and opaque after ([section 14](#14-the-minimal-style)). A click on the backdrop closes the launcher, as clicking outside rofi does.
 
 The panel is `launcher.width` × `launcher.height` logical pixels, centred, and shrinks to fit a smaller output. When the compositor offers both `wp_fractional_scale_v1` and `wp_viewporter`, the launcher asks for the surface's preferred fractional scale, makes its buffer the output's logical size times that scale in device pixels, sets the buffer scale to 1 and the viewport's destination to the logical size, and Gloomy draws at that scale factor, so that text is rasterised at its device size; the panel's device rectangle comes from its rounded edges, so it meets the backdrop without a gap. Without them the buffer scale follows `wl_surface.preferred_buffer_scale` (version 6) when the compositor sends it, else 1.
 
@@ -98,7 +99,7 @@ With `launcher.renderer: auto` (the default) the launcher looks for lavapipe's I
 
 Drawing a frame of a few hundred rectangles and glyphs on lavapipe takes a few milliseconds, which keeps typing at frame rate; the GPU buys nothing for a panel copied into shared memory anyway.
 
-The rest of the start is kept off the critical path: the Wayland connection and registry round trip, reading the config, the layout, the history and the cached index happen while nothing waits on the GPU, the background rescan starts after the first frame, and fonts are Gloomy's embedded Inter, so no font discovery runs.
+The rest of the start is kept off the critical path: the Wayland connection, the registry round trip, the layer surface and the minimal style's capture request come first, so that the compositor configures the surface and copies the output while the launcher reads the config, the layout, the history and the cached index and opens the GPU, the background rescan starts after the first frame, and fonts are Gloomy's embedded Inter, so no font discovery runs.
 
 The launcher prints `shingle-launcher: first frame after N ms` with `--timing`, measured from `main` to the commit of the first buffer, and the harness measures from `exec` to that line.
 
@@ -181,6 +182,8 @@ The file is written after every change: serialised, with empty lists left out, w
 
 ```yaml
 launcher:
+  style: minimal          # minimal or classic
+  blur: true              # minimal: blur the output, else a dark veil
   width: 760
   height: 480
   font_size: 16
@@ -197,9 +200,9 @@ launcher:
     selection: [0.2, 0.31, 0.48, 1.0]
 ```
 
-Colours are `[r, g, b, a]` in 0 to 1, like the rest of Shingle's config, and show as those values times 255. The accent is lightened for text on the panel (the caret, special category titles, the Run row, favourite marks).
+Colours are `[r, g, b, a]` in 0 to 1, like the rest of Shingle's config, and show as those values times 255. The accent is lightened for text on the panel (the caret, special category titles, the Run row, favourite marks). The colours are the classic style's; the minimal style has none to set ([section 14](#14-the-minimal-style)).
 
-shingle-wcm has a Launcher page (`shingle-wcm --page launcher`) for the section: width, height, font size, icon theme, renderer and terminal as text fields, and each colour as `R G B A` (or `#RRGGBB`), checked by the config's own validation when the page is left or saved, as on every other page. The launcher reads the config at each start, so nothing has to be reloaded.
+shingle-wcm has a Launcher page (`shingle-wcm --page launcher`) for the section: the style, width, height, font size, icon theme, renderer and terminal as text fields, the blur as a checkbox, and each classic colour as `R G B A` (or `#RRGGBB`), checked by the config's own validation when the page is left or saved, as on every other page. The launcher reads the config at each start, so nothing has to be reloaded.
 
 ## 9. Launching
 
@@ -289,11 +292,36 @@ The actions an entry lists in `Actions`, in that order, are kept with it: their 
 - **Actions expanded as rows under the entry by Right.** Left and Right already change category when nothing is typed, and an expanding list moves every row below it, which the pointer then misses.
 - **Listing every action of every match.** Typing a browser's name would bury the next result under its actions.
 
+## 14. The minimal style
+
+The operator asked after the first native session on the Latitude 5450 (2026-11-28): "the application starter should have the style from the lock screen, blurred background a little darkened, white elements, white font". It is the default; `launcher.style: classic` keeps the slate panel of section 8.
+
+### Decision
+
+**Look.** The panel has no colour of its own: a faint black tint (30 %) over the blur behind it, a slim white outline (1.5 logical pixels at 32 %) and rounded corners (12 pixels). The search field is a white outline (85 %) with white text, a white caret and a 60 % white placeholder; the prompt's label and outline are fully white. Names are white, hints, counts, comments and the status line 60 % white. The selected row and category are a faint white fill (12 %) inside a white outline (50 %), a hovered one a fainter fill (6 %). The context menu is black at 62 % with a white outline, so that it reads over the rows, and its selected item the same faint fill; the dragged entry is black at 55 % with a white outline. Favourite marks, the drop line and the scroll bar are white. A row without an icon shows its letter in a white outlined tile. App icons keep their colours: monochrome icons would lose what tells applications apart at a glance.
+
+**Backdrop.** Before its first frame the launcher captures every output with wlr-screencopy (crates/shingle-screenshot, shared with shingle-lock), without the cursor. The capture is requested right after the layer surface, as soon as the launcher is connected and before it loads its index, and a thread waits for it while the GPU opens: the compositor copies meanwhile. The thread blurs each capture: it is shrunk by whole blocks to about 240 pixels across (a factor of 8 at 1920 pixels), blurred there with three box passes of radius 4 (a sigma of about 4.5 there, 36 pixels at 1920), darkened to 0.75, and stretched back to the capture's size bilinearly with a 4×4 ordered dither, so that the gradients show no bands. Which capture is shown follows `wl_surface.enter`, and before it the output whose shape matches the buffer (`pick_capture`, as shingle-lock chooses). The backdrop's opacity then rises from 0 to 1 over 0.18 s with a quadratic ease-out: the panel appears at once over the desktop and the blur fades in behind it.
+
+**When the capture is late.** The first frame waits for the capture at most 30 ms after the GPU is ready, drawing the panel meanwhile. A capture that arrives after the first frame is not used, since the compositor may have drawn the launcher into it; the backdrop is then the dark veil, black at 70 % (Shingle blends in linear light, where that leaves the desktop at about 0.42 of its brightness, Wayfire at 0.3), fading in the same way. The veil is also the backdrop with `launcher.blur: false` and where the compositor has no wlr-screencopy.
+
+**Drawing.** Gloomy blends every layer with wgpu's `ALPHA_BLENDING`, whose colour is right for premultiplied output but whose alpha is not, so a panel drawn over a transparent clear cannot be composed over another image by its alpha. The minimal style uses only white and black, at any opacity, so the panel is drawn over a clear of red 0 and green 1: since every channel blends alike, red is the panel's white, premultiplied, and green minus red is how much of what lies under the panel shows through (`Renderer::draw_coverage`). The launcher composes each row on the CPU: the backdrop's row at its opacity, the row's icons over it, then the panel (`backdrop::compose_row`). The icons go under the panel's drawing, so that the menu and the dragged entry cover them; a selected row's 12 % fill lies over its icon. The panel is drawn again only when it changed; a frame of the fade only composes. `--screenshot` draws the minimal style over black.
+
+**Startup.** Measured in the GPU harness's namespace on this host, on lavapipe, the warm start is within a few milliseconds of the classic style's ([As built](#minimal-style-as-built)): the capture is normally ready before the GPU, and the blur and stretch run in the capture thread (at 1920×1080 the blur takes 1.6 ms and the stretch 6.4 ms; at 3840×2160 3.9 and 23 ms). Each frame of the fade writes the whole buffer (2 ms at 1920×1080).
+
+### Rejected alternatives
+
+- **Blurring on the GPU.** The panel is drawn on lavapipe, which is the CPU; the hardware GPU would cost its 100 ms start, and the blur of a shrunk copy costs under 2 ms.
+- **ext-image-copy-capture.** Shingle offers it and wlr-screencopy; Wayfire 0.9 only the latter, which shingle-lock already speaks. One protocol serves both compositors.
+- **Using a late capture.** It may show the launcher's own panel, blurred, behind itself.
+- **Changing Gloomy's blending, drawing the panel twice over black and over white to find its alpha, or drawing the backdrop as a Gloomy image.** The first belongs in Gloomy's repository; the second doubles the drawing of every frame; the third would draw the backdrop over the panel's boxes, since Gloomy's image pass comes after them.
+- **White icons.** Applications are told apart by their icons' colours; the letter tiles, marks and outlines are white.
+- **A fade from the sharp capture to the blurred one.** It needs the sharp capture at full size in every fade frame for no visible gain over fading the blur in over the live desktop.
+
 ## 11. Testing
 
 Unit tests cover the pure parts: desktop entry parsing, Exec unquoting and field codes, discovery precedence and filters, `$PATH` listing, the cache round trip, matching and ranking, frecency, the layout store and every edit, history, the command and environment built for a launch, and the model's reaction to keys and pointer events without Wayland or a GPU.
 
-The GPU harness's group `launcher` (tools/gpu_test/launcher_checks.py) runs offscreen Shingle with distinctive launcher colours, a private `XDG_DATA_HOME` and `XDG_DATA_DIRS` holding `.desktop` files for `wl_probe` clients, and the launcher in release with `--trace` (one JSON line per frame with the mode, query, selected category, rows and their rectangles) and `--timing`. It checks type-to-launch, favouriting, renaming, adding a shortcut from typed text, moving between categories by keyboard and by drag, the context menu, the layout file after each, persistence across restarts, the toggle, and the startup time.
+The GPU harness's group `launcher` (tools/gpu_test/launcher_checks.py) runs offscreen Shingle with distinctive launcher colours, a private `XDG_DATA_HOME` and `XDG_DATA_DIRS` holding `.desktop` files for `wl_probe` clients, and the launcher in release with `--trace` (one JSON line per frame with the mode, query, selected category, rows and their rectangles) and `--timing`. It checks type-to-launch, favouriting, renaming, adding a shortcut from typed text, moving between categories by keyboard and by drag, the context menu, the layout file after each, persistence across restarts, the toggle, and the startup time, in the classic style with distinctive colours. The minimal style runs over a `wl_probe --pattern` window: the capture before the first frame, the fade, the pattern's sharp edges smooth and darkened behind the launcher in `grim`, white text and outline, the veil with `blur: false`, the warm start there and in nested Shingle on lavapipe, and the blur under headless Wayfire.
 
 ## Decisions
 
@@ -323,6 +351,13 @@ The operator was not available; each open question got the default the lead prop
 22. **Fractional scale through `wp_fractional_scale_v1` with `wp_viewporter`**, the buffer at the output's device pixels; the integer buffer scale remains for compositors without them.
 23. **The WCM page uses text fields like the other pages**, the renderer typed as `auto`, `software` or `hardware`, checked by the config's validation.
 24. **STIPC knows `KEY_COMPOSE`** (the Menu key, as libevdev names it), so the harness can press it; Wayfire's stipc already takes every libevdev name.
+25. **The minimal style is the default; the slate panel is `launcher.style: classic`.** The operator asked for the lock screen's look (section 14). The colours of `launcher.colors` apply to the classic style only and the minimal style has none; unlike shingle-lock's swaylock options, they come from Shingle's own config, which documents them as the classic style's, so they are not warned about.
+26. **The capture through wlr-screencopy, shared with shingle-lock in crates/shingle-screenshot.** Both compositors offer it; Wayfire 0.9 has no ext-image-copy-capture. The shared client also reads the 24-bit `BGR888` and `RGB888` and the 10-bit formats, since Wayfire's GLES2 renderer answered with `BGR888` here, which shingle-lock could not read before.
+27. **The capture before the first frame, at most 30 ms of waiting, and the veil without it.** A capture taken after the launcher shows can show the launcher. Thirty milliseconds is the start-up cost the operator allowed for the blur; where the capture comes later, as in nested Shingle on lavapipe's first start, the veil shows instead.
+28. **The blur on the CPU, of a copy shrunk to about 240 pixels, three box passes, 0.75 brightness, stretched with a dither.** It costs under 10 ms at 1920×1080 in the capture thread, off the first frame's path, and leaves nothing readable.
+29. **The panel drawn as coverage in white and black and composed on the CPU,** since Gloomy's blending leaves no usable alpha (section 14); icons composed under it.
+30. **A 0.18 s fade-in of the backdrop from the live desktop,** which costs nothing on the first frame and about 2 ms a frame for a dozen frames at 1920×1080.
+31. **`launcher.blur: false`** keeps the minimal look over the veil, for a compositor whose capture is slow or refused, or a machine where a full-buffer fade is not wanted.
 
 ## Open items
 
@@ -361,4 +396,16 @@ Built on branch `shingle-small-followups` (2026-11-28), with section 12 and Deci
 - **Late icons**: after the background rescan's index arrives, `State::start_new_icons` (crates/shingle-launcher/src/client.rs) starts a pass for the icon names no pass knows; every pass now merges what it decoded into the cache file under a lock (`IconStore::save_merged`). The cache format is version 2.
 - **Startup**: the launcher group's warm-start median, before and after on the same day in alternating runs: before 45.7, 60.4, 52.8, 51.3, 51.6 and 49.2 ms (median 51.5), after 54.1, 66.5, 54.1, 48.5 and 45.1 ms (median 54.1), so within the 5 ms allowed; the host was shared with other builds, which the spread of each set shows.
 - **Verification**: 10 new unit tests in the crate (xpm.rs 5, icon_cache.rs 3, icons.rs 2), and the theme order, the cache round trip and the paths tests extended and the launcher group's new step 13, which installs two entries after the index was cached, a red XPM in pixmaps and an SVG that is only green text in hicolor, and finds both icons drawn in `grim` in the same run (33 checks; the build before this branch fails only that one). The step starts a second launcher when the first only closed one the timing loop left open, which happened with both builds.
+
+### Minimal style as built
+
+Built on branch `shingle-launcher-restyle` (2026-11-28), with sections 2, 4, 8 and 11 updated and section 14 and Decisions 25 to 31 added.
+
+- **Capture**: crates/shingle-screenshot (`Capture::new`, `request`, `wait_unless`, `pick_capture`), which crates/shingle-lock/src/capture.rs now wraps; crates/shingle-launcher/src/client.rs asks for it right after connecting (`open`, called by main.rs before the index loads) and waits in a thread while the GPU opens (`start_capture`), and holds the first frame (`waits_for_capture`).
+- **Blur and composition**: crates/shingle-launcher/src/backdrop.rs (`blur`, `stretch`, `fade`, `over`, `compose_row`, `Source`), crates/shingle-launcher/src/render.rs (`Renderer::draw_coverage`), the frame in client.rs (`update_backdrop`, `draw_minimal`, `render_coverage`), the look in theme.rs (`Theme::minimal`) and view.rs.
+- **Config and WCM**: `launcher.style` (`LauncherStyle`) and `launcher.blur` in crates/shingle-config/src/launcher.rs; the style field and the blur checkbox on WCM's Launcher page; data/shingle.yaml.
+- **A wake-up the capture thread needed**: calloop-wayland-source sleeps until the connection has data, and does not see events another thread already read into the main queue. Under headless Wayfire the capture thread read the layer surface's configure while the GPU opened, and the launcher never drew. The launcher now keeps its Wayland source as a `calloop::Dispatcher` and dispatches the main queue when the capture thread reports and when the wait ends (`dispatch_elsewhere`); the thread stops reading once the first frame stops waiting for it.
+- **Trace**: each frame names its style, its backdrop's source (`blur`, `veil` or `none`) and opacity and the search field's rectangle, and a `captured` event says when the capture was ready; `--timing` also prints when the capture was asked for, the GPU was ready, the capture was ready and the blur arrived.
+- **Startup**: medians of seven warm starts by the launcher's clock, in three alternating runs of the launcher group with the build before the branch on the shared host (lavapipe for the launcher, offscreen Shingle on the RTX 3060). With a `wl_probe --pattern` window, the new default against the old: before 50.2, 55.3 and 52.4 ms (median 52.4), after 59.7, 54.4 and 59.8 ms (median 59.7), so about 7 ms more, within the 30 ms allowed. In nested Shingle on lavapipe inside offscreen Shingle: before 65.4, 76.9 and 110.1 ms, after 75.5, 81.3 and 102.1 ms (medians 76.9 and 81.3). The classic style was unchanged within the noise (before 51.0, 46.7 and 55.0 ms, after 55.4, 55.2 and 60.6 ms). The capture was asked for 1 to 3 ms after `main` and ready at 40 ms, before or with the GPU (38 to 45 ms); in nested Shingle it was ready at 58 to 76 ms, and its first start in a fresh nested Shingle, and one or two of seven warm starts, showed the veil. Under headless Wayfire the blur shows.
+- **Verification**: 13 new unit tests (backdrop.rs 9, the screenshot crate 2 of which one moved from shingle-lock, the config section, the theme and the coverage drawing on lavapipe) and 2 for the harness's helpers; the launcher group, now 42 checks, passed 42 of 42 in two of the three final runs and 41 of 42 in the third, whose one failure was nested Shingle's warm start above 100 ms (102.1), which the build before failed as well (110.1) and which is now checked against 150 ms ([status.md](../status.md#application-launcher)).
 
