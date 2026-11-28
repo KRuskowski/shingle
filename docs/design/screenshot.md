@@ -10,7 +10,7 @@ Sources: Shingle at `bf60911` with the Lucide icons of `1483082`; Wayfire's `ipc
 | --- | --- | --- |
 | 1 | Process | One process that freezes, edits and exits; a forked child keeps serving a copy |
 | 2 | Capture and surfaces | Every output captured at once with crates/shingle-screenshot, one overlay layer surface per output with exclusive keyboard |
-| 3 | Choosing | Drag a region, click a window, Space or `f` for the output under the pointer; one output per region |
+| 3 | Choosing | A mode bar of Region (drag, the default), Window and Screen (click), keys R, W and S; Space or `f` for the output under the pointer; the same three buttons on the toolbar switch the capture after a choice; one output per region |
 | 4 | Annotating | Pen, box, arrow, label, highlighter, pixelate and a move tool; colour presets, widths, undo and redo of whole lists |
 | 5 | Drawing | tiny-skia into `wl_shm` in the capture's byte order, only the items that changed; Inter through ab_glyph; Lucide icons through resvg |
 | 6 | Output | Ctrl+C copies `image/png`, Ctrl+S saves a timestamped PNG, Enter does `screenshot.action` |
@@ -51,7 +51,21 @@ The frozen screen shows 21 to 54 ms after start in offscreen Shingle (medians of
 
 ### Decision
 
-While choosing, every output shows its capture dimmed, a hint at the top, and a loupe of 15×15 pixels magnified beside the pointer with its position and colour. A drag of more than 3 logical pixels chooses the rectangle between its corners on the output it began on, cut to that output, both corner pixels included; a click without a drag takes the window under the pointer; Space or `f` takes the whole output under the pointer (or the first); Enter takes the window under the pointer. While dragging, the region's size in pixels shows beside it.
+While choosing, every output shows its capture dimmed and a hint at the top that starts with "Frozen", so that it is plain the screen no longer moves, then says what a click or drag does and the keys. The operator asked (2026-11-28) whether the tool freezes the screen, and wanted the usual drag of a region with a switch to the whole screen or a program once the interface is up; the mode bar is that switch.
+
+A small frosted bar at the top centre of the output under the pointer holds three buttons, each a Lucide icon with a short label: Region (`scan`), Window (`app-window`) and Screen (`monitor`) (crates/shingle-shot/src/toolbar.rs, `ModeBar`). The current mode sits on a faint white square. A click on it switches the mode, as do the keys:
+
+| Mode | Key | A drag | A click |
+| --- | --- | --- | --- |
+| Region, the default | R | chooses the rectangle between its corners | nothing |
+| Window | W | nothing | takes the window under the pointer, shown outlined and undimmed while hovered |
+| Screen | S | nothing | takes the output under the pointer, shown the same way |
+
+In every mode Space or `f` takes the whole output under the pointer (or the first), Enter takes what is shown under the pointer, and Esc cancels, or, while choosing again after a choice, returns to the region that was left. In region mode a drag of more than 3 logical pixels chooses the rectangle between its corners on the output it began on, cut to that output, both corner pixels included; a loupe of 15×15 pixels magnified shows beside the pointer with its position and colour, and while dragging the region's size in pixels shows beside it.
+
+The keys per phase: while choosing R, W and S pick the mode; once a region is chosen the same letters are the annotation keys of section 4 (R the box; S is unbound, Ctrl+S saves). The phases never overlap, so the letters do not conflict.
+
+After a choice the annotation toolbar starts with the same three buttons, the current mode marked: Screen takes the output the region is on at once; Window and Region go back to choosing in that mode, keeping the region for Esc. Annotations survive a switch only when the new rectangle contains them, their bounds within 4 pixels of it; the others are dropped as one undoable step, so Ctrl+Z brings them back clipped to the new region (Decisions 11). Resizing the region by its handles keeps every annotation, cut to the region, since dropping them in the middle of a drag would lose work at every small move.
 
 A region lies on one output. Choosing a region on another output drops the annotations, which are in the old output's pixels.
 
@@ -83,7 +97,7 @@ Everything is drawn on the CPU with tiny-skia into `wl_shm` (crates/shingle-shot
 
 Each frame is a list of items, each with a hash of what it shows and its bounds: the region, every annotation, the shape being drawn (a stroke in chunks of 24 points, so that a growing stroke damages only its end), the label being typed, the loupe, the readout, the hint and the toolbar. The rectangles of the items that came, went or changed are redrawn, merged where they touch; each of the two buffers keeps the rectangles it has missed, and only those are drawn into it before it is attached, with `damage_buffer` for the frame's own. Frames follow the compositor's frame callbacks.
 
-Text is the Inter Regular that Shingle bundles, laid out and rasterised with ab_glyph, as shingle-lock does. The toolbar's icons are Lucide's outline icons vendored in `data/icons/lucide` (ISC licence), embedded and drawn white with resvg, cached per size (crates/shingle-shot/src/icons.rs): `mouse-pointer` (move), `pencil`, `square`, `move-up-right` (arrow), `type`, `highlighter`, `grid-3x3` (pixelate), `undo-2`, `redo-2`, `copy` and `save`. The colours and the width are dots.
+Text is the Inter Regular that Shingle bundles, laid out and rasterised with ab_glyph, as shingle-lock does. The toolbar's icons are Lucide's outline icons vendored in `data/icons/lucide` (ISC licence), embedded and drawn white with resvg, cached per size (crates/shingle-shot/src/icons.rs): `scan`, `app-window` and `monitor` (the modes), `mouse-pointer` (move), `pencil`, `square`, `move-up-right` (arrow), `type`, `highlighter`, `grid-3x3` (pixelate), `undo-2`, `redo-2`, `copy` and `save`. The colours and the width are dots.
 
 The export draws the region of the capture and the document's annotations with the same code into a pixmap of the region's size, and the PNG is written with the `png` crate at its fast compression.
 
@@ -111,7 +125,7 @@ Window rectangles come from Wayfire IPC: with `WAYFIRE_SOCKET` set, which Shingl
 
 ### Decision
 
-The operator's minimal style (the lock screen's and the launcher's): outside the region the capture is darkened by `screenshot.dim` (default 0.45); the region shows the capture as it is, outlined by one logical pixel of white just outside it, with small white handles once chosen. The toolbar is 622×42 logical pixels, centred below the region, else above it, else inside its bottom, always on the output: the capture behind it blurred (three box passes of 7 logical pixels) and darkened to 45 %, rounded by 10, a hairline white outline, white outline icons, the active tool on a faint white square, the chosen colour ringed. Pills of the hint, the readout and the loupe's caption are translucent black with white text.
+The operator's minimal style (the lock screen's and the launcher's): outside the region the capture is darkened by `screenshot.dim` (default 0.45); the region shows the capture as it is, outlined by one logical pixel of white just outside it, with small white handles once chosen. The toolbar is 727×42 logical pixels, its first group the three modes, centred below the region, else above it, else inside its bottom, always on the output: the capture behind it blurred (three box passes of 7 logical pixels) and darkened to 45 %, rounded by 10, a hairline white outline, white outline icons, the active tool on a faint white square, the chosen colour ringed. Pills of the hint, the readout and the loupe's caption are translucent black with white text.
 
 ## 9. Config and binding
 
@@ -143,3 +157,4 @@ As designed above. One detail differs from the brief: text uses the bundled Inte
 8. The minimal look with Lucide's icons (sections 5 and 8).
 9. Print in the sample YAML, and in a Wayfire import only when the file binds no Print (section 9).
 10. super+s as well in a Wayfire import, unless the file binds super+s itself: the operator asked for a key "like super+f or s" on the Latitude 5450 (2026-11-28), where Print is awkward. Neither Wayfire's defaults nor its plugins bind super+s; Shingle's own `toggle_sticky` default `super+s` is off under a Wayfire file, so the two never meet there. The sample YAML keeps super+s for sticky and Print for the screenshot (crates/shingle-config/src/screenshot.rs, `add_super_s_binding`).
+11. Modes (`shingle-shot-modes`, the operator's request of 2026-11-28): a mode bar of Region, Window and Screen while choosing, keys R, W and S only in that phase, Region by default and drag-only, Window and Screen by click; the same three buttons first on the annotation toolbar switch the capture after a choice, Screen at once and Window and Region by choosing again, with Esc returning to the region left. Annotations survive a switch only when the new rectangle contains them, the rest dropped as one undoable step; resizing by the handles keeps them all. The hint says the screen is frozen (section 3).
