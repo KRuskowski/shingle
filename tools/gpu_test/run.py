@@ -34,7 +34,7 @@ namespaces:
                nested-clipboard|screencast|image-copy-capture|
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
-               first-frame|straddle|expo|screenshot|power|apps|
+               first-frame|straddle|expo|screenshot|power|idle|apps|
                app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -149,6 +149,10 @@ the keys, the confirmation and its time, clicks, the toggle, the
 launcher's Session entries, log out through `shingle/quit` and headless
 Wayfire, with every power action pointed at a recording script or
 printed in a dry run and fake `systemctl` and `loginctl` first on PATH.
+`--checks idle` (idle_checks.py) measures headless and offscreen Shingle
+idle, without and with a static window, over 60 s
+(`SHINGLE_IDLE_SECONDS`): the main thread's wake-ups a second, at most
+2, every thread's context switches and the CPU time.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -230,7 +234,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
-                'power') + APP_GROUPS
+                'power', 'idle') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
