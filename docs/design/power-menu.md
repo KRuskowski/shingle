@@ -28,7 +28,7 @@ The single-instance socket is shared: a second instance asks the open one to clo
 
 ### Rejected alternatives
 
-- **A client of its own.** It would copy the layer surface, keyboard, pointer, capture, blur and composition of the launcher, about 2000 lines, for a panel of five buttons; the mode adds about 300 lines to the launcher and keeps one look.
+- **A client of its own.** It would copy the layer surface, keyboard, pointer, capture, blur and composition of the launcher, about 2900 lines of client.rs and backdrop.rs, for a panel of five buttons; the mode adds about 400 lines to the launcher's binary, beside the menu's own model, view and icons, and keeps one look.
 - **Drawing it in the compositor.** It would not work under Wayfire, and the launcher's Decision 1 holds for it as well.
 
 ## 2. Actions
