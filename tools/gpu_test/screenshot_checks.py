@@ -19,14 +19,19 @@ and STIPC keys and pointer drive it. The group `screenshot` checks:
   box's edges and the arrow, and copies it: after the tool's surfaces
   closed `wl-paste --type image/png` returns the same bytes from the
   process left serving, which ends once `wl-copy` replaces the selection;
-- with `WAYFIRE_SOCKET` a click takes the window's rectangle from
-  `window-rules/list-views`, Space takes the whole output, and Esc
-  cancels without saving;
+- while choosing a mode bar of Region, Window and Screen shows at the
+  top centre with Region selected; with `WAYFIRE_SOCKET` its Window button
+  and a click take the window's rectangle from `window-rules/list-views`;
+  after the choice the toolbar's Screen, Window and Region buttons switch
+  the capture, keeping only the annotations the new rectangle contains;
+  W, S and R switch the mode while choosing and a click in screen mode
+  takes the output; Space takes the whole output; Esc while choosing
+  again returns to the region, and Esc cancels without saving;
 - at scale 2 the buffer is the output's device pixels and the saved
   region is in device pixels;
 - with two outputs both show, and Space takes the one under the pointer;
 - under headless Wayfire (wayfire_reference.py) a drag and Ctrl+S save
-  the region, a click takes a window, and Ctrl+C copies.
+  the region, W and a click take a window, and Ctrl+C copies.
 
 Captures of the tool are kept as PNG files with `--captures`. Signals go
 through `run.signal_checked`, via checks.py's Shingle and Client helpers,
@@ -504,7 +509,7 @@ def _annotate(results, shingle, binary, directory, log, geometry, captures):
         'toolbar beside it',
         annotated is not None and bar is not None
         and near(inside, before.pixel(left + side_x // 2, top + side_y // 8))
-        and len(toolbar.get('buttons', [])) == 18 and bar_pixel is not None
+        and len(toolbar.get('buttons', [])) == 21 and bar_pixel is not None
         and max(bar_pixel) < 200,
         f'inside {inside}, toolbar {bar}, its pixel {bar_pixel}')
     shot.key('enter')
@@ -572,10 +577,33 @@ def _annotate(results, shingle, binary, directory, log, geometry, captures):
   finally:
     shot.stop()
 
+def button_centre(state, name):
+  """The centre of the toolbar button `name` (such as `Mode(Screen)`) or
+  of the mode bar's button for mode `name`, from a state; or None."""
+  for key, field in (('toolbar', 'button'), ('mode_bar', 'mode')):
+    for button in ((state or {}).get(key) or {}).get('buttons', []):
+      if button[field] == name:
+        rect = button['rect']
+        return (rect['x'] + rect['width'] // 2,
+                rect['y'] + rect['height'] // 2)
+  return None
+
+def _press(shot, state, name):
+  """Clicks the button `name` of `state`'s bars; returns whether it was
+  there."""
+  centre = button_centre(state, name)
+  if centre is None:
+    return False
+  shot.click(centre)
+  return True
+
 def _windows(results, shingle, binary, wl_probe, directory, captures):
-  """With a second window tiled beside the pattern, a click takes the
-  pattern's rectangle from IPC; Space takes the output, on which a
-  pixelated box and a highlighter stroke are saved; Esc cancels."""
+  """With a second window tiled beside the pattern: the mode bar's
+  Window button and a click take the pattern's rectangle from IPC; the
+  toolbar's Screen, Window and Region buttons switch the capture, keeping
+  only the annotations the new rectangle contains; Space takes the
+  output, on which a pixelated box and a highlighter stroke are saved;
+  the mode keys and Esc."""
   second = checks.Client(shingle, [wl_probe, 'shot-second'], 'wl_probe')
   shot = None
   try:
@@ -583,17 +611,35 @@ def _windows(results, shingle, binary, wl_probe, directory, captures):
         lambda: shingle.view('shot-second')
         and (shingle.view(PROBE) or {}).get('geometry', {}).get('width', 0)
         < checks.OUTPUT[0] and shingle.view(PROBE)['geometry'], timeout=15)
-    if not geometry:
+    other = (shingle.view('shot-second') or {}).get('geometry')
+    if not geometry or not other:
       results.check('screenshot: a second window tiles beside the pattern',
                     False, json.dumps(shingle.views())[:300])
       return
     shingle.call('stipc/move_cursor', {'x': 5, 'y': 5})
     shot = Shot(shingle, binary, directory, ipc=shingle.ipc_path)
-    ready = shot.state(lambda state: state['windows'] >= 2, timeout=20)
+    ready = shot.state(lambda state: state['windows'] >= 2
+                       and state['mode_bar'], timeout=20)
+    modes = captures.settled(shingle, lambda capture: True, stable=True)
+    save_png(captures, modes, 'screenshot-modes')
+    bar = (ready or {}).get('mode_bar') or {}
+    results.check(
+        'screenshot: while choosing a mode bar of Region, Window and Screen '
+        'shows at the top centre, Region selected, and the hint says the '
+        'screen is frozen',
+        ready is not None and ready['mode'] == 'region'
+        and [button['mode'] for button in bar.get('buttons', [])]
+        == ['region', 'window', 'screen']
+        and bar['rect']['y'] == 16
+        and bar['rect']['x'] * 2 + bar['rect']['width'] == checks.OUTPUT[0],
+        f'{json.dumps(bar)[:300]}')
+    _press(shot, ready, 'window')
+    windowed = shot.state(lambda state: state['mode'] == 'window')
     x, y = geometry['x'], geometry['y']
     width, height = geometry['width'], geometry['height']
     shot.move((x + width // 3, y + height // 3))
-    hovered = shot.state(lambda state: state['hovered'] is not None)
+    hovered = shot.state(lambda state: state['hovered'] is not None
+                         and state['mode'] == 'window')
     hover = captures.settled(shingle, lambda capture: True, stable=True)
     save_png(captures, hover, 'screenshot-window-hover')
     shot.button('press')
@@ -602,19 +648,58 @@ def _windows(results, shingle, binary, wl_probe, directory, captures):
     expected = rect_of(geometry)
     rect = selected(chosen)
     results.check(
-        'screenshot: with WAYFIRE_SOCKET a click takes the window\'s '
-        'rectangle from window-rules/list-views',
-        ready is not None and hovered is not None and rect == expected
+        'screenshot: the mode bar\'s Window button, then a click, takes the '
+        'window\'s rectangle from window-rules/list-views',
+        windowed is not None and hovered is not None and rect == expected
         and expected[2] < checks.OUTPUT[0],
         f'chose {rect}, window {expected}, windows listed '
         f'{(shot.last("state") or {}).get("windows")}, hovered '
         f'{(hovered or {}).get("hovered")}')
+    # An arrow inside the pattern's window, then the capture switched.
+    shot.key('KEY_A')
+    shot.drag((x + width // 4, y + height // 4),
+              (x + width * 3 // 4, y + height // 3))
+    arrow = shot.state(lambda state: kinds(state) == ['arrow'])
+    _press(shot, arrow, 'Mode(Screen)')
+    screen = shot.state(lambda state: selected(state)
+                        == (0, 0) + checks.OUTPUT)
+    switched = captures.settled(shingle, lambda capture: True, stable=True)
+    save_png(captures, switched, 'screenshot-switched')
+    _press(shot, screen, 'Mode(Window)')
+    again = shot.state(lambda state: state['phase'] == 'select'
+                       and state['mode'] == 'window')
+    shot.click((other['x'] + other['width'] // 2,
+                other['y'] + other['height'] // 2))
+    beside = shot.state(lambda state: selected(state) == rect_of(other))
+    shot.key('ctrl', 'KEY_Z')
+    undone = shot.state(lambda state: kinds(state) == ['arrow'])
+    _press(shot, undone, 'Mode(Region)')
+    region_mode = shot.state(lambda state: state['phase'] == 'select'
+                             and state['mode'] == 'region')
+    shot.drag((x + 10, y + 10), (x + width - 11, y + height - 11))
+    dragged = shot.state(lambda state: selected(state)
+                         == (x + 10, y + 10, width - 20, height - 20))
+    results.check(
+        'screenshot: after a choice the toolbar\'s Screen takes the output '
+        'keeping the arrow, Window chooses again and the other window drops '
+        'it (undoable), and Region drags a region that keeps it',
+        arrow is not None and screen is not None
+        and kinds(screen) == ['arrow'] and again is not None
+        and beside is not None and kinds(beside) == []
+        and undone is not None and region_mode is not None
+        and dragged is not None and kinds(dragged) == ['arrow'],
+        f'screen {selected(screen)} {kinds(screen or {"annotations": []})}, '
+        f'beside {selected(beside)} '
+        f'{kinds(beside or {"annotations": []})}, dragged '
+        f'{selected(shot.last("state"))}')
+    shot.key('ctrl', 'KEY_Z')
     shot.key('space')
     whole = shot.state(lambda state: selected(state)
-                       == (0, 0) + checks.OUTPUT)
+                       == (0, 0) + checks.OUTPUT and not state['annotations'])
     # A pixelated box across the pattern's vertical edge, between red and
     # green, and a red highlighter stroke over its white quadrant.
     edge_x = x + width // 2
+    shot.key('KEY_1')
     shot.key('KEY_X')
     shot.drag((edge_x - 20, y + height // 8), (edge_x + 20, y + height // 4))
     shot.key('KEY_H')
@@ -650,13 +735,38 @@ def _windows(results, shingle, binary, wl_probe, directory, captures):
   shot = Shot(shingle, binary, directory)
   try:
     shown = shot.wait('shown', timeout=20)
+    shot.move((checks.OUTPUT[0] // 2, checks.OUTPUT[1] // 2))
+    seen = []
+    for key, mode in (('KEY_W', 'window'), ('KEY_S', 'screen'),
+                      ('KEY_R', 'region'), ('KEY_S', 'screen')):
+      shot.key(key)
+      state = shot.state(lambda state, mode=mode: state['mode'] == mode)
+      seen.append(state['mode'] if state else None)
+    shot.click((checks.OUTPUT[0] // 2, checks.OUTPUT[1] // 2))
+    screen = shot.state(lambda state: selected(state)
+                        == (0, 0) + checks.OUTPUT)
+    results.check(
+        'screenshot: while choosing W, S and R switch the mode, and in '
+        'screen mode a click takes the output',
+        seen == ['window', 'screen', 'region', 'screen']
+        and screen is not None, f'modes {seen}, chose '
+        f'{selected(shot.last("state"))}')
+    _press(shot, screen, 'Mode(Region)')
+    back = shot.state(lambda state: state['phase'] == 'select'
+                      and state['previous'] is not None)
+    shot.key('esc')
+    restored = shot.state(lambda state: state['phase'] == 'annotate'
+                          and selected(state) == (0, 0) + checks.OUTPUT)
     shot.key('esc')
     status = shot.exited()
     results.check(
-        'screenshot: Esc cancels with status 1 and saves nothing',
-        shown is not None and status == 1
-        and set(os.listdir(directory)) == files and shot.last('cancel'),
-        f'status {status}')
+        'screenshot: Esc while choosing again returns to the region, and '
+        'Esc then cancels with status 1 and saves nothing',
+        shown is not None and back is not None and restored is not None
+        and status == 1 and set(os.listdir(directory)) == files
+        and shot.last('cancel'),
+        f'back {back is not None}, restored {restored is not None}, status '
+        f'{status}')
   finally:
     shot.stop()
 
@@ -793,6 +903,8 @@ def _under_wayfire(results, shot_binary, wl_probe, captures):
     shot = Shot(wayfire, shot_binary, directory, ipc=wayfire.ipc_path)
     try:
       shot.state(lambda state: state['windows'] >= 1, timeout=20)
+      shot.key('KEY_W')
+      shot.state(lambda state: state['mode'] == 'window')
       if geometry:
         shot.click((geometry['x'] + geometry['width'] // 2,
                     geometry['y'] + geometry['height'] // 2))
@@ -805,8 +917,9 @@ def _under_wayfire(results, shot_binary, wl_probe, captures):
       status = shot.exited()
       pasted = paste(wayfire)
       results.check(
-          'screenshot: under headless Wayfire a click takes the window\'s '
-          'rectangle and Ctrl+C copies a PNG that outlives the surfaces',
+          'screenshot: under headless Wayfire W and a click take the '
+          'window\'s rectangle and Ctrl+C copies a PNG that outlives the '
+          'surfaces',
           geometry is not None and rect == rect_of(geometry)
           and copied is not None and status == 0 and pasted
           and png_capture(pasted) is not None
