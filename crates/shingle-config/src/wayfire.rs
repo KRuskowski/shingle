@@ -433,6 +433,9 @@ pub(crate) fn parse(
   config.plugins = Some(plugins);
   config.wayfire_values = values;
   config.turn_off_unlisted_plugins();
+  // Print runs shingle-shot, a Shingle extra, unless the file binds Print
+  // itself (docs/design/screenshot.md, Decisions 9).
+  crate::screenshot::add_print_binding(config);
   importer.finish()
 }
 
@@ -1778,7 +1781,9 @@ mod tests {
       "command_c = run-c\n",
       "command_orphan = nothing\n",
     ));
-    assert_eq!(config.commands.len(), 3);
+    // The fourth is Print running shingle-shot, a Shingle extra.
+    assert_eq!(config.commands.len(), 4);
+    assert_eq!(config.commands[3].command, "shingle-shot");
     assert!(config.commands[0].always);
     assert!(config.commands[1].on_release);
     assert_eq!(text(&config.commands[1].binding), "b");

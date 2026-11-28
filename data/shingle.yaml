@@ -313,6 +313,11 @@ commands:
   # The application launcher; pressing it again closes it.
   - binding: super+space
     command: shingle-launcher
+  # The screenshot tool: drag a region, click a window or press Space for
+  # the whole output, then annotate; Enter copies and saves. sysrq is the
+  # Print Screen key of PC keyboards (evdev KEY_SYSRQ).
+  - binding: sysrq
+    command: shingle-shot
 
 # How shingle-launcher looks; Shingle itself does not read this. style is
 # minimal (white outlines and text over a blurred, slightly darkened
@@ -336,6 +341,26 @@ launcher:
     dim_text: [0.58, 0.62, 0.68, 1.0]
     accent: [0.33, 0.58, 0.93, 1.0]
     selection: [0.2, 0.31, 0.48, 1.0]
+
+# How shingle-shot saves and draws; Shingle itself does not read this.
+# directory: empty saves to $XDG_PICTURES_DIR/Screenshots, else
+# ~/Pictures/Screenshots. action is what Enter does (both, copy or save);
+# tool is the first tool (arrow, box, pen, text, highlighter, pixelate or
+# move); width is the first stroke width in logical pixels; colors are the
+# presets of keys 1 to 9; dim darkens the area outside the region.
+screenshot:
+  directory: ""
+  action: both
+  tool: arrow
+  width: 4
+  colors:
+    - [0.93, 0.2, 0.2, 1.0]
+    - [0.98, 0.8, 0.15, 1.0]
+    - [0.2, 0.78, 0.35, 1.0]
+    - [0.2, 0.5, 0.95, 1.0]
+    - [1.0, 1.0, 1.0, 1.0]
+    - [0.0, 0.0, 0.0, 1.0]
+  dim: 0.45
 
 # The lock screen. The lock binding and lock_seconds run command (with
 # SHINGLE_LOCK overriding it). shingle-lock reads the swaylock config

@@ -35,6 +35,7 @@ mod lock;
 mod multi_output;
 mod output;
 mod plugins;
+mod screenshot;
 mod view_matcher;
 mod wayfire;
 mod wayfire_options;
@@ -64,6 +65,10 @@ pub use multi_output::{
 };
 pub use output::{OutputConfig, OutputMode, OutputPosition};
 pub use plugins::PLUGINS;
+pub use screenshot::{
+  SCREENSHOT_COMMAND, ScreenshotAction, ScreenshotConfig, ScreenshotTool,
+  binds_print,
+};
 pub use view_matcher::{ViewMatcher, ViewProperties};
 pub use wayfire_options::{
   OptionValue, WayfireOption, WayfireValues, wayfire_option, wayfire_options,
@@ -253,6 +258,9 @@ pub struct ShingleConfig {
   /// How `shingle-launcher` looks and runs; Shingle itself does not read
   /// it.
   pub launcher: LauncherConfig,
+  /// How `shingle-shot` saves and draws; Shingle itself does not read
+  /// it.
+  pub screenshot: ScreenshotConfig,
   /// The lock screen: what Shingle runs to lock, and `shingle-lock`'s
   /// options on top of the swaylock config, which Shingle itself does
   /// not read.
@@ -320,6 +328,7 @@ impl Default for ShingleConfig {
       pointer: PointerBindings::default(),
       input: InputConfig::default(),
       launcher: LauncherConfig::default(),
+      screenshot: ScreenshotConfig::default(),
       lock: LockConfig::default(),
       plugins: None,
       wayfire_values: WayfireValues::default(),
@@ -583,6 +592,7 @@ impl ShingleConfig {
     self.validate_outputs()?;
     self.wsets.validate()?;
     self.launcher.validate()?;
+    self.screenshot.validate()?;
     input_devices::validate(&self.input_devices)?;
     if self.behavior.max_buffer_size == 0 {
       return Err(ConfigError::Invalid(
