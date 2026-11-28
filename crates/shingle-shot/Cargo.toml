@@ -1,0 +1,31 @@
+[package]
+name = "shingle-shot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ab_glyph = "0.2"
+calloop = { workspace = true, features = ["signals"] }
+calloop-wayland-source = "0.4.1"
+libc = "0.2"
+png = "0.17"
+rustix = { workspace = true, features = ["pipe"] }
+serde_json.workspace = true
+shingle-config = { path = "../shingle-config" }
+shingle-screenshot = { path = "../shingle-screenshot" }
+tiny-skia = { version = "0.11", default-features = false, features = [
+  "simd",
+  "std",
+] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
+xkbcommon.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
