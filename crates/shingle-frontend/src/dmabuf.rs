@@ -21,6 +21,7 @@ use std::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
   },
+  time::{Duration, Instant},
 };
 
 use shingle::{
@@ -82,6 +83,10 @@ struct Entry {
 }
 
 /// The locks of one submitted frame, until the GPU has finished it.
+/// How often a frame still on the GPU is polled for completion, so that
+/// its client buffers are released soon after it finished.
+const RETIRE_POLL: Duration = Duration::from_millis(2);
+
 struct InFlight {
   done: Arc<AtomicBool>,
   _locks: Vec<BufferLock>,
@@ -203,6 +208,21 @@ impl DmabufTextures {
     self
       .in_flight
       .retain(|frame| !frame.done.load(Ordering::Acquire));
+  }
+
+  /// When [`DmabufTextures::retire`] should run next, for the loop's
+  /// sleep: at once if the GPU finished a frame whose locks are held,
+  /// [`RETIRE_POLL`] after `now` while one is still on the GPU, whose
+  /// completion no descriptor announces, and `None` with none in flight.
+  pub(crate) fn retire_deadline(&self, now: Instant) -> Option<Instant> {
+    if self.in_flight.is_empty() {
+      return None;
+    }
+    let finished = self
+      .in_flight
+      .iter()
+      .any(|frame| frame.done.load(Ordering::Acquire));
+    Some(if finished { now } else { now + RETIRE_POLL })
   }
 
   /// How many frames still hold locks.

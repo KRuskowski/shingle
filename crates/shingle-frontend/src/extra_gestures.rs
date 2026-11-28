@@ -141,6 +141,18 @@ impl GestureState {
     Some(GestureAction::BeginMove { x, y })
   }
 
+  /// When [`GestureState::poll`] starts the hold's move, or `None` when
+  /// no hold runs. The tap needs no deadline: `touch_up` decides it.
+  pub fn deadline(&self) -> Option<Instant> {
+    if self.move_triggered
+      || self.touches.len() != self.config.move_fingers as usize
+    {
+      return None;
+    }
+    let delay = Duration::from_millis(self.config.move_delay);
+    self.hold_started.map(|started| started + delay)
+  }
+
   /// Removes a touch point and returns the close action for a quick tap.
   pub fn touch_up(&mut self, id: u64, now: Instant) -> Option<GestureAction> {
     let (x, y) = self
@@ -221,6 +233,22 @@ mod tests {
     for id in 0..3 {
       assert_eq!(gestures.touch_up(id, start + Duration::from_secs(2)), None);
     }
+  }
+
+  // The loop sleeps until the hold's move is due and wakes for it.
+  #[test]
+  fn a_hold_has_a_deadline_until_its_move_starts() {
+    let start = Instant::now();
+    let mut gestures = GestureState::new(config());
+    assert_eq!(gestures.deadline(), None);
+    gestures.touch_down(0, 100.0, 200.0, start);
+    gestures.touch_down(1, 101.0, 200.0, start);
+    assert_eq!(gestures.deadline(), None, "two fingers hold nothing");
+    gestures.touch_down(2, 102.0, 200.0, start);
+    let due = start + Duration::from_millis(750);
+    assert_eq!(gestures.deadline(), Some(due));
+    assert!(gestures.poll(due).is_some());
+    assert_eq!(gestures.deadline(), None);
   }
 
   #[test]

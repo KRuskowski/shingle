@@ -1,11 +1,13 @@
 //! Session saving, config reload and the lock client.
 
 use std::{
+  cell::Cell,
   error::Error,
+  rc::Rc,
   time::{Duration, Instant},
 };
 
-use shingle_config::ShingleConfig;
+use shingle_config::{ConfigWatcher, ShingleConfig};
 
 use super::Frontend;
 
@@ -13,7 +15,52 @@ use super::Frontend;
 /// which reads its `lock` section (crates/shingle-lock/src/options.rs).
 pub const LOCK_CONFIG_VARIABLE: &str = "SHINGLE_CONFIG_FILE";
 
+/// The shortest time between two polls of the config file.
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Puts the inotify descriptor of `watcher` into the compositor's loop,
+/// whose dispatch reads it and sets `notified`. Returns whether it did;
+/// otherwise the config is polled whenever the loop wakes.
+pub(super) fn watch_config(
+  compositor: &mut shingle::Compositor,
+  watcher: &ConfigWatcher,
+  notified: &Rc<Cell<bool>>,
+) -> bool {
+  let Some(fd) = watcher
+    .notify_fd()
+    .and_then(|fd| fd.try_clone_to_owned().ok())
+  else {
+    return false;
+  };
+  let notified = Rc::clone(notified);
+  compositor
+    .watch_fd(fd, move |fd| {
+      if ConfigWatcher::read_notifications(fd) {
+        notified.set(true);
+      }
+    })
+    .is_ok()
+}
+
 impl Frontend {
+  /// When the next config poll is due, for the loop's sleep
+  /// ([`Frontend::next_deadline`]): soon after an inotify event, and when
+  /// a change has waited out the reload delay. Without inotify the loop
+  /// polls whenever it wakes, at least every [`crate::MAX_SLEEP`].
+  pub(super) fn config_deadline(&self) -> Option<Instant> {
+    if !self.auto_reload_config {
+      return None;
+    }
+    let poll = self.last_config_poll + CONFIG_POLL_INTERVAL;
+    if self.config_notified.get() {
+      return Some(poll);
+    }
+    self
+      .config_watcher
+      .deadline(self.config_reload_delay)
+      .map(|due| due.max(poll))
+  }
+
   pub(super) fn start_lock_client(&mut self) {
     if self
       .lock_client
@@ -168,12 +215,24 @@ impl Frontend {
     }
   }
 
+  /// Polls the config file at most every [`CONFIG_POLL_INTERVAL`], and
+  /// only when its inotify descriptor said something changed or a change
+  /// waits out the reload delay; without inotify, whenever the loop wakes.
+  /// Reloads it once it is stable.
   pub(super) fn reload_if_changed(&mut self) -> bool {
+    let wanted = !self.config_watched
+      || self.config_notified.get()
+      || self
+        .config_watcher
+        .deadline(self.config_reload_delay)
+        .is_some();
     if !self.auto_reload_config
-      || self.last_config_poll.elapsed() < Duration::from_millis(100)
+      || !wanted
+      || self.last_config_poll.elapsed() < CONFIG_POLL_INTERVAL
     {
       return false;
     }
+    self.config_notified.set(false);
     self.last_config_poll = Instant::now();
     if !self
       .config_watcher

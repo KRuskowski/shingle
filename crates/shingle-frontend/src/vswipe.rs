@@ -168,6 +168,18 @@ impl Swipe {
     self.progress(now) < 1.0
   }
 
+  /// When the slide ends, once the fingers lifted: the time
+  /// [`Swipe::finished`] becomes true. `None` while swiping.
+  pub fn finish_time(&self) -> Option<Instant> {
+    if self.swiping {
+      return None;
+    }
+    Some(match self.started {
+      Some(started) => started + self.duration,
+      None => Instant::now(),
+    })
+  }
+
   /// Whether the swipe is over: the fingers lifted and the slide ended.
   /// Wayfire's `post_frame` finishes the swipe then.
   pub fn finished(&self, now: Instant) -> bool {
@@ -463,6 +475,21 @@ mod tests {
     (0..steps)
       .map(|_| swipe.update(dx, dy, config, now))
       .collect()
+  }
+
+  // The loop sleeps until the slide ends and wakes to finish the swipe.
+  #[test]
+  fn the_slide_after_the_fingers_lift_ends_at_its_finish_time() {
+    let config = config();
+    let now = Instant::now();
+    let mut swipe_state = Swipe::begin((1, 1), (3, 3));
+    swipe(&mut swipe_state, 4, (30.0, 0.0), &config, now);
+    assert_eq!(swipe_state.finish_time(), None, "still swiping");
+    swipe_state.end(&config, now);
+    let finish = swipe_state.finish_time().expect("a slide");
+    assert!(finish >= now);
+    assert!(!swipe_state.finished(finish - Duration::from_millis(1)));
+    assert!(swipe_state.finished(finish));
   }
 
   #[test]

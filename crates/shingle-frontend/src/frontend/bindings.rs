@@ -272,7 +272,7 @@ impl Frontend {
             &self.compositor.client_environment(),
             self.discard_command_output,
           ) {
-            Ok(child) => self.session_children.push(child),
+            Ok(child) => self.compositor.adopt_child(child),
             Err(error) => {
               eprintln!("shingle: runtime command failed: {error}")
             }
@@ -299,7 +299,7 @@ impl Frontend {
         &self.compositor.client_environment(),
         self.discard_command_output,
       ) {
-        Ok(child) => self.session_children.push(child),
+        Ok(child) => self.compositor.adopt_child(child),
         Err(error) => {
           eprintln!("shingle: command launch failed: {error}")
         }
@@ -403,7 +403,7 @@ impl Frontend {
         &self.compositor.client_environment(),
         self.discard_command_output,
       ) {
-        Ok(child) => self.session_children.push(child),
+        Ok(child) => self.compositor.adopt_child(child),
         Err(error) => eprintln!("shingle: command launch failed: {error}"),
       }
     }

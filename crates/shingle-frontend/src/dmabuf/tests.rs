@@ -245,6 +245,9 @@ fn frames_hold_nothing_without_locks_and_retire_once_done() {
   let mut cache = DmabufTextures::new(Box::new(fake.clone()));
   cache.frame_submitted(Vec::new());
   assert_eq!(cache.frames_in_flight(), 0);
+  // Nothing in flight keeps the loop awake.
+  let now = std::time::Instant::now();
+  assert_eq!(cache.retire_deadline(now), None);
   fake.finish_work();
   cache.retire();
   assert_eq!(cache.frames_in_flight(), 0);

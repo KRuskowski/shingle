@@ -34,6 +34,7 @@ mod colours;
 mod cursor;
 mod expo;
 mod frames;
+mod idle;
 mod lock;
 mod outputs;
 mod straddle;

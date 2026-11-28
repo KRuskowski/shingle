@@ -191,6 +191,14 @@ impl Frontend {
     }
   }
 
+  /// When a window dragged to an edge switches the workspace
+  /// ([`Frontend::process_workspace_switch_timeout`]), for the loop's
+  /// sleep ([`Frontend::next_deadline`]).
+  pub(super) fn workspace_switch_deadline(&self) -> Option<Instant> {
+    let (_, _, started) = self.workspace_switch_started?;
+    Some(started + self.workspace_switch_after?)
+  }
+
   pub(super) fn process_workspace_switch_timeout(&mut self) {
     let Some((dx, dy, started)) = self.workspace_switch_started else {
       return;

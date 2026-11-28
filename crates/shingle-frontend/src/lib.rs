@@ -34,3 +34,12 @@ pub mod vswipe;
 pub mod workspace_transition;
 
 pub use frontend::{CursorImage, CursorPlane, Frontend};
+
+/// The longest a host's loop sleeps between two turns when nothing is
+/// due. Every source of work wakes the loop by a descriptor or a deadline
+/// ([`Frontend::next_deadline`], [`shingle::Compositor::next_deadline`]),
+/// so an idle loop wakes only at this cap, once a second
+/// (docs/design/native-backend.md, "Sleeping when idle"). It is a safety
+/// net for what has no descriptor on a host: a config file whose
+/// directory inotify cannot watch, or a child the kernel gives no pidfd.
+pub const MAX_SLEEP: std::time::Duration = std::time::Duration::from_secs(1);

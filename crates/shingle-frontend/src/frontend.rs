@@ -29,7 +29,7 @@ mod whole_view;
 pub use cursor::{CursorImage, CursorPlane};
 
 use std::{
-  cell::RefCell,
+  cell::{Cell, RefCell},
   collections::{HashMap, HashSet},
   error::Error,
   process::Child,
@@ -126,7 +126,6 @@ pub struct Frontend {
   recorder: Option<crate::recorder::FrameRecorder>,
   /// Long turns, logged for `SHINGLE_TRACE_TURNS`.
   turns: crate::turn_trace::TurnTrace,
-  session_children: Vec<Child>,
   keyboard: Keyboard,
   /// Modifier-alone bindings: `toggle_menu` and commands.
   modifier_bindings: shingle::ModifierBindingTracker,
@@ -221,6 +220,12 @@ pub struct Frontend {
   workspace_switch_started: Option<(i32, i32, Instant)>,
   config_path: Option<std::path::PathBuf>,
   config_watcher: ConfigWatcher,
+  /// The config watcher's inotify descriptor became readable since the
+  /// last poll; set in the compositor's dispatch ([`watch_config`]).
+  config_notified: Rc<Cell<bool>>,
+  /// Whether the config watcher's inotify descriptor wakes the loop. If
+  /// not, the config is polled whenever the loop wakes.
+  config_watched: bool,
   auto_reload_config: bool,
   /// The last configuration a reload applied, until the host takes it.
   reloaded_config: Option<ShingleConfig>,
@@ -359,9 +364,9 @@ impl Frontend {
       for error in &report.failed {
         eprintln!("shingle: session restore launch failed: {error}");
       }
-      self
-        .session_children
-        .extend(report.launched.into_iter().map(|launched| launched.child));
+      for launched in report.launched {
+        self.compositor.adopt_child(launched.child);
+      }
     }
     let autostart = launch_autostart(
       &startup.autostart,
@@ -372,7 +377,9 @@ impl Frontend {
     for error in &autostart.failed {
       eprintln!("shingle: {error}");
     }
-    self.session_children.extend(autostart.children);
+    for child in autostart.children {
+      self.compositor.adopt_child(child);
+    }
     println!(
       "WAYLAND_DISPLAY={}",
       self.compositor.socket_name().to_string_lossy()
@@ -382,7 +389,7 @@ impl Frontend {
     }
     if let Some((program, args)) = startup.spawn.split_first() {
       let child = launch_program(program, args, &environment)?;
-      self.session_children.push(child);
+      self.compositor.adopt_child(child);
     }
     Ok(())
   }
@@ -488,7 +495,8 @@ impl Frontend {
 
   /// Builds the frontend around an existing compositor, which gets the
   /// configured keymap and repeat settings, and saves sessions to `store`.
-  /// `session_children` are clients already started for it. This is what
+  /// `session_children` are clients already started for it, which the
+  /// compositor reaps ([`Compositor::adopt_child`]). This is what
   /// [`Frontend::new`] uses after starting the session, and what tests use
   /// with a compositor on a private socket.
   pub fn with_compositor(
@@ -518,6 +526,17 @@ impl Frontend {
       compositor.locked_modifiers(),
       compositor.keyboard_layout_index(),
     );
+    for child in session_children {
+      compositor.adopt_child(child);
+    }
+    let config_watcher = ConfigWatcher::new(
+      config_path
+        .clone()
+        .unwrap_or_else(shingle_config::default_path),
+    );
+    let config_notified = Rc::new(Cell::new(false));
+    let config_watched =
+      session::watch_config(&mut compositor, &config_watcher, &config_notified);
     Ok(Self {
       compositor,
       session: Some(SessionWriter::for_store(store)?),
@@ -541,7 +560,6 @@ impl Frontend {
       lock_command: config.lock.command.clone(),
       recorder: crate::recorder::FrameRecorder::from_env(),
       turns: crate::turn_trace::TurnTrace::from_env(),
-      session_children,
       keyboard,
       key_repeat: KeyRepeat::new(
         config.input.repeat_rate,
@@ -618,11 +636,9 @@ impl Frontend {
         || Duration::from_millis(config.grid.workspace_switch_after as u64),
       ),
       workspace_switch_started: None,
-      config_watcher: ConfigWatcher::new(
-        config_path
-          .clone()
-          .unwrap_or_else(shingle_config::default_path),
-      ),
+      config_watcher,
+      config_notified,
+      config_watched,
       config_path,
       auto_reload_config: config.behavior.auto_reload,
       reloaded_config: None,
@@ -1102,9 +1118,6 @@ impl Frontend {
     self.process_key_repeat(host);
     self.process_workspace_switch_timeout();
     self.process_extra_gestures();
-    self
-      .session_children
-      .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
     self.turns.mark("timers");
     let changed = self.process_events(host);
     self.turns.mark("events");
@@ -1194,21 +1207,49 @@ impl Frontend {
     ]);
   }
 
-  /// Returns when [`Frontend::process`] next has timed work: a key
-  /// repeat, a frame of the outputs created over IPC, the end of a
-  /// workspace set label, or an output that stops waiting for its
-  /// background to fade in. Hosts also call it at least every 16 ms, for
-  /// config reload, drag and gesture timers and child reaping.
+  /// Returns when [`Frontend::process`] next has timed work, or `None`
+  /// when nothing is due until a descriptor wakes the loop: at once for
+  /// work left from this turn, the compositor's own deadlines
+  /// ([`Compositor::next_deadline`]), a key repeat, a frame of the
+  /// outputs created over IPC, the end of a workspace set label, an
+  /// output that stops waiting for its background to fade in, a config
+  /// poll or reload, a dragged window's workspace switch, a held touch
+  /// gesture's move, the end of a vswipe slide and frames on the GPU
+  /// that still hold client buffers. Hosts sleep until
+  /// then, and at most [`crate::MAX_SLEEP`]; nothing needs a fixed tick
+  /// (docs/design/native-backend.md, "Sleeping when idle").
   pub fn next_deadline(&self) -> Option<Instant> {
     [
+      self.turn_deadline(),
+      self.compositor.next_deadline(),
       self.key_repeat.deadline(),
       self.virtual_frame,
       self.label_deadline(),
       self.startup_deadline(),
+      self.config_deadline(),
+      self.workspace_switch_deadline(),
+      self.gestures.deadline(),
+      self.vswipe_deadline(),
+      self
+        .dmabuf
+        .as_ref()
+        .and_then(|cache| cache.borrow().retire_deadline(Instant::now())),
     ]
     .into_iter()
     .flatten()
     .min()
+  }
+
+  /// At once when the next turn has work already: the quit binding or a
+  /// shutdown request seen after this turn's check, or compositor events
+  /// that came after this turn drained them, as from a frame drawn after
+  /// it, which IPC watchers and the frontend would otherwise see only
+  /// when something else woke the loop.
+  fn turn_deadline(&self) -> Option<Instant> {
+    (self.quit
+      || self.compositor.shutdown_requested()
+      || self.compositor.has_pending_events())
+    .then(Instant::now)
   }
 
   /// Sets the output to a `width` by `height` pixel display, in logical

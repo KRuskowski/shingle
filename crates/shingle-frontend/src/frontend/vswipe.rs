@@ -193,6 +193,16 @@ impl Frontend {
     }
   }
 
+  /// When [`Frontend::finish_vswipe`] ends the swipe, for the loop's
+  /// sleep ([`Frontend::next_deadline`]).
+  pub(super) fn vswipe_deadline(&self) -> Option<Instant> {
+    self
+      .vswipe
+      .as_ref()
+      .filter(|state| state.active)
+      .and_then(|state| state.swipe.finish_time())
+  }
+
   /// Drops vswipe's swipe without switching the workspace, as Wayfire's
   /// `finalize_and_exit` does when the plugin is cancelled.
   pub(super) fn cancel_vswipe(&mut self) {
