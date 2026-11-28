@@ -429,8 +429,13 @@ mod tests {
         .iter()
         .map(|command| command.command.as_str())
         .collect::<Vec<_>>();
-      // Only super+s is added, which these files leave free.
-      assert_eq!(commands, ["grim", "shingle-shot"], "{ini}");
+      // Only super+s and Ctrl+Alt+Delete running the power menu are
+      // added, which these files leave free.
+      assert_eq!(
+        commands,
+        ["grim", "shingle-shot", "shingle-launcher --power"],
+        "{ini}"
+      );
     }
   }
 }

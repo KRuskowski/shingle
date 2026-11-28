@@ -350,10 +350,16 @@ mod tests {
       .iter()
       .map(|command| command.command.as_str())
       .collect::<Vec<_>>();
-    // Print and super+s running shingle-shot are Shingle extras.
+    // Print and super+s running shingle-shot and Ctrl+Alt+Delete running
+    // the power menu are Shingle extras.
     assert_eq!(
       commands,
-      ["shingle-launcher", "shingle-shot", "shingle-shot"]
+      [
+        "shingle-launcher",
+        "shingle-shot",
+        "shingle-shot",
+        "shingle-launcher --power"
+      ]
     );
   }
 

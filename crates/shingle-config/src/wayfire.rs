@@ -438,6 +438,9 @@ pub(crate) fn parse(
   crate::screenshot::add_print_binding(config);
   // And super+s, for laptops, unless the file binds super+s itself.
   crate::screenshot::add_super_s_binding(config);
+  // Ctrl+Alt+Delete opens the power menu, a Shingle extra too, unless the
+  // file binds it itself (docs/design/power-menu.md, Decision 8).
+  crate::power::add_power_binding(config);
   importer.finish()
 }
 
@@ -1560,7 +1563,16 @@ mod tests {
     assert_eq!(text(&config.keybindings.close), "super+q");
     assert_eq!(text(&config.keybindings.close_alternatives[0]), "alt+f4");
     assert_eq!((config.workspaces.width, config.workspaces.height), (3, 3));
-    assert_eq!(config.commands.len(), 12);
+    // Eleven of the file's, super+s running shingle-shot and
+    // Ctrl+Alt+Delete running the power menu, Shingle extras; the file
+    // binds Print itself.
+    assert_eq!(config.commands.len(), 13);
+    assert!(
+      config
+        .commands
+        .iter()
+        .any(|command| command.command == crate::POWER_COMMAND)
+    );
     let screenshot = config
       .commands
       .iter()
@@ -1783,11 +1795,12 @@ mod tests {
       "command_c = run-c\n",
       "command_orphan = nothing\n",
     ));
-    // The fourth and fifth are Print and super+s running shingle-shot,
-    // Shingle extras.
-    assert_eq!(config.commands.len(), 5);
+    // The fourth and fifth are Print and super+s running shingle-shot and
+    // the sixth Ctrl+Alt+Delete running the power menu, Shingle extras.
+    assert_eq!(config.commands.len(), 6);
     assert_eq!(config.commands[3].command, "shingle-shot");
     assert_eq!(config.commands[4].command, "shingle-shot");
+    assert_eq!(config.commands[5].command, "shingle-launcher --power");
     assert!(config.commands[0].always);
     assert!(config.commands[1].on_release);
     assert_eq!(text(&config.commands[1].binding), "b");

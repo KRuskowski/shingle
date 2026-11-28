@@ -35,6 +35,7 @@ mod lock;
 mod multi_output;
 mod output;
 mod plugins;
+mod power;
 mod screenshot;
 mod view_matcher;
 mod wayfire;
@@ -65,6 +66,10 @@ pub use multi_output::{
 };
 pub use output::{OutputConfig, OutputMode, OutputPosition};
 pub use plugins::PLUGINS;
+pub use power::{
+  POWER_COMMAND, PowerAction, PowerActionConfig, PowerConfig,
+  binds_ctrl_alt_delete,
+};
 pub use screenshot::{
   SCREENSHOT_COMMAND, ScreenshotAction, ScreenshotConfig, ScreenshotTool,
   binds_print,
@@ -261,6 +266,9 @@ pub struct ShingleConfig {
   /// How `shingle-shot` saves and draws; Shingle itself does not read
   /// it.
   pub screenshot: ScreenshotConfig,
+  /// The power menu's actions, for `shingle-launcher --power` and the
+  /// launcher's Session entries; Shingle itself does not read it.
+  pub power: PowerConfig,
   /// The lock screen: what Shingle runs to lock, and `shingle-lock`'s
   /// options on top of the swaylock config, which Shingle itself does
   /// not read.
@@ -329,6 +337,7 @@ impl Default for ShingleConfig {
       input: InputConfig::default(),
       launcher: LauncherConfig::default(),
       screenshot: ScreenshotConfig::default(),
+      power: PowerConfig::default(),
       lock: LockConfig::default(),
       plugins: None,
       wayfire_values: WayfireValues::default(),
@@ -593,6 +602,7 @@ impl ShingleConfig {
     self.wsets.validate()?;
     self.launcher.validate()?;
     self.screenshot.validate()?;
+    self.power.validate()?;
     input_devices::validate(&self.input_devices)?;
     if self.behavior.max_buffer_size == 0 {
       return Err(ConfigError::Invalid(

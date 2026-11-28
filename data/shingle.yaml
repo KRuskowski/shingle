@@ -318,6 +318,10 @@ commands:
   # Print Screen key of PC keyboards (evdev KEY_SYSRQ).
   - binding: sysrq
     command: shingle-shot
+  # The power menu: lock, log out, suspend, restart and shut down; log
+  # out, restart and shut down ask once more. Pressing it again closes it.
+  - binding: ctrl+alt+delete
+    command: shingle-launcher --power
 
 # How shingle-launcher looks; Shingle itself does not read this. style is
 # minimal (white outlines and text over a blurred, slightly darkened
@@ -361,6 +365,21 @@ screenshot:
     - [1.0, 1.0, 1.0, 1.0]
     - [0.0, 0.0, 0.0, 1.0]
   dim: 0.45
+
+# The power menu (shingle-launcher --power, and the launcher's Session
+# entries); Shingle itself does not read this. Each of lock, logout,
+# suspend, restart and shutdown takes a label (empty keeps its own), a
+# command run instead of its own (empty keeps lock.command, Shingle's
+# shingle/quit or loginctl terminate-session, and systemctl suspend,
+# reboot or poweroff) and hidden. confirm_seconds is how long log out,
+# restart and shut down wait for their second press.
+power:
+  confirm_seconds: 4
+  lock: {label: "", command: "", hidden: false}
+  logout: {label: "", command: "", hidden: false}
+  suspend: {label: "", command: "", hidden: false}
+  restart: {label: "", command: "", hidden: false}
+  shutdown: {label: "", command: "", hidden: false}
 
 # The lock screen. The lock binding and lock_seconds run command (with
 # SHINGLE_LOCK overriding it). shingle-lock reads the swaylock config
