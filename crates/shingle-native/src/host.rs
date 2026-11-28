@@ -9,7 +9,9 @@
 //! output that wants one and whose display is ready for it.
 //! [`Backend::run`] repeats that, sleeping in `poll(2)` on the seat,
 //! libinput, DRM and compositor descriptors in between, until the frontend
-//! asks to exit, and then saves the session and closes every device.
+//! asks to exit, and then saves the session and closes every device. The
+//! sleep ends at the next deadline (`Backend::timeout`) and otherwise
+//! after [`MAX_SLEEP`]: no fixed tick wakes an idle loop.
 //!
 //! Before an output's frame, its scanout is moved to zero-copy if that was
 //! not tried for its mode yet, or back to copy scanout if the renderer
@@ -65,7 +67,7 @@ use shingle::{
   OutputKind, OutputRequest,
 };
 use shingle_frontend::{
-  CursorPlane, Frontend,
+  CursorPlane, Frontend, MAX_SLEEP,
   host::{Host, InputEvent},
   keyboard::Leds,
 };
@@ -83,10 +85,6 @@ use crate::{
   session::{SeatEvent, Session},
   udev::{Added, DeviceRegistry, input_kind},
 };
-
-/// How long the loop sleeps at most, for the frontend's config reload,
-/// drag and gesture timers and child reaping, as nested does.
-const TICK: Duration = Duration::from_millis(16);
 
 /// What the frontend asks of the native host during one call, carried out
 /// by the [`Backend`] afterwards.
@@ -321,6 +319,9 @@ impl<S: Session, I: InputSource> Backend<S, I> {
     self.update_dpms();
     self.update_leds();
     self.render_if_wanted(now);
+    // What the frame sent, such as capture answers, reaches the clients
+    // before the loop sleeps, which may be for long.
+    self.frontend.compositor_mut().flush_clients();
     !self.host.exit
   }
 
@@ -357,12 +358,15 @@ impl<S: Session, I: InputSource> Backend<S, I> {
     drop(frontend);
   }
 
-  /// How long the loop may sleep after a turn at `now`: until key repeat,
-  /// the page-flip timeout, at once if a frame is wanted and the display
-  /// is ready, or [`TICK`]. Completed flips wake the loop through the DRM
-  /// descriptor.
-  fn timeout(&self, now: Instant) -> Duration {
-    let mut wake = now + TICK;
+  /// How long the loop may sleep after a turn at `now`: until the
+  /// frontend's next deadline (key repeat, timers, the compositor's own
+  /// deadlines), the page-flip timeout, at once if a frame is wanted and
+  /// the display is ready, and otherwise [`MAX_SLEEP`]. There is no fixed
+  /// tick: completed flips, input, the seat, hotplug, clients, IPC,
+  /// signals and children wake the loop through their descriptors
+  /// (docs/design/native-backend.md, "Sleeping when idle").
+  pub(crate) fn timeout(&self, now: Instant) -> Duration {
+    let mut wake = now + MAX_SLEEP;
     if let Some(deadline) = self.frontend.next_deadline() {
       wake = wake.min(deadline);
     }

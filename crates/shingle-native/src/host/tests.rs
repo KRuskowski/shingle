@@ -1962,3 +1962,106 @@ fn zero_copy_frames_hand_their_fence_to_the_plane_until_it_refuses() {
   let refused = fixture.card.borrow().commits[commits - 1].2;
   assert!(refused, "the last frame was not refused: no fence tried");
 }
+
+/// Steps until no frame is wanted and no flip is pending, completing
+/// every flip.
+fn settle(fixture: &mut Fixture) {
+  for sequence in 1..20 {
+    if fixture.flip_pending() {
+      fixture.flip(Duration::from_secs(u64::from(sequence)), sequence);
+    } else {
+      fixture.step();
+    }
+    if !fixture.flip_pending() && fixture.backend.host.redraw.is_empty() {
+      return;
+    }
+  }
+  panic!("the loop did not settle");
+}
+
+// Sleeping when idle: with nothing on screen changing, the loop computes
+// no wake-up before the safety cap, where it used to wake every 16 ms.
+#[test]
+fn an_idle_loop_sleeps_until_the_safety_cap() {
+  let mut fixture = Fixture::new();
+  fixture.add(device("event1", KEYBOARD, 0));
+  settle(&mut fixture);
+  for _ in 0..3 {
+    fixture.step();
+    let now = Instant::now();
+    assert_eq!(fixture.backend.timeout(now), shingle_frontend::MAX_SLEEP);
+  }
+  // Only the removal of the default output's retired global, 5 s after
+  // the monitor took its place, may still be due, after the cap.
+  let later = Instant::now() + shingle_frontend::MAX_SLEEP;
+  assert!(
+    fixture
+      .backend
+      .frontend()
+      .next_deadline()
+      .is_none_or(|due| due >= later)
+  );
+}
+
+// Key repeat has no tick to ride on: the loop sleeps until the repeat.
+#[test]
+fn a_held_key_wakes_the_loop_for_its_repeat() {
+  let mut config = test_config();
+  config.input.repeat_delay = 200;
+  config.input.repeat_rate = 25;
+  let mut fixture = Fixture::with_config(config);
+  fixture.add(device("event1", KEYBOARD, 0));
+  settle(&mut fixture);
+  fixture.received();
+  fixture.key("event1", KEY_A, true);
+  let pressed = Instant::now();
+  let timeout = fixture.backend.timeout(pressed);
+  assert!(timeout <= Duration::from_millis(200), "{timeout:?}");
+  assert!(timeout > Duration::from_millis(100), "{timeout:?}");
+  std::thread::sleep(timeout);
+  fixture.step();
+  let repeats = fixture
+    .received()
+    .into_iter()
+    .filter(|input| {
+      matches!(input, Input::Key { key, pressed: true, .. }
+      if *key == KEY_A)
+    })
+    .count();
+  assert!(repeats >= 1, "the repeat came on time");
+  fixture.key("event1", KEY_A, false);
+}
+
+// A pending flip that never completes still ends the sleep at its
+// timeout.
+#[test]
+fn a_pending_flip_bounds_the_sleep_by_its_timeout() {
+  let fixture = Fixture::new();
+  assert!(fixture.flip_pending());
+  let timeout = fixture.backend.timeout(fixture.now);
+  assert!(timeout <= Duration::from_secs(1), "{timeout:?}");
+}
+
+// The DPMS timeout comes from the compositor's deadline, not a tick: the
+// loop sleeps until it and turns the output off in that turn.
+#[test]
+fn the_dpms_timeout_wakes_the_loop_on_time() {
+  let mut config = test_config();
+  config.idle.dpms_seconds = Some(1);
+  let mut fixture = Fixture::with_config(config);
+  settle(&mut fixture);
+  let now = Instant::now();
+  let timeout = fixture.backend.timeout(now);
+  assert!(timeout <= Duration::from_secs(1), "{timeout:?}");
+  assert!(timeout > Duration::from_millis(500), "{timeout:?}");
+  assert!(fixture.backend.display().dpms_on());
+  std::thread::sleep(timeout);
+  fixture.now = Instant::now();
+  for _ in 0..3 {
+    fixture.step();
+  }
+  assert!(
+    !fixture.backend.display().dpms_on(),
+    "DPMS went off on time"
+  );
+}
