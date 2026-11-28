@@ -44,6 +44,7 @@ use calloop::{
 use calloop_wayland_source::WaylandSource;
 use shingle_auth::{Authenticator, Password, ZeroOnFree};
 use shingle_config::LockStyle;
+use shingle_screenshot::pick_capture;
 use shm::{BufferData, ShmBuffer};
 use thiserror::Error;
 use wayland_client::{
@@ -185,45 +186,6 @@ struct Capture {
   /// Its size in pixels.
   size: (u32, u32),
   image: Image,
-}
-
-/// Which of `captures`, as (global, name, size), an output shows: its
-/// own, by `global` or else by `name` (an output turned off and on
-/// again comes back under a new global), otherwise the capture whose
-/// aspect ratio is closest to `size`'s, the larger on a tie, then the
-/// first. `None` without captures.
-fn pick_capture(
-  captures: &[(u32, Option<&str>, (u32, u32))],
-  global: u32,
-  name: Option<&str>,
-  size: (u32, u32),
-) -> Option<usize> {
-  if let Some(own) = captures.iter().position(|capture| capture.0 == global) {
-    return Some(own);
-  }
-  if let Some(name) = name
-    && let Some(same) =
-      captures.iter().position(|capture| capture.1 == Some(name))
-  {
-    return Some(same);
-  }
-  let aspect = |(width, height): (u32, u32)| {
-    (f64::from(width.max(1)) / f64::from(height.max(1))).ln()
-  };
-  let wanted = aspect(size);
-  let mut best: Option<(usize, f64, u64)> = None;
-  for (index, (_, _, size)) in captures.iter().enumerate() {
-    let distance = (aspect(*size) - wanted).abs();
-    let area = u64::from(size.0) * u64::from(size.1);
-    let better = best.is_none_or(|(_, best_distance, best_area)| {
-      distance < best_distance - 1e-9
-        || (distance <= best_distance + 1e-9 && area > best_area)
-    });
-    if better {
-      best = Some((index, distance, area));
-    }
-  }
-  best.map(|(index, _, _)| index)
 }
 
 struct LockOutput {

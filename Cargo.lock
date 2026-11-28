@@ -3266,6 +3266,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "shingle-config",
+ "shingle-screenshot",
  "shingle-session",
  "tempfile",
  "tiny-skia",
@@ -3291,6 +3292,7 @@ dependencies = [
  "shingle-auth",
  "shingle-config",
  "shingle-render",
+ "shingle-screenshot",
  "tempfile",
  "thiserror 2.0.21",
  "wayland-client",
@@ -3359,6 +3361,15 @@ dependencies = [
  "shingle-frontend",
  "thiserror 2.0.21",
  "wgpu 30.0.2",
+]
+
+[[package]]
+name = "shingle-screenshot"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "wayland-client",
+ "wayland-protocols-wlr 0.3.12",
 ]
 
 [[package]]
