@@ -310,10 +310,15 @@ commands:
   - binding: super+space
     command: shingle-launcher
 
-# How shingle-launcher looks; Shingle itself does not read this. Colours
-# are [r, g, b, a] in 0-1. renderer: auto draws on lavapipe when it is
+# How shingle-launcher looks; Shingle itself does not read this. style is
+# minimal (white outlines and text over a blurred, slightly darkened
+# capture of the output; blur: false shows a dark veil instead) or classic
+# (the opaque panel of colors). Colours are [r, g, b, a] in 0-1 and apply
+# to the classic style. renderer: auto draws on lavapipe when it is
 # installed, which starts faster than a GPU; hardware or software force one.
 launcher:
+  style: minimal
+  blur: true
   width: 760
   height: 480
   font_size: 16

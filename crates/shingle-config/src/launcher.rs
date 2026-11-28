@@ -48,6 +48,46 @@ impl std::str::FromStr for LauncherRenderer {
   }
 }
 
+/// How the launcher looks (`launcher.style`).
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LauncherStyle {
+  /// shingle-lock's minimal look: a blurred, slightly darkened capture of
+  /// the output behind slim white outlines and white text; `colors` do
+  /// not apply.
+  #[default]
+  Minimal,
+  /// The opaque slate panel of `colors` over a translucent backdrop, as
+  /// before the minimal style.
+  Classic,
+}
+
+impl LauncherStyle {
+  /// The name the config uses: `minimal` or `classic`.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Minimal => "minimal",
+      Self::Classic => "classic",
+    }
+  }
+}
+
+impl std::str::FromStr for LauncherStyle {
+  type Err = ConfigError;
+
+  fn from_str(text: &str) -> Result<Self, ConfigError> {
+    match text.trim() {
+      "minimal" => Ok(Self::Minimal),
+      "classic" => Ok(Self::Classic),
+      other => Err(ConfigError::Invalid(format!(
+        "launcher.style must be minimal or classic, not {other:?}"
+      ))),
+    }
+  }
+}
+
 /// The launcher's colours, `[r, g, b, a]` in 0–1 like every colour of the
 /// config.
 #[derive(Clone, Debug, Deserialize, PartialEq, serde::Serialize)]
@@ -87,6 +127,12 @@ impl Default for LauncherColors {
 #[derive(Clone, Debug, Deserialize, PartialEq, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
+  /// The look; default `minimal`, `classic` for the slate panel.
+  pub style: LauncherStyle,
+  /// In the minimal style, whether the backdrop is a blurred capture of
+  /// the output; default true. Without it, or without a compositor that
+  /// offers wlr-screencopy, the backdrop is a dark translucent veil.
+  pub blur: bool,
   /// The panel's width in logical pixels; 200–4000; default 760. It
   /// shrinks to fit a smaller output.
   pub width: u32,
@@ -105,13 +151,15 @@ pub struct LauncherConfig {
   /// `hicolor`; empty (the default) uses the desktop's: KDE's
   /// `kdeglobals`, else GTK's `settings.ini`.
   pub icon_theme: String,
-  /// Colours.
+  /// The colours of the classic style.
   pub colors: LauncherColors,
 }
 
 impl Default for LauncherConfig {
   fn default() -> Self {
     Self {
+      style: LauncherStyle::Minimal,
+      blur: true,
       width: 760,
       height: 480,
       font_size: 16.0,
@@ -231,6 +279,30 @@ mod tests {
       .find(|command| command.command == "shingle-launcher")
       .expect("a launcher binding");
     assert_eq!(String::from(launcher.binding.clone()), "super+space");
+  }
+
+  #[test]
+  fn the_style_defaults_to_minimal_and_classic_keeps_the_old_look() {
+    assert_eq!(LauncherConfig::default().style, LauncherStyle::Minimal);
+    assert!(LauncherConfig::default().blur);
+    let (config, _) = ShingleConfig::parse_with_warnings(
+      "launcher:\n  style: classic\n  blur: false\n",
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert_eq!(config.launcher.style, LauncherStyle::Classic);
+    assert!(!config.launcher.blur);
+    for style in [LauncherStyle::Minimal, LauncherStyle::Classic] {
+      assert_eq!(style.as_str().parse::<LauncherStyle>().ok(), Some(style));
+    }
+    assert!("swaylock".parse::<LauncherStyle>().is_err());
+    assert!(
+      ShingleConfig::parse_with_warnings(
+        "launcher:\n  style: fancy\n",
+        ConfigFormat::Yaml
+      )
+      .is_err()
+    );
   }
 
   #[test]

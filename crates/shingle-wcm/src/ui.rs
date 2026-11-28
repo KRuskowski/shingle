@@ -1111,6 +1111,16 @@ fn launcher_page(config: &ShingleConfig) -> Vec<Widget> {
   let mut page = vec![
     heading("Application launcher (shingle-launcher)"),
     text_row(
+      "Style (minimal or classic)",
+      "launcher_style",
+      launcher.style.as_str().to_owned(),
+    ),
+    checkbox_row(
+      "launcher_blur",
+      "Minimal style: blur the output behind the launcher",
+      launcher.blur,
+    ),
+    text_row(
       "Panel width (logical pixels)",
       "launcher_width",
       launcher.width.to_string(),
@@ -1140,7 +1150,7 @@ fn launcher_page(config: &ShingleConfig) -> Vec<Widget> {
       "launcher_terminal",
       launcher.terminal.clone(),
     ),
-    heading("Launcher colours (R G B A, 0 to 1)"),
+    heading("Classic style colours (R G B A, 0 to 1)"),
   ];
   page.extend(launcher_colors(&launcher.colors).into_iter().map(
     |(id, title, value)| {
@@ -1488,6 +1498,7 @@ mod tests {
     config.launcher.renderer = shingle_config::LauncherRenderer::Hardware;
     config.launcher.colors.accent = [1.0, 0.5, 0.0, 1.0];
     let value = |id: &str| text_value(&config, Page::Launcher, id);
+    assert_eq!(value("launcher_style"), "minimal");
     assert_eq!(value("launcher_width"), "900");
     assert_eq!(value("launcher_font_size"), "16");
     assert_eq!(value("launcher_icon_theme"), "breeze");

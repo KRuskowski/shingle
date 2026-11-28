@@ -704,6 +704,11 @@ impl Editor {
           .parse()
           .map_err(|error: shingle_config::ConfigError| error.to_string())?;
         let terminal = self.text("launcher_terminal")?;
+        let style = self
+          .text("launcher_style")?
+          .parse()
+          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
+        let blur = self.checkbox("launcher_blur")?;
         for (id, _, _) in ui::launcher_colors(&colors.clone()) {
           let value = shingle_config::parse_color(
             &self.text(&format!("launcher_color_{id}"))?,
@@ -718,6 +723,8 @@ impl Editor {
         launcher.icon_theme = icon_theme;
         launcher.renderer = renderer;
         launcher.terminal = terminal;
+        launcher.style = style;
+        launcher.blur = blur;
         launcher.colors = colors;
       }
     }
@@ -898,6 +905,11 @@ mod tests {
     type_into(&mut editor, "launcher_icon_theme", " Papirus ");
     type_into(&mut editor, "launcher_renderer", "software");
     type_into(&mut editor, "launcher_terminal", "foot");
+    type_into(&mut editor, "launcher_style", " classic ");
+    match find_widget_mut(&mut editor.ui, "launcher_blur") {
+      Some(Widget::Checkbox { checked, .. }) => *checked = false,
+      _ => panic!("no blur checkbox"),
+    }
     type_into(&mut editor, "launcher_color_accent", "#ff8000");
     type_into(&mut editor, "launcher_color_panel", "0.1 0.2 0.3 1");
     assert_eq!(editor.sync_page(), Ok(()));
@@ -910,6 +922,8 @@ mod tests {
       shingle_config::LauncherRenderer::Software
     );
     assert_eq!(launcher.terminal, "foot");
+    assert_eq!(launcher.style, shingle_config::LauncherStyle::Classic);
+    assert!(!launcher.blur);
     assert_eq!(launcher.colors.accent[0], 1.0);
     assert_eq!(launcher.colors.panel, [0.1, 0.2, 0.3, 1.0]);
     assert_eq!(launcher.colors.text, [0.92, 0.93, 0.95, 1.0]);
@@ -917,6 +931,9 @@ mod tests {
     type_into(&mut editor, "launcher_renderer", "gpu");
     assert!(editor.sync_page().is_err());
     type_into(&mut editor, "launcher_renderer", "auto");
+    type_into(&mut editor, "launcher_style", "fancy");
+    assert!(editor.sync_page().unwrap_err().contains("launcher.style"));
+    type_into(&mut editor, "launcher_style", "minimal");
     type_into(&mut editor, "launcher_width", "10");
     assert!(editor.sync_page().unwrap_err().contains("launcher.width"));
   }

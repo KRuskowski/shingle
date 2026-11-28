@@ -46,7 +46,9 @@ pub use input_devices::{
   DEVICE_OPTIONS, InputDeviceConfig, UDEV_PROPERTIES, matching_device,
   parse_calibration,
 };
-pub use launcher::{LauncherColors, LauncherConfig, LauncherRenderer};
+pub use launcher::{
+  LauncherColors, LauncherConfig, LauncherRenderer, LauncherStyle,
+};
 pub use layout::{
   LayoutOutput, closest_point, disjoint, layout, layout_warnings, logical_size,
   output_in_direction, output_relative, overlapping,
