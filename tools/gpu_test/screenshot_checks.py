@@ -40,7 +40,6 @@ import signal
 import statistics
 import struct
 import subprocess
-import time
 import zlib
 
 import checks
@@ -494,8 +493,10 @@ def _annotate(results, shingle, binary, directory, log, geometry, captures):
     save_png(captures, annotated, 'screenshot-annotated')
     toolbar = (redone or {}).get('toolbar') or {}
     bar = toolbar.get('rect')
-    bar_pixel = annotated.pixel(bar['x'] + 4, bar['y'] + bar['height'] // 2) if (
-        annotated and bar) else None
+    bar_pixel = None
+    if annotated and bar:
+      bar_pixel = annotated.pixel(bar['x'] + 4,
+                                  bar['y'] + bar['height'] // 2)
     inside = annotated.pixel(left + side_x // 2, top + side_y // 8) if (
         annotated) else None
     results.check(
