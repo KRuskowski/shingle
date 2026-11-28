@@ -650,6 +650,14 @@ impl ShingleConfig {
         "expo.inactive_brightness must be between 0 and 1".into(),
       ));
     }
+    if !self.expo.float.intensity.is_finite()
+      || !(0.0..=ExpoFloatConfig::MAX_INTENSITY)
+        .contains(&self.expo.float.intensity)
+    {
+      return Err(ConfigError::Invalid(
+        "expo.float.intensity must be between 0 and 4".into(),
+      ));
+    }
     if self.expo.background.iter().any(|component| {
       !component.is_finite() || !(0.0..=1.0).contains(component)
     }) {
@@ -1481,6 +1489,43 @@ pub struct ExpoConfig {
   pub transition_length_ms: u64,
   /// Direct workspace selection shortcuts; workspace numbers start at one.
   pub workspace_bindings: Vec<ExpoWorkspaceBinding>,
+  /// The slow 3D float of the workspace cells while Expo is open, a
+  /// Shingle extra; `[expo] float_enabled` and `float_intensity` in a
+  /// Wayfire file.
+  pub float: ExpoFloatConfig,
+}
+
+/// How Expo's workspace cells float: each cell tilts by a degree or two
+/// and moves a few pixels in depth on its own slow phase, settling flat
+/// at the start and end of the zooms. Wayfire's expo has no such motion.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExpoFloatConfig {
+  /// Whether the cells float; on by default.
+  pub enabled: bool,
+  /// Scales the tilt and depth: 1 is the default motion, 0 none, at most
+  /// [`ExpoFloatConfig::MAX_INTENSITY`].
+  pub intensity: f32,
+}
+
+impl Default for ExpoFloatConfig {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      intensity: 1.0,
+    }
+  }
+}
+
+impl ExpoFloatConfig {
+  /// The largest [`ExpoFloatConfig::intensity`] accepted.
+  pub const MAX_INTENSITY: f32 = 4.0;
+
+  /// The factor the motion is drawn with: the intensity, or 0 when the
+  /// float is off.
+  pub fn amount(&self) -> f32 {
+    if self.enabled { self.intensity } else { 0.0 }
+  }
 }
 
 /// A binding that, while Expo is open, selects a workspace and exits Expo. From
@@ -1506,6 +1551,7 @@ impl Default for ExpoConfig {
       inactive_brightness: 0.7,
       transition_length_ms: 200,
       workspace_bindings: Vec::new(),
+      float: ExpoFloatConfig::default(),
     }
   }
 }
@@ -3321,10 +3367,15 @@ mod tests {
         "keyboard_interaction = false\n",
         "inactive_brightness = 0.6\n",
         "select_workspace_2 = <super> KEY_2\n",
+        "float_enabled = false\n",
+        "float_intensity = 0.5\n",
       ),
       ConfigFormat::Wayfire,
     )
     .unwrap();
+    assert!(!wayfire.expo.float.enabled);
+    assert_eq!(wayfire.expo.float.intensity, 0.5);
+    assert_eq!(wayfire.expo.float.amount(), 0.0);
     assert_eq!(wayfire.keybindings.expo_toggle.key, "e");
     assert_eq!(wayfire.expo.background[3], 128.0 / 255.0);
     assert_eq!(wayfire.expo.duration_ms, 300);
@@ -3361,7 +3412,22 @@ mod tests {
     assert_eq!(i3.expo.workspace_bindings[0].workspace, 2);
     assert_eq!(i3.expo.workspace_bindings[0].binding.key, "2");
 
+    // The float is on by default, also under a Wayfire file without it.
+    let plain = ShingleConfig::parse("[expo]\n", ConfigFormat::Wayfire)
+      .expect("an empty [expo]");
+    assert!(plain.expo.float.enabled);
+    assert_eq!(plain.expo.float.amount(), 1.0);
+    let yaml = ShingleConfig::parse(
+      "expo:\n  float:\n    enabled: true\n    intensity: 2.5\n",
+      ConfigFormat::Yaml,
+    )
+    .expect("a float");
+    assert_eq!(yaml.expo.float.amount(), 2.5);
+
     for yaml in [
+      "expo:\n  float:\n    intensity: 4.5\n",
+      "expo:\n  float:\n    intensity: -1\n",
+      "expo:\n  float:\n    speed: 2\n",
       "expo:\n  inactive_brightness: 1.1\n",
       "expo:\n  inactive_brightness: nan\n",
       "expo:\n  background: [0, 0, 0, 2]\n",

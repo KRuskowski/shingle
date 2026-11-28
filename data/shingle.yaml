@@ -119,6 +119,10 @@ expo:
   inactive_brightness: 0.7
   transition_length_ms: 200
   workspace_bindings: []
+  # Shingle's own slow 3D float of the cells; Wayfire has none.
+  float:
+    enabled: true
+    intensity: 1.0
 
 animate:
   enabled_for: type equals "toplevel"

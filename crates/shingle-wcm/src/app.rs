@@ -500,6 +500,9 @@ impl Editor {
           self.checkbox("expo_keyboard_interaction")?;
         self.config.expo.inactive_brightness =
           self.number("expo_inactive_brightness")?;
+        self.config.expo.float.enabled = self.checkbox("expo_float_enabled")?;
+        self.config.expo.float.intensity =
+          self.number("expo_float_intensity")?;
         self.config.expo.workspace_bindings = self
           .text("expo_workspace_bindings")?
           .split(',')

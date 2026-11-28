@@ -761,6 +761,11 @@ fn apply(
     ("expo", "inactive_brightness") => {
       config.expo.inactive_brightness = number(value)?;
     }
+    // Shingle's own: Wayfire's expo has no float.
+    ("expo", "float_enabled") => config.expo.float.enabled = boolean(value)?,
+    ("expo", "float_intensity") => {
+      config.expo.float.intensity = number(value)?;
+    }
     ("input-method-v1", "enable_text_input_v3") => {
       config.input.enable_text_input_v3 = boolean(value)?
     }

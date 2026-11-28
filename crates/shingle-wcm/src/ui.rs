@@ -463,6 +463,16 @@ pub fn build(model: &UiModel<'_>) -> Widget {
         "expo_inactive_brightness",
         config.expo.inactive_brightness.to_string(),
       ),
+      checkbox_row(
+        "expo_float_enabled",
+        "Float the workspaces slightly in 3D while open",
+        config.expo.float.enabled,
+      ),
+      text_row(
+        "Float intensity (0.0 to 4.0; 1 is subtle)",
+        "expo_float_intensity",
+        config.expo.float.intensity.to_string(),
+      ),
       text_row(
         "Direct selection (workspace=binding, comma-separated)",
         "expo_workspace_bindings",
