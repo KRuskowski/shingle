@@ -93,10 +93,11 @@ pub enum Page {
   Input,
   IdleSession,
   Launcher,
+  Screenshot,
 }
 
 impl Page {
-  const ALL: [Self; 8] = [
+  const ALL: [Self; 9] = [
     Self::General,
     Self::Tiling,
     Self::Keybindings,
@@ -105,6 +106,7 @@ impl Page {
     Self::Input,
     Self::IdleSession,
     Self::Launcher,
+    Self::Screenshot,
   ];
 
   fn title(self) -> &'static str {
@@ -117,6 +119,7 @@ impl Page {
       Self::Input => "Keyboard input",
       Self::IdleSession => "Idle & session",
       Self::Launcher => "Launcher",
+      Self::Screenshot => "Screenshots",
     }
   }
 
@@ -130,6 +133,7 @@ impl Page {
       "input" => Some(Self::Input),
       "idle" => Some(Self::IdleSession),
       "launcher" => Some(Self::Launcher),
+      "screenshot" => Some(Self::Screenshot),
       _ => None,
     }
   }
@@ -146,6 +150,7 @@ impl Page {
         Self::Input => "input",
         Self::IdleSession => "idle",
         Self::Launcher => "launcher",
+        Self::Screenshot => "screenshot",
       }
     )
   }
@@ -1037,6 +1042,7 @@ pub fn build(model: &UiModel<'_>) -> Widget {
       ),
     ],
     Page::Launcher => launcher_page(config),
+    Page::Screenshot => screenshot_page(config),
   };
 
   let mut content_widget =
@@ -1178,6 +1184,60 @@ fn launcher_page(config: &ShingleConfig) -> Vec<Widget> {
     30.0,
   ));
   page
+}
+
+/// The colour presets as the Screenshots page shows them: `R G B A`
+/// each, separated by `;`.
+pub fn screenshot_colors(colors: &[[f64; 4]]) -> String {
+  colors
+    .iter()
+    .map(|colour| colour.map(|component| component.to_string()).join(" "))
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+/// The Screenshots page: shingle-shot's `screenshot` section.
+fn screenshot_page(config: &ShingleConfig) -> Vec<Widget> {
+  let screenshot = &config.screenshot;
+  vec![
+    heading("Screenshot tool (shingle-shot)"),
+    text_row(
+      "Save directory (empty: Pictures/Screenshots)",
+      "screenshot_directory",
+      screenshot.directory.clone(),
+    ),
+    text_row(
+      "Enter does (both, copy or save)",
+      "screenshot_action",
+      screenshot.action.as_str().to_owned(),
+    ),
+    text_row(
+      "First tool (arrow, box, pen, text, ...)",
+      "screenshot_tool",
+      screenshot.tool.as_str().to_owned(),
+    ),
+    text_row(
+      "Stroke width (logical pixels, 1 to 32)",
+      "screenshot_width",
+      screenshot.width.to_string(),
+    ),
+    text_row(
+      "Darkening outside the region (0 to 1)",
+      "screenshot_dim",
+      screenshot.dim.to_string(),
+    ),
+    text_row(
+      "Colours, keys 1 to 9 (R G B A; ...)",
+      "screenshot_colors",
+      screenshot_colors(&screenshot.colors),
+    ),
+    label(
+      "The tool reads this when it starts; no reload is needed.",
+      15.0,
+      700.0,
+      30.0,
+    ),
+  ]
 }
 
 fn binding<'a>(config: &'a ShingleConfig, name: &str) -> &'a Binding {

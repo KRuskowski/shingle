@@ -240,6 +240,7 @@ impl Editor {
             "input" => Page::Input,
             "idle" => Page::IdleSession,
             "launcher" => Page::Launcher,
+            "screenshot" => Page::Screenshot,
             _ => return,
           };
           self.capture.cancel();
@@ -730,6 +731,36 @@ impl Editor {
         launcher.blur = blur;
         launcher.colors = colors;
       }
+      Page::Screenshot => {
+        let directory = self.text("screenshot_directory")?;
+        let action = self
+          .text("screenshot_action")?
+          .parse()
+          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
+        let tool = self
+          .text("screenshot_tool")?
+          .parse()
+          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
+        let width = self.number("screenshot_width")?;
+        let dim = self.number("screenshot_dim")?;
+        let colors = self
+          .text("screenshot_colors")?
+          .split(';')
+          .map(str::trim)
+          .filter(|colour| !colour.is_empty())
+          .map(|colour| {
+            shingle_config::parse_color(colour)
+              .map_err(|error| error.to_string())
+          })
+          .collect::<std::result::Result<Vec<_>, _>>()?;
+        let screenshot = &mut self.config.screenshot;
+        screenshot.directory = directory;
+        screenshot.action = action;
+        screenshot.tool = tool;
+        screenshot.width = width;
+        screenshot.dim = dim;
+        screenshot.colors = colors;
+      }
     }
     self.config.validate().map_err(|error| error.to_string())
   }
@@ -892,6 +923,44 @@ mod tests {
       Some(Widget::TextInput { value: field, .. }) => *field = value.into(),
       _ => panic!("no text input {id}"),
     }
+  }
+
+  #[test]
+  fn the_screenshot_page_edits_the_screenshot_section() {
+    let mut editor = Editor::new(
+      ShingleConfig::default(),
+      "in.yaml".into(),
+      "out.yaml".into(),
+    );
+    editor.handle_action("page:screenshot");
+    assert_eq!(editor.page, Page::Screenshot);
+    type_into(&mut editor, "screenshot_directory", " ~/Shots ");
+    type_into(&mut editor, "screenshot_action", "save");
+    type_into(&mut editor, "screenshot_tool", "pen");
+    type_into(&mut editor, "screenshot_width", "6");
+    type_into(&mut editor, "screenshot_dim", "0.3");
+    type_into(&mut editor, "screenshot_colors", "#ff0000; 0 0 1 1;");
+    assert_eq!(editor.sync_page(), Ok(()));
+    let screenshot = &editor.config.screenshot;
+    assert_eq!(screenshot.directory, "~/Shots");
+    assert_eq!(screenshot.action, shingle_config::ScreenshotAction::Save);
+    assert_eq!(screenshot.tool, shingle_config::ScreenshotTool::Pen);
+    assert_eq!(screenshot.width, 6.0);
+    assert_eq!(screenshot.dim, 0.3);
+    assert_eq!(
+      screenshot.colors,
+      [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]
+    );
+    type_into(&mut editor, "screenshot_tool", "lasso");
+    assert!(editor.sync_page().is_err());
+    type_into(&mut editor, "screenshot_tool", "box");
+    type_into(&mut editor, "screenshot_colors", "");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("screenshot.colors")
+    );
   }
 
   #[test]
