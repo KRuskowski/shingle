@@ -20,10 +20,11 @@ rescan, an XPM and an SVG of text; and the
 panel at scales 1, 1.25, 1.5 and 2, which must be the output's device
 pixels and match the launcher's own `--screenshot --scale` drawing in
 the capture but for a few glyph edges. The default minimal style runs
-over a `wl_probe --pattern` window: the capture is taken before the
-first frame, the backdrop fades in, the pattern's sharp edges are smooth
-and darkened behind it in `grim`, text and the field's outline are
-white, and `blur: false` shows a dark veil instead; its warm starts are
+over a `wl_probe --pattern` window: the output is captured, the blur
+fades in, and `grim` shows frosted glass: the pattern's sharp edges
+smooth and darkened inside the panel, unchanged outside it; text and the
+field's outline are white, and `blur: false` shows a dark veil inside
+the panel instead; its warm starts are
 timed there and in nested Shingle on lavapipe inside offscreen Shingle.
 Then it checks type-to-launch again under the host's `wayfire`, headless
 in the namespace (wayfire_reference.py), since the launcher is meant to
@@ -323,6 +324,34 @@ def edge_profiles(shot, geometry, panel):
   down = [shot.pixel(column, y)
           for y in range(middle_y - EDGE_SPAN, middle_y + EDGE_SPAN)]
   return across, down
+
+def inner_profiles(shot, geometry, panel):
+  """The pixels of `shot` across the pattern's two edges inside the
+  panel, where it draws nothing but its tint: along a row in its lower
+  part, below the few rows of entries and above the status line, across
+  the vertical edge, and along a column near its right side, right of
+  the names, across the horizontal edge; None when the edges are not
+  inside the panel."""
+  middle_x = geometry['x'] + geometry['width'] // 2
+  middle_y = geometry['y'] + geometry['height'] // 2
+  row = int(panel['y'] + panel['height'] * 0.8)
+  column = int(panel['x'] + panel['width'] - 60)
+  left, top = int(panel['x']), int(panel['y'])
+  right, bottom = left + int(panel['width']), top + int(panel['height'])
+  if not (left < middle_x - EDGE_SPAN and middle_x + EDGE_SPAN < right
+          and top < middle_y - EDGE_SPAN and middle_y + EDGE_SPAN < row
+          and row < bottom):
+    return None
+  across = [shot.pixel(x, row)
+            for x in range(middle_x - EDGE_SPAN, middle_x + EDGE_SPAN)]
+  down = [shot.pixel(column, y)
+          for y in range(middle_y - EDGE_SPAN, middle_y + EDGE_SPAN)]
+  return across, down
+
+def near(first, second, tolerance=2):
+  """Whether two pixels differ by at most `tolerance` in each channel."""
+  return (first is not None and second is not None
+          and all(abs(a - b) <= tolerance for a, b in zip(first, second)))
 
 def bright_pixels(shot, rect, level=WHITE):
   """How many pixels of the trace rectangle `rect` in `shot` are white:
@@ -795,9 +824,10 @@ def _pattern_scene(shingle, wl_probe, name):
   return probe, (view or {}).get('geometry')
 
 def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
-  """The default minimal style over a sharp pattern: the capture before
-  the first frame, the fade, a smooth and darkened backdrop in `grim`,
-  white text and outline, and its warm starts."""
+  """The default minimal style over a sharp pattern: the capture, the
+  fade, frosted glass in `grim` (the pattern blurred and darkened inside
+  the panel, unchanged and sharp outside it), white text and outline,
+  and its warm starts."""
   shingle = checks.Shingle(binary, 'launcher-minimal',
                            launcher_config('minimal'))
   config_path = os.path.join(shingle.directory, 'shingle.yaml')
@@ -807,6 +837,7 @@ def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
     shingle.call('stipc/move_cursor', {'x': 0, 'y': 0})
     probe, geometry = _pattern_scene(shingle, wl_probe, 'minimal-pattern')
     sharp = None
+    before = None
     if geometry:
       # Where the panel will be, roughly: the middle half.
       middle = {'x': geometry['width'] // 4, 'y': geometry['height'] // 4}
@@ -818,6 +849,8 @@ def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
       plain = captures.settled(
           shingle, lambda shot: min(edges(shot) or [0]) > 200)
       sharp = edges(plain) if plain else None
+      before = plain.pixel(geometry['x'] + 20, geometry['y'] + 20) if (
+          plain) else None
     launcher = Launcher(shingle, launcher_binary, fixture, config_path)
     first = launcher.wait_frame(lambda frame: True, timeout=20)
     blurred = launcher.wait_frame(faded_in, timeout=10)
@@ -845,33 +878,48 @@ def _minimal(results, binary, launcher_binary, wl_probe, fixture, captures):
     if blurred is None or geometry is None:
       return
     panel = blurred['panel']
-    measured = [None]
+    measured = [None, None]
 
-    def smooth(shot):
-      profiles = edge_profiles(shot, geometry, panel)
-      measured[0] = [steepest(profile) for profile in profiles] if (
-          profiles) else None
-      return measured[0] is not None and max(measured[0]) <= SMOOTH_STEP
-    shot = captures.settled(shingle, smooth, stable=True)
+    def frosted(shot):
+      inside = inner_profiles(shot, geometry, panel)
+      outside = edge_profiles(shot, geometry, panel)
+      measured[0] = [steepest(profile) for profile in inside] if (
+          inside) else None
+      measured[1] = [steepest(profile) for profile in outside] if (
+          outside) else None
+      return (measured[0] is not None and max(measured[0]) <= SMOOTH_STEP
+              and measured[1] is not None and min(measured[1]) > 200)
+    shot = captures.settled(shingle, frosted, stable=True)
     corner = shot.pixel(geometry['x'] + 20, geometry['y'] + 20) if (
         shot) else None
-    white_corner = shot.pixel(geometry['x'] + geometry['width'] - 20,
-                              geometry['y'] + geometry['height'] - 20) if (
-                                  shot) else None
+    inside = inner_profiles(shot, geometry, panel) if shot else None
+    # Inside the panel, below the horizontal edge: left of the vertical
+    # edge the blurred blue under the tint, right of it the white, both
+    # darkened.
+    blues = inside[0][0] if inside else None
+    whites = inside[0][-1] if inside else None
     results.check(
-        'launcher: minimal: grim shows the pattern blurred behind the '
-        'launcher: its edges, sharp before, change by a few levels a pixel',
+        'launcher: minimal: grim shows frosted glass: inside the panel the '
+        'pattern\'s edges, sharp before, change by a few levels a pixel',
         sharp is not None and min(sharp) > 200 and measured[0] is not None
         and max(measured[0]) <= SMOOTH_STEP,
-        f'steepest step before {sharp}, behind the launcher {measured[0]} '
+        f'steepest step before {sharp}, inside the panel {measured[0]} '
         f'(at most {SMOOTH_STEP})')
     results.check(
-        'launcher: minimal: the blurred backdrop is slightly darkened and '
-        'keeps the colours under it',
-        corner is not None and DIMMED[0] <= corner[0] <= DIMMED[1]
-        and max(corner[1:]) < 60
-        and all(DIMMED[0] <= value <= DIMMED[1] for value in white_corner),
-        f'red corner {corner}, white corner {white_corner}')
+        'launcher: minimal: inside the panel the blur is darkened and keeps '
+        'the colours under it',
+        blues is not None and DIMMED[0] // 2 <= blues[2] < DIMMED[1]
+        and blues[2] > max(blues[:2]) + 40
+        and DIMMED[0] // 2 <= min(whites) and max(whites) < DIMMED[1]
+        and max(whites) - min(whites) < 30,
+        f'left of the edge {blues}, right of it {whites}')
+    results.check(
+        'launcher: minimal: outside the panel the desktop is unchanged and '
+        'sharp',
+        measured[1] is not None and min(measured[1]) > 200
+        and near(corner, before),
+        f'steepest step outside {measured[1]}, red corner {corner} '
+        f'(before {before})')
     save_png(captures, shot, 'launcher-minimal')
     launcher.type('probe')
     typed = launcher.wait_frame(
@@ -917,28 +965,38 @@ def _veil(results, binary, launcher_binary, wl_probe, fixture, captures):
   try:
     shingle.call('stipc/move_cursor', {'x': 0, 'y': 0})
     probe, geometry = _pattern_scene(shingle, wl_probe, 'veil-pattern')
+    plain = captures.settled(
+        shingle, lambda shot: checks.classify(*shot.pixel(
+            geometry['x'] + 20, geometry['y'] + 20)) == 'red') if (
+                geometry) else None
+    before = plain.pixel(geometry['x'] + 20, geometry['y'] + 20) if (
+        plain) else None
     launcher = Launcher(shingle, launcher_binary, fixture, config_path)
     veiled = launcher.wait_frame(
         lambda frame: (frame.get('backdrop') or {}) == {
             'source': 'veil', 'opacity': 1.0}, timeout=20)
-    corner = [None]
+    seen = [None, None]
 
     def dark(shot):
-      # Black at 0.7 over the red, blended in linear light as Shingle
-      # does: 149.
-      corner[0] = shot.pixel(geometry['x'] + 20, geometry['y'] + 20)
-      return corner[0][0] < 160
+      # Inside the panel, in its empty lower part over the blue quadrant:
+      # the veil and the tint over blue, blended in linear light as
+      # Shingle does, about 120; outside it the red as before.
+      panel = veiled['panel']
+      seen[0] = shot.pixel(int(panel['x'] + 40),
+                           int(panel['y'] + panel['height'] * 0.8))
+      seen[1] = shot.pixel(geometry['x'] + 20, geometry['y'] + 20)
+      return seen[0][2] < 170 and near(seen[1], before)
     shot = captures.settled(shingle, dark, stable=True) if (
         veiled and geometry) else None
     results.check(
         'launcher: minimal with blur: false captures nothing and shows a dark '
-        'veil over the output',
+        'veil inside the panel only',
         veiled is not None
         and 'captured' not in [event.get('event')
                                for event in launcher.events()]
         and shot is not None and dark(shot),
         f'backdrop {json.dumps((launcher.frame() or {}).get("backdrop"))}, '
-        f'red corner {corner[0]}')
+        f'inside the panel {seen[0]}, red corner {seen[1]} (before {before})')
     save_png(captures, shot, 'launcher-veil')
     launcher.key('esc')
     launcher.exited()

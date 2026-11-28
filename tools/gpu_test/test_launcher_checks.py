@@ -130,6 +130,20 @@ class LauncherChecksTest(unittest.TestCase):
     self.assertEqual(launcher_checks.struct.unpack('>II', png[16:24]),
                      (4, 4))
 
+  def test_the_panel_inside_is_measured_apart_from_the_outside(self):
+    Capture = launcher_checks.xw.Capture
+    shot = Capture(400, 400, bytes(400 * 400 * 3))
+    geometry = {'x': 0, 'y': 0, 'width': 400, 'height': 400}
+    across, down = launcher_checks.inner_profiles(
+        shot, geometry, {'x': 50, 'y': 50, 'width': 300, 'height': 300})
+    self.assertEqual(len(across), 2 * launcher_checks.EDGE_SPAN)
+    self.assertEqual(len(down), 2 * launcher_checks.EDGE_SPAN)
+    self.assertIsNone(launcher_checks.inner_profiles(
+        shot, geometry, {'x': 180, 'y': 50, 'width': 100, 'height': 300}))
+    self.assertTrue(launcher_checks.near((10, 20, 30), (12, 18, 30)))
+    self.assertFalse(launcher_checks.near((10, 20, 30), (13, 20, 30)))
+    self.assertFalse(launcher_checks.near(None, (1, 2, 3)))
+
   def test_frames_tell_the_backdrop_and_logs_their_lines(self):
     self.assertTrue(launcher_checks.faded_in({'query': ''}))
     self.assertTrue(launcher_checks.faded_in(
