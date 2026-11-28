@@ -559,7 +559,7 @@ pub use ...::wp_presentation_feedback::Kind as PresentationFlags;
 Where the code differs from the plan above, and why:
 
 - **Timestamps.** Instead of a timestamped variant of every entry point (about fourteen methods), one `set_input_time(Option<Duration>)` sets the `CLOCK_MONOTONIC` time used by all seat entry points until it is cleared. The frontend's `handle_input` sets it from `InputEvent::time_usec` and clears it at the end, so bindings and compositor actions triggered by the event share its time. Default input timestamps, frame callback times and relative-pointer `utime` now use `CLOCK_MONOTONIC` instead of the time since startup, so libinput times and the compositor's own share a base, as in Wayfire.
-- **`AsFd`.** The descriptor is calloop's epoll fd, as planned. calloop keeps its timers in the poll timeout, though, so the 50 ms tick that runs idle timeouts and serves IPC (IPC is polled, not event-driven) would never have made that fd readable. The tick is now a timerfd source. A backend polling the fd therefore wakes at least every 50 ms; IPC latency stays up to 50 ms as before.
+- **`AsFd`.** The descriptor is calloop's epoll fd, as planned. calloop keeps its timers in the poll timeout, though, so the 50 ms tick that runs idle timeouts and serves IPC (IPC is polled, not event-driven) would never have made that fd readable. The tick is now a timerfd source. A backend polling the fd therefore wakes at least every 50 ms; IPC latency stays up to 50 ms as before. Superseded on 2026-11-28: IPC sockets are event-loop sources ([status.md](../status.md#ipc-latency)), and the tick became a one-shot timer armed for the compositor's next deadline ([Sleeping when idle](#sleeping-when-idle)).
 - **`OutputInfo`.** No mode list or current-mode index yet, and no core output rename; see [5](#5-outputs).
 - **`frame_presented`.** `frame()` stays for nested and is `frame_presented` with the current time, the `OutputInfo` refresh rate, sequence 0 and no flags. The default 60 Hz refresh is still reported as 16 666 667 ns.
 - **`set_session_active(false)`** also drops seat and STIPC input until the session is active again and makes `frame_presented` a no-op, so pending presentation feedback waits for the first frame after resume instead of being discarded.
@@ -1215,6 +1215,43 @@ The dumps are from Linux 6.0 and 6.18, not the laptops' 6.12, and from other mac
 
 NB-1, NB-2 and NB-5 do not depend on each other and can run in parallel. NB-3 needs NB-1 (render types in the scene), and NB-4 needs NB-2 and NB-3. NB-6 needs NB-4 and NB-5, and NB-7 needs NB-6. NB-8 and NB-9 both need NB-7 but not each other. NB-10 comes last. The DMA-BUF roadmap item (client buffer import) was first planned to start after NB-8, reusing its Vulkan feature setup; its design ([dmabuf.md](dmabuf.md#11-implementation-plan)) turns that round, so the shared setup is its DB-1 and NB-8 builds on it. Multi-output can start after NB-9.
 
+## Sleeping when idle
+
+Measured on the Latitude 5450 on 2026-11-28, native Shingle with nothing on screen changing (0 page flips in 5 s) used about 1.7 s of CPU a minute and made about 64 voluntary context switches a second: the loop woke every 16 ms (`TICK` in `Backend::timeout`), and the compositor's own 50 ms housekeeping timerfd woke it as well. Wayfire sleeps in its event loop until a descriptor or a timer fires. Shingle now does the same: no backend has a fixed tick, every source of work has a descriptor or a deadline, and the longest sleep is a safety cap, `shingle_frontend::MAX_SLEEP` (1 s, crates/shingle-frontend/src/lib.rs).
+
+How each source wakes the loop:
+
+| Source | Wakeup |
+|---|---|
+| Wayland clients, new connections | the display and listening sockets in the compositor's calloop loop, whose epoll fd every backend sleeps on |
+| IPC | the listener and each client socket (`IpcServer::watch`) |
+| SIGINT, SIGTERM | calloop's signalfd |
+| `shingle/quit`, the quit binding, events after the turn drained them | `Frontend::next_deadline` is at once (`turn_deadline`) |
+| idle, lock, DPMS and the lock's start timeouts | `Compositor::next_deadline` → a one-shot timerfd in the loop (`wake::WakeTimer`, crates/shingle/src/wake.rs), armed at the end of each turn; `poll_idle` runs every turn |
+| `ext-idle-notify` timeouts | the same timer (`idle_notify::deadline`) |
+| a retired output global's removal (5 s) | the same timer (`output::retired_deadline`) |
+| the X drop timeout (2 s) | the same timer (`data_device::drop_deadline`) |
+| X events x11rb read ahead while waiting for a reply | the same timer, at once (`Xwm::has_pending_events`) |
+| Xwayland's lazy start, readiness and exit | the display sockets, the readiness pipe and the pidfd, as before |
+| wayfire-shell hotspots | their own one-shot timerfd, as before |
+| child processes (session clients, bindings, IPC `stipc/run`, the Xwayland startup script) | a pidfd per child in the loop (`children::Children`, `Compositor::adopt_child`); without pidfds they are reaped on the next wake |
+| config reload | inotify on the config file's directory and a link's target directory (`ConfigWatcher::notify_fd`, in the loop through `Compositor::watch_fd`), then `Frontend::config_deadline` for the reload delay; without inotify, every wake |
+| key repeat | `KeyRepeat::deadline`, as before |
+| drag-to-edge workspace switch | `Frontend::workspace_switch_deadline` |
+| touch hold-to-move | `GestureState::deadline` |
+| the end of a vswipe slide | `Swipe::finish_time` |
+| IPC outputs' frames, wsets labels, startup fade | as before |
+| frames on the GPU holding client DMA-BUFs | `DmabufTextures::retire_deadline`: at once when finished, every 2 ms while on the GPU (no descriptor announces completion) |
+| animations, captures, the lock and unlock fade | frame requests: native redraws when the CRTC is ready and the page flip's DRM event wakes it; offscreen paces by its timer while a frame is wanted |
+| libinput (taps, debounce), the seat, DRM flips, udev hotplug | their descriptors, as before; libinput's timers are inside its epoll fd |
+| a page flip that never completes | `Display::deadline` (1 s), as before |
+| what a frame sent to clients (captures, buffer releases) | flushed before the native loop sleeps (`Compositor::flush_clients`, which now also sends buffer releases) |
+| modifier-alone binding timeouts, activation tokens, focus timeouts | judged when the next event comes; no timer needed |
+| the session writer | its own thread; nothing in the loop waits for it |
+| nested's host clipboard connection | its descriptor in the loop (`Compositor::watch_fd`), which wakes the waker thread |
+
+Headless reported a frame of each output at its refresh rate whether or not anything wanted one. It now reports frames only while `Compositor::frame_wanted` holds (a shown surface's frame callback, presentation feedback, a FIFO or commit-timing update), as wlroots schedules a headless frame only on request.
+
 ## Decisions
 
 The operator answered the open questions on 2026-11-25:
@@ -1224,3 +1261,4 @@ The operator answered the open questions on 2026-11-25:
 3. **Development headers.** `libinput-dev`, `libseat-dev` and `libpam0g-dev` are installed on the host, so native crates build and unit-test in the normal workspace. They are never run here.
 4. **One binary.** There is a single `shingle` binary that picks its backend the way Wayfire does: nested when `WAYLAND_DISPLAY` (or `DISPLAY`) is set, native from a TTY, and headless with `--headless`, with `--backend nested|native|headless` to override. `shingle-native` and the nested frontend become library crates linked into it, and the separate `shingle-nested` binary is dropped once the switch is in place (NB-6; NB-4 kept the binaries as they were). Session files and docs refer to `shingle` only. Done ahead of NB-6 in `shingle-single-binary`, with native as a stub; the binary is its own package, `shingle-bin` (see [The `shingle` binary](#the-shingle-binary)).
 5. **wgpu `drm` feature.** Removed in NB-1, since Shingle does not use VK_KHR_display. Re-adding it later costs nothing.
+6. **Sleep when idle; no fixed tick** (2026-11-28, `shingle-native-idle`). Every backend sleeps until a descriptor or a deadline, at most `MAX_SLEEP`, 1 s ([Sleeping when idle](#sleeping-when-idle)). The compositor's 50 ms housekeeping tick became a one-shot timerfd armed for `Compositor::next_deadline`, so a backend that sleeps on the compositor's descriptor alone still wakes for the compositor's timeouts. The cap stays as a safety net for what may have no descriptor on a given host (a config directory inotify cannot watch, a kernel without pidfds); it costs one wake a second. Rejected: a longer fixed tick (still wakes for nothing, and adds its period to every timeout), calloop timers (they live in calloop's poll timeout and do not make its epoll fd readable for a backend that polls it), and a SIGCHLD signalfd for children (the signal is lost when a thread that does not block it takes it; pidfds have no such race).
