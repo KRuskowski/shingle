@@ -6,7 +6,10 @@ use shingle::Direction;
 use shingle_core::{Rect, WindowId};
 use shingle_render::{RenderRect, RenderTile};
 
-use crate::animate::Timing;
+use crate::{
+  animate::Timing,
+  expo_float::{Float, contains as rect_contains},
+};
 
 /// Renderer-only state for Wayfire's workspace overview.
 ///
@@ -40,6 +43,9 @@ pub struct ExpoState {
   pub animation_started: Instant,
   /// When the current brightness crossfade started.
   pub selection_started: Instant,
+  /// The cells' slow 3D motion ([`crate::expo_float`]); off unless
+  /// [`ExpoState::with_float`] turns it on.
+  pub float: Float,
   pointer: Option<ExpoPointer>,
 }
 
@@ -78,8 +84,39 @@ impl ExpoState {
       output,
       animation_started: now,
       selection_started: now,
+      float: Float::off(now),
       pointer: None,
     }
+  }
+
+  /// Floats the cells as `config` says, from the zoom out starting now.
+  pub fn with_float(
+    mut self,
+    config: &shingle_config::ExpoFloatConfig,
+  ) -> Self {
+    self.float = Float::new(config, self.animation_started);
+    self
+  }
+
+  /// The cell drawn at (`x`, `y`) and the point of its flat layout drawn
+  /// there: the cells as the zoom places them at `now`, each through its
+  /// float, so a press lands on what is drawn under it.
+  pub fn flat_point(
+    &self,
+    x: f64,
+    y: f64,
+    now: Instant,
+    timing: Timing,
+  ) -> Option<(usize, f64, f64)> {
+    let cells = self.cells_at(now, timing);
+    let projections = self.float.projections(&cells, now, timing);
+    cells.iter().enumerate().find_map(|(index, cell)| {
+      let (x, y) = match projections.get(index).copied().flatten() {
+        Some(projection) => crate::expo_float::unproject(&projection, x, y)?,
+        None => (x, y),
+      };
+      rect_contains(*cell, x, y).then_some((index, x, y))
+    })
   }
 
   /// Selects any visible workspace cell, including one with no windows.
@@ -91,10 +128,7 @@ impl ExpoState {
     now: Instant,
     timing: Timing,
   ) -> bool {
-    let cells = self.cells_at(now, timing);
-    let Some(selected) =
-      cells.iter().position(|cell| rect_contains(*cell, x, y))
-    else {
+    let Some((selected, _, _)) = self.flat_point(x, y, now, timing) else {
       return false;
     };
     self.set_selected(selected, now);
@@ -203,7 +237,9 @@ impl ExpoState {
       self.pointer = None;
       return;
     }
-    let window = self.thumbnail_at(x, y, now, timing);
+    let window = self
+      .flat_point(x, y, now, timing)
+      .and_then(|(_, x, y)| self.thumbnail_at(x, y, now, timing));
     self.pointer = Some(ExpoPointer {
       window,
       start_x: x,
@@ -214,8 +250,8 @@ impl ExpoState {
     });
   }
 
-  /// The window whose thumbnail is drawn at (`x`, `y`): in each cell of a
-  /// workspace it overlaps, the part of it that cell shows.
+  /// The window whose thumbnail is at (`x`, `y`) of the flat layout: in
+  /// each cell of a workspace it overlaps, the part of it that cell shows.
   fn thumbnail_at(
     &self,
     x: f64,
@@ -290,13 +326,6 @@ impl ExpoState {
       }
     })
   }
-}
-
-fn rect_contains(rect: RenderRect, x: f64, y: f64) -> bool {
-  x >= f64::from(rect.x)
-    && y >= f64::from(rect.y)
-    && x < f64::from(rect.x) + f64::from(rect.width)
-    && y < f64::from(rect.y) + f64::from(rect.height)
 }
 
 /// Returns full-sized workspaces arranged around the zoom destination.
@@ -692,6 +721,56 @@ mod tests {
     // Without overlaps, the thumbnail is taken where it is.
     state.overlaps.clear();
     assert_eq!(at(&state, 115.0), Some(window));
+  }
+
+  #[test]
+  fn a_press_on_a_floating_cell_lands_where_it_is_drawn() {
+    let opened = Instant::now();
+    let timing = Timing::linear(Duration::from_millis(300));
+    let config = shingle_config::ExpoFloatConfig {
+      enabled: true,
+      intensity: 4.0,
+    };
+    let mut state = ExpoState::new(0, Rect::new(0, 0, 1230, 610), 2, 1, 10)
+      .with_float(&config);
+    let window = WindowId(1);
+    state.windows.push(window);
+    // Hard against the first cell's right edge, which ends at 610.
+    state.geometry.insert(
+      window,
+      RenderRect {
+        x: 560,
+        y: 200,
+        width: 50,
+        height: 50,
+      },
+    );
+    let now = opened + Duration::from_secs(2);
+    let cells = state.cells_at(now, timing);
+    let projection = state.float.projections(&cells, now, timing)[0]
+      .expect("the first cell floats");
+    // Where the window's centre and the cell's right edge are drawn.
+    let ([x, y], _) = projection.apply(585.0, 225.0).expect("drawn");
+    let (x, y) = (f64::from(x), f64::from(y));
+    let point = state.flat_point(x, y, now, timing).expect("in a cell");
+    assert_eq!(point.0, 0);
+    assert!((point.1 - 585.0).abs() < 0.1 && (point.2 - 225.0).abs() < 0.1);
+    assert_eq!(
+      state.thumbnail_at(point.1, point.2, now, timing),
+      Some(window)
+    );
+    state.pointer_down(x, y, now, timing);
+    state.pointer_move(x + 200.0, y, now, timing);
+    assert_eq!(state.dragged_window().map(|(w, _, _)| w), Some(window));
+    // On the zoom's first frame nothing floats: the flat wall.
+    let mut flat = ExpoState::new(0, Rect::new(0, 0, 1230, 610), 2, 1, 10)
+      .with_float(&config);
+    flat.animation_started = opened;
+    flat.float = Float::new(&config, opened);
+    assert_eq!(
+      flat.flat_point(100.0, 100.0, opened, timing),
+      Some((0, 100.0, 100.0))
+    );
   }
 
   #[test]

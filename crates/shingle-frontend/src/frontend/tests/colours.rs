@@ -45,6 +45,8 @@ fn expos_background_is_drawn_as_its_bytes() {
   // An empty workspace shows the core background, undimmed here.
   config.background_color = [0.6, 0.2, 0.4, 1.0];
   config.expo.inactive_brightness = 1.0;
+  // Flat, so that its edges are where the layout puts them.
+  config.expo.float.enabled = false;
   let mut fixture = Fixture::new(config);
   fixture.window("alpha");
   fixture.tap(KEY_E, &[KEY_LEFTMETA]);

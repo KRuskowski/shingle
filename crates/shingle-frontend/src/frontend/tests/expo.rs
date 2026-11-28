@@ -1,5 +1,5 @@
-//! Expo on the GPU: cells without a border and the output's layers in
-//! each cell.
+//! Expo on the GPU: cells without a border, the output's layers in each
+//! cell and the cells' float, which settles flat when Expo closes.
 
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
@@ -39,11 +39,88 @@ fn frame(
 }
 
 #[test]
-fn each_cell_shows_the_layers_and_only_its_fill() {
+fn the_cells_float_while_expo_is_open_and_land_flat() {
   let Some(mut target) = recording_target() else {
     return;
   };
   let mut fixture = Fixture::new(config());
+  fixture.window("alpha");
+  fixture.tap(KEY_E, &[KEY_LEFTMETA]);
+  let cells = fixture
+    .frontend
+    .expo
+    .as_ref()
+    .expect("Expo is open")
+    .cells
+    .clone();
+  let (first, rects) = frame(&mut fixture, &mut target);
+  // Both cells' fills and the window's thumbnail are transformed.
+  let fills = rects
+    .iter()
+    .enumerate()
+    .filter(|(_, (rect, textured))| !textured && cells.contains(rect))
+    .map(|(index, _)| index)
+    .collect::<Vec<_>>();
+  assert_eq!(fills.len(), 2, "{rects:?}");
+  assert!(
+    first.iter().all(|(_, projection)| projection.is_some()),
+    "{first:?}"
+  );
+  std::thread::sleep(Duration::from_millis(200));
+  let redraws = fixture.host.redraws;
+  let (second, _) = frame(&mut fixture, &mut target);
+  assert!(
+    fixture.host.redraws > redraws,
+    "Expo asks for the next frame"
+  );
+  // The cells moved, a little: the tilts and the depth together put no
+  // corner of a 780-pixel cell more than a dozen pixels away from the
+  // flat layout.
+  for index in fills {
+    let (before, after) = (first[index].1, second[index].1);
+    assert_ne!(before, after, "cell {index} moved");
+    let rect = rects[index].0;
+    let corner = after
+      .expect("floating")
+      .apply(rect.x as f32, rect.y as f32)
+      .expect("in front of the eye")
+      .0;
+    assert!(
+      (corner[0] - rect.x as f32).abs() < 12.0
+        && (corner[1] - rect.y as f32).abs() < 12.0,
+      "{corner:?} of {rect:?}"
+    );
+  }
+  // Closing draws the flat workspace at once and stops asking.
+  fixture.tap(KEY_ESC, &[]);
+  let (looks, _) = frame(&mut fixture, &mut target);
+  assert!(looks.iter().all(|(_, projection)| projection.is_none()));
+  render_until_idle(&mut fixture, &mut target);
+}
+
+#[test]
+fn without_the_float_expo_is_flat_and_idle() {
+  let Some(mut target) = recording_target() else {
+    return;
+  };
+  let mut config = config();
+  config.expo.float.enabled = false;
+  let mut fixture = Fixture::new(config);
+  fixture.window("alpha");
+  fixture.tap(KEY_E, &[KEY_LEFTMETA]);
+  render_until_idle(&mut fixture, &mut target);
+  let (looks, _) = frame(&mut fixture, &mut target);
+  assert!(looks.iter().all(|(_, projection)| projection.is_none()));
+}
+
+#[test]
+fn each_cell_shows_the_layers_and_only_its_fill() {
+  let Some(mut target) = recording_target() else {
+    return;
+  };
+  let mut config = config();
+  config.expo.float.enabled = false;
+  let mut fixture = Fixture::new(config);
   let compositor = fixture.frontend.compositor_mut();
   let (_wallpaper, _wallpaper_role) =
     fixture

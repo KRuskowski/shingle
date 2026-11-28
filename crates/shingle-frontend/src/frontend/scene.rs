@@ -769,6 +769,15 @@ impl Frontend {
         .then(|| self.expo.as_ref().or(self.expo_exit.as_ref()))
         .flatten();
       let expo_cells = expo_state.map(|state| state.cells_at(now, expo_timing));
+      // And the float of each cell, which its thumbnails and layers take.
+      let expo_float =
+        expo_state.zip(expo_cells.as_ref()).map(|(state, cells)| {
+          (cells, state.float.projections(cells, now, expo_timing))
+        });
+      // A thumbnail dragged in Expo follows the pointer, flat.
+      let expo_dragged = expo_state
+        .and_then(|state| state.dragged_window())
+        .map(|(window, _, _)| window);
       // A window being moved is drawn whole, over the workspaces.
       let moved = match &self.drag {
         Some(DragState::Move { source, .. }) => Some(*source),
@@ -1163,7 +1172,13 @@ impl Frontend {
               tiles = framed;
             }
             tiles.extend(above);
-            Some(crate::straddle::apply_copies(tiles, &copies))
+            let mut tiles = crate::straddle::apply_copies(tiles, &copies);
+            if let Some((cells, projections)) = &expo_float
+              && (window.is_none() || window != expo_dragged)
+            {
+              crate::expo_float::apply(&mut tiles, cells, projections);
+            }
+            Some(tiles)
           })
           .flatten()
           .collect::<Vec<_>>()
@@ -1236,8 +1251,8 @@ impl Frontend {
       // dimmed when it is not selected, as Wayfire's workspace streams
       // and expo draw it, without a border; `[expo] background` shows
       // around and between the cells.
-      let mut cells = state
-        .cells_at(now, duration)
+      let cells_now = state.cells_at(now, duration);
+      let mut cells = cells_now
         .iter()
         .enumerate()
         .map(|(index, cell)| {
@@ -1254,6 +1269,11 @@ impl Frontend {
           RenderTile::solid(*cell, fill)
         })
         .collect::<Vec<_>>();
+      crate::expo_float::apply(
+        &mut cells,
+        &cells_now,
+        &state.float.projections(&cells_now, now, duration),
+      );
       cells.append(&mut tiles);
       tiles = cells;
     }
@@ -1686,6 +1706,8 @@ impl Frontend {
       || self.expo.as_ref().is_some_and(|state| {
         expo.linear_progress(state.animation_started, now) < 1.0
           || expo_transition.linear_progress(state.selection_started, now) < 1.0
+          // The cells float on every refresh while Expo is open.
+          || state.float.moving()
       })
       || self.expo_exit.is_some();
     if drawn {

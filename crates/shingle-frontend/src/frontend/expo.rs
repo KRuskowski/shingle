@@ -34,13 +34,16 @@ impl Frontend {
     self.drop_slot = None;
     let selected = self.compositor.current_workspace_index().unwrap_or(0);
     let (width, height) = self.compositor.workspace_grid_dimensions();
-    self.expo = Some(expo::ExpoState::new(
-      selected,
-      self.output_rect(&self.overview_output()),
-      width,
-      height,
-      self.expo_config.offset,
-    ));
+    self.expo = Some(
+      expo::ExpoState::new(
+        selected,
+        self.output_rect(&self.overview_output()),
+        width,
+        height,
+        self.expo_config.offset,
+      )
+      .with_float(&self.expo_config.float),
+    );
     self.update_expo_layout();
     self.compositor.notify_plugin_activation("expo", true);
     self.request_redraw();
@@ -76,6 +79,8 @@ impl Frontend {
     let duration = self.expo_timing();
     state.cell_origin = state.cells_at(now, duration);
     state.geometry_origin = state.geometry_at(now, duration);
+    // The cells settle flat along the zoom in.
+    state.float.settle(now, duration);
     let (width, height) = self.compositor.workspace_grid_dimensions();
     state.cells = expo::expo_wall_cells(
       self.output_rect(&self.overview_output()),

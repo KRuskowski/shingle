@@ -11,6 +11,7 @@ pub mod animate;
 pub mod bindings;
 mod dmabuf;
 pub mod expo;
+pub mod expo_float;
 pub mod extra_gestures;
 pub mod frame_raster;
 mod frontend;

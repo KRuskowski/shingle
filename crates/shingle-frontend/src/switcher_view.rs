@@ -793,9 +793,11 @@ pub(crate) fn projection(paint: &Paint, size: (f64, f64)) -> [[f32; 4]; 4] {
   total.map(|column| column.map(|value| value as f32))
 }
 
-type Matrix = [[f64; 4]; 4];
+/// A 4x4 matrix, column-major: `matrix[column][row]`.
+pub(crate) type Matrix = [[f64; 4]; 4];
 
-fn diagonal(values: [f64; 4]) -> Matrix {
+/// The matrix with `values` on its diagonal.
+pub(crate) fn diagonal(values: [f64; 4]) -> Matrix {
   let mut matrix = [[0.0; 4]; 4];
   for (index, value) in values.into_iter().enumerate() {
     matrix[index][index] = value;
@@ -803,14 +805,15 @@ fn diagonal(values: [f64; 4]) -> Matrix {
   matrix
 }
 
-fn translation(offset: [f64; 3]) -> Matrix {
+/// The translation by `offset`.
+pub(crate) fn translation(offset: [f64; 3]) -> Matrix {
   let mut matrix = diagonal([1.0; 4]);
   matrix[3][..3].copy_from_slice(&offset);
   matrix
 }
 
 /// `a * b` of column-major matrices.
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
   let mut product = [[0.0; 4]; 4];
   for (column, out) in product.iter_mut().enumerate() {
     for (row, value) in out.iter_mut().enumerate() {
