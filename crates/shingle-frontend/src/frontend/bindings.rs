@@ -441,8 +441,31 @@ impl Frontend {
   }
 
   /// Dispatches one key, interpreted by the shared keyboard, to the
-  /// overviews, the switcher, bindings and finally the focused client.
+  /// overviews, the switcher, bindings and finally the focused client,
+  /// and pulses the focus highlight when the key moved the focus to
+  /// another window.
   pub(super) fn keyboard_input(
+    &mut self,
+    host: &mut dyn Host,
+    device: InputDeviceId,
+    event: &Key,
+  ) {
+    let before = self.compositor.focused_window();
+    self.dispatch_key(host, device, event);
+    let after = self.compositor.focused_window();
+    if let Some(window) = after
+      && after != before
+    {
+      self.focus_pulse = Some(crate::focus_highlight::Pulse {
+        window,
+        started: Instant::now(),
+      });
+      self.request_redraw();
+    }
+  }
+
+  /// [`Frontend::keyboard_input`] without the highlight's pulse.
+  fn dispatch_key(
     &mut self,
     host: &mut dyn Host,
     device: InputDeviceId,

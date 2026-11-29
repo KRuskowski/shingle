@@ -34,6 +34,7 @@ mod colours;
 mod cursor;
 mod expo;
 mod frames;
+mod highlight;
 mod idle;
 mod lock;
 mod outputs;
@@ -157,6 +158,9 @@ impl Fixture {
     config.session.restore = false;
     // Never bind an X display in the shared /tmp.
     config.xwayland.mode = shingle_config::XwaylandMode::Disabled;
+    // The focus outline would add its tiles to every frame the other
+    // tests count; tests/highlight.rs turns it back on.
+    config.focus.highlight.enabled = false;
     let mut compositor =
       Compositor::with_socket_path(Config::from(config.clone()), &base)
         .expect("the temporary directory accepts a Wayland socket");

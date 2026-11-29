@@ -784,6 +784,28 @@ impl Frontend {
         _ => None,
       };
       let dragging = |window: TileWindowId| moved == Some(window);
+      // The focused window's outline, unless Expo shows the workspaces or
+      // the window is fullscreen.
+      let highlighted = self
+        .compositor
+        .focused_window()
+        .filter(|_| self.focus_highlight.enabled && !expo_here)
+        .filter(|window| {
+          !self
+            .compositor
+            .core()
+            .window_info(*window)
+            .is_ok_and(|info| info.state.fullscreen)
+        })
+        .map(|window| {
+          let alpha = crate::focus_highlight::alpha(
+            &self.focus_highlight,
+            self.focus_pulse.as_ref(),
+            window,
+            now,
+          );
+          (window, alpha)
+        });
       // A subsurface takes its view's window, role and geometry with its
       // frame, so that it moves with the view in the overviews and on the
       // walls.
@@ -1170,6 +1192,30 @@ impl Frontend {
               );
               framed.append(&mut tiles);
               tiles = framed;
+            }
+            // The outline goes where the scene put the window, just above
+            // its surface; a rotated or projected window has none.
+            if let Some((focused, alpha)) = highlighted
+              && window == Some(focused)
+              && owner == snapshot.id
+              && role == SurfaceRole::Toplevel
+              && let Some(content) = tiles.last()
+              && content.rotation == 0.0
+              && content.projection.is_none()
+              && !has_effect(content)
+            {
+              let surface = map_rect(
+                content_rect,
+                whole_area.unwrap_or(content_rect),
+                content.geometry,
+              );
+              let fade = content.color[3];
+              tiles.extend(crate::focus_highlight::tiles(
+                &self.focus_highlight,
+                map_rect(window_rect, content_rect, surface),
+                alpha,
+                fade,
+              ));
             }
             tiles.extend(above);
             let mut tiles = crate::straddle::apply_copies(tiles, &copies);
@@ -1646,7 +1692,19 @@ impl Frontend {
     {
       scene.startup = Startup::Done;
     }
+    // The highlight's pulse draws until it is back at rest.
+    let pulsing = crate::focus_highlight::pulsing(
+      &self.focus_highlight,
+      self.focus_pulse.as_ref(),
+      now,
+    ) && self.focus_pulse.as_ref().is_some_and(|pulse| {
+      scene
+        .surface_windows
+        .values()
+        .any(|window| *window == pulse.window)
+    });
     if !scene.animations.is_empty()
+      || pulsing
       || matches!(scene.startup, Startup::Fading(_))
       || scene.workspace_transition.is_some()
       || self.vswipe_on(output)
@@ -1664,6 +1722,13 @@ impl Frontend {
   /// the outputs they are drawn on while they run and once more after
   /// they end, so that the final state is drawn.
   fn finish_frame(&mut self, now: Instant) {
+    if !crate::focus_highlight::pulsing(
+      &self.focus_highlight,
+      self.focus_pulse.as_ref(),
+      now,
+    ) {
+      self.focus_pulse = None;
+    }
     let ended = self
       .open_animations
       .iter()

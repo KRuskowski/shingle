@@ -152,6 +152,7 @@ impl Frontend {
         self.scale_titles.clear();
         self.scale_icons.clear();
         self.decoration_config = config.decoration.clone();
+        self.focus_highlight = config.focus.highlight;
         self.frame_textures.clear();
         self.scale_filter.clear();
         self.scale_filter_texture = None;

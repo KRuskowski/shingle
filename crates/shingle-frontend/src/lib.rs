@@ -13,6 +13,7 @@ mod dmabuf;
 pub mod expo;
 pub mod expo_float;
 pub mod extra_gestures;
+mod focus_highlight;
 pub mod frame_raster;
 mod frontend;
 pub mod host;
