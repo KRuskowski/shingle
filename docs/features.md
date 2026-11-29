@@ -265,6 +265,7 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 
 `shingle-clock` is a desktop clock and calendar ([design/clock-widget.md](design/clock-widget.md)): big digits with the date small above them, as tclock shows them, and the month's calendar to their right, exactly as tall as the digits. It sits on the bottom layer, above the wallpaper and under the windows, and every click passes through it. Shingle starts it with the session when `clock_widget.enabled` is set (off by default) and restarts it if it crashes; under Wayfire an `[autostart]` line starts it. It works the same under both.
 
+- **Date.** Off by default; `show_date: true` shows it above the clock, in `date_format`.
 - **Look.** Fira Mono Bold digits (any monospace font without Fira Mono), `HH:MM` or with `seconds` `HH:MM:SS`, 24 hours or `twelve_hour` with AM or PM; the date in `date_format`; the month with its title, weekday names from `week_start` and optional ISO `week_numbers`; today with a faint fill. White by default, or any `color`; no panel, or `panel: frosted` for a faint dark one. Sharp at fractional scales.
 - **Place.** `anchor` (`center`, an edge or a corner) and `margins` on the `output` named, by default centred on the first output; `size` is the digits' height in logical pixels.
 - **Events.** Days with events in an iCalendar file (`calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`) get a dot; all-day, timed and recurring events count, in any time zone, with moved and cancelled occurrences, and saving the file updates the dots at once. Editing events from the desktop is designed but not built.
@@ -277,7 +278,8 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
   - name: Work
     url: https://outlook.office365.com/owa/calendar/.../calendar.ics
   ```
-- **As a window.** `shingle-clock --window`, or `mode: window`, opens it as an ordinary window (app_id `shingle-clock`, title "Clock") that tiles like any other: the clock and calendar are fitted into the tile, keeping their shape, on a dark `background`. Closing the window ends it. It can run beside the desktop widget.
+- **As a window.** `shingle-clock --window`, or `mode: window`, opens it as an ordinary window (app_id `shingle-clock`, title "Clock") that tiles like any other: the calendar fills the tile with a smaller clock beside it (`clock_scale`, 0.4 of the calendar's height), on a dark `background`. Closing the window ends it. It can run beside the desktop widget.
+- **Browsing months.** In the window, Left/Right or Page Up/Down show the month before or after, with Shift (or `[` and `]`) the year; Home or `t` today. The wheel steps months, with Shift years. The small ‹ › arrows beside the title do the same, and a click on the title shows the whole year as twelve small months with their event dots, where a click opens a month and Esc goes back. A minute after you stop, it shows this month again.
 - **Cost.** It draws once a minute (once a second with `seconds`) and when the calendar file changes, and does not run at all in between.
 - **Config.** The `clock_widget:` section, `[shingle-clock]` in a wayfire.ini, or WCM's Clock widget page; a reload restarts the widget with the new options. The subscriptions' URLs stay in calendars.yaml.
 
