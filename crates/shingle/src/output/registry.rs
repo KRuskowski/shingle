@@ -230,6 +230,11 @@ pub(crate) struct Outputs {
   /// Outputs turned off through output management, in the order they
   /// were turned off.
   pub(crate) disabled: Vec<DisabledOutput>,
+  /// Whether the layout was placed again since
+  /// [`crate::output::warn_layout`] last looked at it.
+  pub(crate) layout_changed: bool,
+  /// The layout [`crate::output::warn_layout`] last checked.
+  pub(crate) checked_layout: Option<Vec<shingle_core::Rect>>,
 }
 
 impl Outputs {
@@ -242,6 +247,8 @@ impl Outputs {
       last_headless: 0,
       retired: Vec::new(),
       disabled: Vec::new(),
+      layout_changed: false,
+      checked_layout: None,
     }
   }
 

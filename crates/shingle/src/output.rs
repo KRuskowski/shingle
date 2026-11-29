@@ -544,10 +544,11 @@ pub(crate) fn physical_size(
     .map_or((0, 0), OutputState::physical_size)
 }
 
-/// Places every output with [`shingle_config::layout`] and returns those
-/// whose position changed, after giving them their new rectangles.
-pub(crate) fn relayout(state: &mut CompositorState) -> Vec<OutputId> {
-  let layout = state
+/// The outputs as [`shingle_config::layout`] sees them, in add order.
+fn layout_outputs(
+  state: &CompositorState,
+) -> Vec<shingle_config::LayoutOutput> {
+  state
     .outputs
     .iter()
     .map(|output| shingle_config::LayoutOutput {
@@ -555,11 +556,16 @@ pub(crate) fn relayout(state: &mut CompositorState) -> Vec<OutputId> {
       width: output.rect.width,
       height: output.rect.height,
     })
-    .collect::<Vec<_>>();
+    .collect()
+}
+
+/// Places every output with [`shingle_config::layout`] and returns those
+/// whose position changed, after giving them their new rectangles. The
+/// layout's warnings wait for [`warn_layout`] at the end of the turn.
+pub(crate) fn relayout(state: &mut CompositorState) -> Vec<OutputId> {
+  let layout = layout_outputs(state);
   let rects = shingle_config::layout(&layout);
-  for warning in shingle_config::layout_warnings(&layout) {
-    eprintln!("shingle: output layout: {warning}");
-  }
+  state.outputs.layout_changed = true;
   let mut moved = Vec::new();
   let mut carried = Vec::new();
   for (output, rect) in state.outputs.iter_mut().zip(rects) {
@@ -578,6 +584,34 @@ pub(crate) fn relayout(state: &mut CompositorState) -> Vec<OutputId> {
     }
   }
   moved
+}
+
+/// Logs Wayfire's warnings about the output layout (overlaps and gaps,
+/// [`shingle_config::layout_warnings`]) once per turn whose layout differs
+/// from the one checked last; returns them. A backend adds its outputs
+/// one at a time, each placed at once, so a layout checked at each add
+/// could have gaps that the final one closes: the workstation's three
+/// monitors were warned about at every start. Wayfire checks every
+/// configuration it tests, also each output's as it arrives, and adds
+/// that the warning "might be ok before all outputs are connected"
+/// (wayfire:src/core/output-layout.cpp, `test_configuration`); Shingle
+/// checks at the end of the turn, after the host added every connected
+/// output.
+pub(crate) fn warn_layout(state: &mut CompositorState) -> Vec<&'static str> {
+  if !std::mem::take(&mut state.outputs.layout_changed) {
+    return Vec::new();
+  }
+  let layout = layout_outputs(state);
+  let rects = shingle_config::layout(&layout);
+  if state.outputs.checked_layout.as_ref() == Some(&rects) {
+    return Vec::new();
+  }
+  state.outputs.checked_layout = Some(rects);
+  let warnings = shingle_config::layout_warnings(&layout);
+  for warning in &warnings {
+    eprintln!("shingle: output layout: {warning}");
+  }
+  warnings
 }
 
 /// A warning for each output at a negative position, which X clients

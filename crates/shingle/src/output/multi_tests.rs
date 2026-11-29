@@ -705,3 +705,79 @@ fn floating_windows_keep_their_place_on_a_moving_output() {
     Some(Rect::new(40, 130, 200, 100))
   );
 }
+
+/// A fixed placement of `width` by `height` logical pixels at `x`, 0,
+/// with `scale`.
+fn fixed_at(x: i32, width: u32, height: u32, scale: f64) -> OutputPlacement {
+  OutputPlacement {
+    position: OutputPosition::Fixed { x, y: 0 },
+    width,
+    height,
+    scale,
+    transform: wayland_server::protocol::wl_output::Transform::Normal,
+    refresh_mhz: 0,
+  }
+}
+
+// The workstation's three monitors: 1680x1050 at 0,0, a 4K monitor at
+// scale 1.5 at 1680,0 and 2560x1440 at 4240,0, added one at a time with
+// the right-hand one first, which left a gap until the middle one came.
+#[test]
+fn a_layout_is_warned_about_once_its_outputs_are_placed() {
+  let mut config = Config::default();
+  for (name, placement) in [
+    ("HEADLESS-1", fixed_at(0, 1680, 1050, 1.0)),
+    ("HEADLESS-2", fixed_at(1680, 2560, 1440, 1.5)),
+    ("HEADLESS-3", fixed_at(4240, 2560, 1440, 1.0)),
+  ] {
+    config.output_placements.insert(name.into(), placement);
+  }
+  let (mut compositor, _path) = test_compositor_with(config);
+  assert!(crate::output::warn_layout(&mut compositor.state).is_empty());
+  // One turn of the host: both monitors are added before the turn ends.
+  compositor
+    .add_output(headless("HEADLESS-3"), (2560, 1440))
+    .unwrap();
+  let placed = rects(&compositor)
+    .into_iter()
+    .map(|(_, rect)| rect)
+    .collect::<Vec<_>>();
+  assert!(
+    shingle_config::disjoint(&placed),
+    "the right-hand monitor alone leaves a gap"
+  );
+  compositor
+    .add_output(headless("HEADLESS-2"), (3840, 2160))
+    .unwrap();
+  assert_eq!(
+    rects(&compositor),
+    [
+      ("HEADLESS-1".into(), Rect::new(0, 0, 1680, 1050)),
+      ("HEADLESS-3".into(), Rect::new(4240, 0, 2560, 1440)),
+      ("HEADLESS-2".into(), Rect::new(1680, 0, 2560, 1440)),
+    ]
+  );
+  assert!(
+    compositor.next_deadline().is_some(),
+    "the loop wakes for the check"
+  );
+  compositor.dispatch_pending().unwrap();
+  assert!(
+    !compositor.state.outputs.layout_changed,
+    "the turn checked it"
+  );
+  assert!(crate::output::warn_layout(&mut compositor.state).is_empty());
+
+  // A later change that opens a gap is warned about once.
+  compositor
+    .remove_output(&OutputHandle::new("HEADLESS-2"))
+    .unwrap();
+  assert_eq!(
+    crate::output::warn_layout(&mut compositor.state),
+    [
+      "outputs have been configured with gaps between them, pointer will \
+      not be movable between them"
+    ]
+  );
+  assert!(crate::output::warn_layout(&mut compositor.state).is_empty());
+}

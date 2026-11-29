@@ -111,6 +111,8 @@ pub(crate) fn next_deadline(
     idle_deadline(state),
     crate::idle_notify::deadline(state).map(|at| state.started + at),
     crate::output::retired_deadline(state),
+    // The layout's warnings are due once the host has placed its outputs.
+    state.outputs.layout_changed.then(Instant::now),
     crate::plugin_globals::retired_deadline(state),
     crate::data_device::drop_deadline(state),
   ]

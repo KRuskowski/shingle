@@ -1665,6 +1665,7 @@ impl Compositor {
     self.accept_security_clients()?;
     self.state.cleanup_disconnected();
     let now = std::time::Instant::now();
+    output::warn_layout(&mut self.state);
     output::remove_retired(&mut self.state, &self.display.handle(), now);
     plugin_globals::remove_retired(
       &mut self.state,
