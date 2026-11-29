@@ -488,6 +488,21 @@ fn apply(
     ("simple-tile", "focus_highlight") => {
       config.focus.highlight.enabled = boolean(value)?;
     }
+    ("simple-tile", "focus_highlight_style") => {
+      config.focus.highlight.style = value.parse()?;
+    }
+    ("simple-tile", "focus_highlight_pop_scale") => {
+      config.focus.highlight.pop_scale = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_pop_tilt") => {
+      config.focus.highlight.pop_tilt = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_glow") => {
+      config.focus.highlight.glow = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_duration") => {
+      config.focus.highlight.duration = AnimationDuration::parse(value)?.ms;
+    }
     ("simple-tile", "focus_highlight_rest_alpha") => {
       config.focus.highlight.rest_alpha = number(value)?;
     }

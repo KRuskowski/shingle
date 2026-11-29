@@ -147,7 +147,14 @@ focus:
   across_outputs: true
   highlight:
     enabled: true
-    rest_alpha: 0.25
+    # pop: nothing at rest, a brief pop, tilt and glow on keyboard focus
+    # changes; outline: a slim outline, brighter after a keyboard change.
+    style: pop
+    pop_scale: 0.015
+    pop_tilt: 1.5
+    glow: 6
+    duration: 520
+    rest_alpha: 0.0
     pulse_alpha: 0.7
     pulse_ms: 400
     width: 2

@@ -1087,39 +1087,104 @@ impl Default for FocusConfig {
   }
 }
 
-/// A slim outline just inside the focused window's edge, faint at rest and
-/// briefly brighter when focus moves by keyboard. Wayfire has none; in a
-/// Wayfire file these are `[simple-tile] focus_highlight`,
-/// `focus_highlight_rest_alpha`, `focus_highlight_pulse_alpha`,
-/// `focus_highlight_pulse_duration`, `focus_highlight_width` and
-/// `focus_highlight_color`.
+/// How the focused window is marked, [`FocusHighlightConfig::style`].
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusHighlightStyle {
+  /// Nothing at rest; when focus moves by keyboard the window pops a
+  /// little towards the viewer, swings in from the side it was entered
+  /// from and glows softly, all easing back to flat.
+  #[default]
+  Pop,
+  /// A slim outline just inside the window's edge at `rest_alpha`,
+  /// brighter for `pulse_ms` after a keyboard focus change.
+  Outline,
+}
+
+impl FocusHighlightStyle {
+  /// The name the config uses: `pop` or `outline`.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Pop => "pop",
+      Self::Outline => "outline",
+    }
+  }
+}
+
+impl std::str::FromStr for FocusHighlightStyle {
+  type Err = ConfigError;
+
+  fn from_str(text: &str) -> Result<Self, ConfigError> {
+    match text.trim() {
+      "pop" => Ok(Self::Pop),
+      "outline" => Ok(Self::Outline),
+      other => Err(ConfigError::Invalid(format!(
+        "focus.highlight.style must be pop or outline, not {other:?}"
+      ))),
+    }
+  }
+}
+
+/// How the focused window is marked, a Shingle extra Wayfire does not
+/// have. By default (`pop`) nothing shows at rest, and a keyboard focus
+/// change makes the window pop, tilt in and glow briefly. In a Wayfire
+/// file these are `[simple-tile] focus_highlight`,
+/// `focus_highlight_style`, `focus_highlight_pop_scale`,
+/// `focus_highlight_pop_tilt`, `focus_highlight_glow`,
+/// `focus_highlight_duration`, `focus_highlight_rest_alpha`,
+/// `focus_highlight_pulse_alpha`, `focus_highlight_pulse_duration`,
+/// `focus_highlight_width` and `focus_highlight_color`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FocusHighlightConfig {
-  /// Whether the outline is drawn; default true.
+  /// Whether the focused window is marked at all; default true.
   pub enabled: bool,
-  /// Opacity of the outline at rest, 0 to 1; default 0.25.
+  /// `pop` or `outline`; default `pop`.
+  pub style: FocusHighlightStyle,
+  /// How much larger the window grows at the height of its pop, as a
+  /// fraction of its size, 0 to [`FocusHighlightConfig::MAX_POP_SCALE`];
+  /// default 0.015.
+  pub pop_scale: f64,
+  /// The tilt the window swings in from, in degrees, 0 to
+  /// [`FocusHighlightConfig::MAX_POP_TILT`]; default 1.5.
+  pub pop_tilt: f64,
+  /// Width of the soft glow around the window's edge in logical pixels,
+  /// 0 (none) to [`FocusHighlightConfig::MAX_GLOW`]; default 6.
+  pub glow: u32,
+  /// Length of the pop, in milliseconds, at most
+  /// [`FocusHighlightConfig::MAX_PULSE_MS`]; 0 turns it off. Default 520.
+  pub duration: u64,
+  /// `outline`: opacity of the outline at rest, 0 to 1; default 0, so
+  /// that nothing shows at rest.
   pub rest_alpha: f64,
-  /// Opacity the outline starts its pulse at when focus moves by keyboard,
-  /// 0 to 1; default 0.7.
+  /// `outline`: opacity the outline starts its pulse at when focus moves
+  /// by keyboard, 0 to 1; default 0.7.
   pub pulse_alpha: f64,
-  /// How long the pulse eases back to `rest_alpha`, in milliseconds, at
-  /// most [`FocusHighlightConfig::MAX_PULSE_MS`]; 0 turns the pulse off.
-  /// Default 400.
+  /// `outline`: how long the pulse eases back to `rest_alpha`, in
+  /// milliseconds, at most [`FocusHighlightConfig::MAX_PULSE_MS`]; 0
+  /// turns the pulse off. Default 400.
   pub pulse_ms: u64,
-  /// Width in logical pixels, 1 to [`FocusHighlightConfig::MAX_WIDTH`];
-  /// default 2.
+  /// `outline`: width in logical pixels, 1 to
+  /// [`FocusHighlightConfig::MAX_WIDTH`]; default 2.
   pub width: u32,
-  /// Colour of the outline; its alpha multiplies the two opacities.
-  /// Default white.
+  /// Colour of the outline and the glow; its alpha multiplies their
+  /// opacities. Default white.
   pub color: [f64; 4],
 }
 
 impl FocusHighlightConfig {
   /// The widest outline, in logical pixels.
   pub const MAX_WIDTH: u32 = 16;
-  /// The longest pulse, in milliseconds.
+  /// The longest pulse or pop, in milliseconds.
   pub const MAX_PULSE_MS: u64 = 10_000;
+  /// The largest pop, as a fraction of the window's size.
+  pub const MAX_POP_SCALE: f64 = 0.1;
+  /// The largest tilt, in degrees.
+  pub const MAX_POP_TILT: f64 = 10.0;
+  /// The widest glow, in logical pixels.
+  pub const MAX_GLOW: u32 = 32;
 
   /// Checks the ranges documented on the fields.
   pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1135,10 +1200,33 @@ impl FocusHighlightConfig {
         Self::MAX_WIDTH
       )));
     }
-    if self.pulse_ms > Self::MAX_PULSE_MS {
+    if self.pulse_ms > Self::MAX_PULSE_MS || self.duration > Self::MAX_PULSE_MS
+    {
       return Err(ConfigError::Invalid(format!(
-        "focus.highlight.pulse_ms must be at most {}",
+        "focus.highlight.pulse_ms and duration must be at most {}",
         Self::MAX_PULSE_MS
+      )));
+    }
+    if !self.pop_scale.is_finite()
+      || !(0.0..=Self::MAX_POP_SCALE).contains(&self.pop_scale)
+    {
+      return Err(ConfigError::Invalid(format!(
+        "focus.highlight.pop_scale must be 0–{}",
+        Self::MAX_POP_SCALE
+      )));
+    }
+    if !self.pop_tilt.is_finite()
+      || !(0.0..=Self::MAX_POP_TILT).contains(&self.pop_tilt)
+    {
+      return Err(ConfigError::Invalid(format!(
+        "focus.highlight.pop_tilt must be 0–{}",
+        Self::MAX_POP_TILT
+      )));
+    }
+    if self.glow > Self::MAX_GLOW {
+      return Err(ConfigError::Invalid(format!(
+        "focus.highlight.glow must be at most {}",
+        Self::MAX_GLOW
       )));
     }
     if self.color.iter().any(|component| {
@@ -1156,7 +1244,12 @@ impl Default for FocusHighlightConfig {
   fn default() -> Self {
     Self {
       enabled: true,
-      rest_alpha: 0.25,
+      style: FocusHighlightStyle::Pop,
+      pop_scale: 0.015,
+      pop_tilt: 1.5,
+      glow: 6,
+      duration: 520,
+      rest_alpha: 0.0,
       pulse_alpha: 0.7,
       pulse_ms: 400,
       width: 2,
@@ -3478,6 +3571,8 @@ mod tests {
     assert!(defaults.focus.across_outputs);
     assert_eq!(defaults.focus.highlight, FocusHighlightConfig::default());
     assert!(defaults.focus.highlight.enabled);
+    assert_eq!(defaults.focus.highlight.style, FocusHighlightStyle::Pop);
+    assert_eq!(defaults.focus.highlight.rest_alpha, 0.0);
     // On under a Wayfire file that does not name them.
     let plain = ShingleConfig::parse(
       "[core]\nplugins = simple-tile\n",
@@ -3497,6 +3592,11 @@ mod tests {
         "focus_highlight_pulse_duration = 250ms\n",
         "focus_highlight_width = 1\n",
         "focus_highlight_color = \\#FF800080\n",
+        "focus_highlight_style = outline\n",
+        "focus_highlight_pop_scale = 0.02\n",
+        "focus_highlight_pop_tilt = 2\n",
+        "focus_highlight_glow = 4\n",
+        "focus_highlight_duration = 600ms\n",
       ),
       ConfigFormat::Wayfire,
     )
@@ -3511,6 +3611,11 @@ mod tests {
     assert_eq!(highlight.width, 1);
     assert_eq!(highlight.color[0], 1.0);
     assert_eq!(highlight.color[3], 128.0 / 255.0);
+    assert_eq!(highlight.style, FocusHighlightStyle::Outline);
+    assert_eq!(highlight.pop_scale, 0.02);
+    assert_eq!(highlight.pop_tilt, 2.0);
+    assert_eq!(highlight.glow, 4);
+    assert_eq!(highlight.duration, 600);
     // A width out of range is a warning and keeps the default.
     let (wide, warnings) = ShingleConfig::parse_with_warnings(
       concat!(
@@ -3539,6 +3644,14 @@ mod tests {
     assert_eq!(yaml.focus.highlight.rest_alpha, 0.3);
     assert_eq!(yaml.focus.highlight.pulse_alpha, 0.7);
     assert_eq!(yaml.focus.highlight.width, 1);
+    assert_eq!(yaml.focus.highlight.style, FocusHighlightStyle::Pop);
+    let outline = ShingleConfig::parse(
+      "focus:\n  highlight:\n    style: outline\n    glow: 0\n",
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert_eq!(outline.focus.highlight.style, FocusHighlightStyle::Outline);
+    assert_eq!(outline.focus.highlight.glow, 0);
     for bad in [
       "focus:\n  highlight:\n    rest_alpha: 1.5\n",
       "focus:\n  highlight:\n    pulse_alpha: -0.1\n",
@@ -3547,6 +3660,11 @@ mod tests {
       "focus:\n  highlight:\n    pulse_ms: 20000\n",
       "focus:\n  highlight:\n    color: [2, 0, 0, 1]\n",
       "focus:\n  highlight:\n    blur: true\n",
+      "focus:\n  highlight:\n    style: spin\n",
+      "focus:\n  highlight:\n    pop_scale: 0.5\n",
+      "focus:\n  highlight:\n    pop_tilt: 45\n",
+      "focus:\n  highlight:\n    glow: 64\n",
+      "focus:\n  highlight:\n    duration: 20000\n",
     ] {
       assert!(
         ShingleConfig::parse(bad, ConfigFormat::Yaml).is_err(),
