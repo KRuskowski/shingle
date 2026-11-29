@@ -770,14 +770,15 @@ def all_checks():
   shingle-shot (screenshot_checks.py), the power menu
   (power_checks.py), the idle wake-ups (idle_checks.py), directional
   focus across outputs with the focus highlight
-  (focus_across_checks.py), shingle-clock (clock_checks.py) and
-  shingle-wcm (wcm_checks.py)."""
+  (focus_across_checks.py), shingle-clock (clock_checks.py), shingle-wcm
+  (wcm_checks.py) and the drag effects (drag_effects_checks.py)."""
   import animate_checks
   import app_checks
   import clock_checks
   import clock_feed_checks
   import colour_checks
   import decoration_checks
+  import drag_effects_checks
   import drag_icon_checks
   import dmabuf_checks
   import expo_checks
@@ -813,7 +814,8 @@ def all_checks():
           **screenshot_checks.CHECKS, **power_checks.CHECKS,
           **app_checks.CHECKS, **idle_checks.CHECKS,
           **focus_across_checks.CHECKS, **clock_checks.CHECKS,
-          **clock_feed_checks.CHECKS, **wcm_checks.CHECKS}
+          **clock_feed_checks.CHECKS, **wcm_checks.CHECKS,
+          **drag_effects_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
   """Runs the check `groups` in order; returns 0 when all passed."""

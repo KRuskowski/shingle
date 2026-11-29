@@ -35,7 +35,7 @@ namespaces:
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
                first-frame|straddle|expo|screenshot|power|idle|clock|
-               clock-window|clock-feeds|
+               clock-window|clock-feeds|drag-effects|
                apps|app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -176,6 +176,12 @@ the widget's calendar subscriptions: the refusal of a calendars.yaml
 others can read, the coloured dots, the redirect, gzip, the refresh
 and its 304, the private cache and the start from it offline, and that
 no log names a subscription's secret path.
+`--checks drag-effects` (drag_effects_checks.py) records every frame
+of a super+left drag of a `wl_probe --pattern` tile over two others:
+the lifted tile at 0.92 of its size over its shadow, the rounded target
+outline gliding between candidates, the tiles making room, the flight
+into the new tile, Esc flying it back, no frames while nothing moves,
+and a flat drag with `[move] effects = false`.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -199,7 +205,7 @@ test_rehearsal_checks.py, test_first_frame_checks.py,
 test_straddle_checks.py, test_expo_checks.py,
 test_screenshot_checks.py, test_power_checks.py,
 test_focus_across_checks.py, test_clock_checks.py,
-test_clock_feed_checks.py).
+test_clock_feed_checks.py, test_drag_effects_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -249,7 +255,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # straddle_checks.GROUPS, expo_checks.GROUPS,
 # screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS,
 # focus_across_checks.GROUPS, clock_checks.GROUPS,
-# clock_feed_checks.GROUPS and wcm_checks.GROUPS, kept here so
+# clock_feed_checks.GROUPS, wcm_checks.GROUPS and
+# drag_effects_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -262,7 +269,8 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
                 'power', 'power-keyboard', 'idle', 'focus-across', 'clock',
-                'clock-window', 'clock-feeds', 'wcm') + APP_GROUPS
+                'clock-window', 'clock-feeds', 'wcm',
+                'drag-effects') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
