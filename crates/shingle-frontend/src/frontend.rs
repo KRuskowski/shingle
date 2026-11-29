@@ -532,6 +532,14 @@ impl Frontend {
         .unwrap_or_else(shingle_config::default_path),
     );
     compositor.set_wayfire_config_file(wayfire_file.as_deref());
+    // The file was read before the frontend existed, and read without
+    // error, or Shingle would not be starting.
+    compositor.record_config_load(
+      &config_path
+        .clone()
+        .unwrap_or_else(shingle_config::default_path),
+      Ok(Vec::new()),
+    );
     let mut keyboard = Keyboard::new(&keymap)?;
     keyboard.sync_locked(
       compositor.locked_modifiers(),

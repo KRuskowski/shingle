@@ -911,9 +911,10 @@ def auto_layout_checks(results, binary):
     # stipc methods for nested windows, 86 with WG-4's
     # wayfire-shell/toggle_menu, 87 with WG-5's stipc/feed_gesture and 88
     # with the soak tests' stipc/object_counts, 89 with shingle/quit, 90
-    # with stipc/feed_axis.
-    results.check('MO-6: list-methods returns 90 methods',
-                  len(methods) == 90, str(len(methods)))
+    # with stipc/feed_axis, 92 with shingle/config-status and
+    # shingle/list-outputs.
+    results.check('MO-6: list-methods returns 92 methods',
+                  len(methods) == 92, str(len(methods)))
     positions = shingle.positions()
     results.check('MO-2: wlr-randr lists both outputs at auto positions',
                   positions == {'HEADLESS-1': (0, 0),

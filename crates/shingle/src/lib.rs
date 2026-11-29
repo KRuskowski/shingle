@@ -52,6 +52,7 @@ mod children;
 mod clock;
 mod commit_queue;
 mod commit_timing;
+mod config_status;
 mod cursor_shape;
 mod data_control;
 mod data_device;
@@ -136,6 +137,7 @@ use calloop::{
   generic::{FdWrapper, Generic},
   signals::{Signal, Signals},
 };
+pub use config_status::ConfigStatus;
 pub use input::{Axis, AxisSource, Modifiers};
 pub use input_device::{
   InputDeviceId, InputDeviceInfo, InputDeviceKind, InputDeviceSections,
@@ -2153,6 +2155,23 @@ impl Compositor {
   /// then saves its session and exits.
   pub fn shutdown_requested(&self) -> bool {
     self.state.shutdown
+  }
+
+  /// Records a load of the config file at `path` for IPC
+  /// `shingle/config-status`: applied with its warnings, or failed with
+  /// the error the frontend printed. A frontend calls it once at start-up
+  /// and after every reload attempt.
+  pub fn record_config_load(
+    &mut self,
+    path: &std::path::Path,
+    outcome: Result<Vec<String>, String>,
+  ) {
+    self.state.config_status.record(path, outcome);
+  }
+
+  /// What the last recorded load of the config file did.
+  pub fn config_status(&self) -> &ConfigStatus {
+    &self.state.config_status
   }
 
   /// Stops the X window manager and Xwayland now and removes the X

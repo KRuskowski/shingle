@@ -329,6 +329,8 @@ pub(crate) struct CompositorState {
   pub(crate) dispatch_pending: bool,
   pub(crate) accept_pending: bool,
   pub(crate) shutdown: bool,
+  /// The last load of the config file, for `shingle/config-status`.
+  pub(crate) config_status: crate::ConfigStatus,
   pub(crate) show_desktop: bool,
   pub(crate) show_desktop_windows: BTreeSet<WindowId>,
   pub(crate) show_desktop_focus: Option<shingle_core::WindowId>,
@@ -531,6 +533,7 @@ impl CompositorState {
       dispatch_pending: true,
       accept_pending: false,
       shutdown: false,
+      config_status: crate::ConfigStatus::default(),
       show_desktop: false,
       show_desktop_windows: Default::default(),
       show_desktop_focus: None,

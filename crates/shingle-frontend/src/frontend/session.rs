@@ -155,7 +155,7 @@ impl Frontend {
         .config_path
         .clone()
         .unwrap_or_else(shingle_config::default_path);
-      for warning in warnings {
+      for warning in &warnings {
         eprintln!("shingle: {}: {warning}", path.display());
       }
       let keymap = config.input.load_keymap()?;
@@ -171,10 +171,16 @@ impl Frontend {
       self
         .key_repeat
         .configure(config.input.repeat_rate, config.input.repeat_delay);
-      Ok::<ShingleConfig, Box<dyn Error>>(config)
+      let warnings = warnings.iter().map(ToString::to_string).collect();
+      Ok::<_, Box<dyn Error>>((config, warnings))
     })();
+    let path = self
+      .config_path
+      .clone()
+      .unwrap_or_else(shingle_config::default_path);
     match result {
-      Ok(config) => {
+      Ok((config, warnings)) => {
+        self.compositor.record_config_load(&path, Ok(warnings));
         let gestures_enabled = config.plugin_enabled("extra-gestures");
         let scale_filter_enabled = config.plugin_enabled("scale-title-filter");
         let vswipe_enabled = config.plugin_enabled("vswipe");
@@ -254,7 +260,12 @@ impl Frontend {
           Duration::from_millis(config.behavior.config_reload_delay);
         self.request_redraw();
       }
-      Err(error) => eprintln!("shingle: config reload failed: {error}"),
+      Err(error) => {
+        eprintln!("shingle: config reload failed: {error}");
+        self
+          .compositor
+          .record_config_load(&path, Err(error.to_string()));
+      }
     }
   }
 

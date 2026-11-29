@@ -8,7 +8,7 @@ cargo run --bin shingle -- --ipc /tmp/shingle-ipc.socket
 
 The socket path is exported as `WAYFIRE_SOCKET` to every client Shingle starts, from restored and autostarted clients and `--spawn` programs to everything launched later, so existing Wayfire scripts work unchanged. Without `--ipc`, `WAYFIRE_SOCKET` is removed from their environment, so a nested Shingle never hands its children the host compositor's socket. Shingle's own environment is not changed; the children's comes from `Compositor::client_environment` (`shingle_session::ClientEnvironment`). Library users can start the same server with `Compositor::enable_ipc(path)`, before starting any client.
 
-`list-methods` returns a sorted inventory of the 90 supported methods. Numeric vswitch activators such as `binding_4` are matched dynamically and are not part of that count. The method table lives in `SUPPORTED_METHODS` in `crates/shingle/src/ipc.rs`.
+`list-methods` returns a sorted inventory of the 92 supported methods. Numeric vswitch activators such as `binding_4` are matched dynamically and are not part of that count. The method table lives in `SUPPORTED_METHODS` in `crates/shingle/src/ipc.rs`.
 
 ## Methods
 
@@ -155,3 +155,10 @@ What Shingle does with it:
 - `run` launches a shell command in the client environment (the compositor's `WAYLAND_DISPLAY`, `WAYFIRE_SOCKET` and its own `DISPLAY`, never the host's, and Wayfire's `XDG_CURRENT_DESKTOP`, `XCURSOR_THEME`, `XCURSOR_SIZE` and `WAYFIRE_CONFIG_FILE`, [features.md](features.md#client-environment)), returns its PID, and reaps exited children while polling.
 - `get_display` reports the Wayland socket and Shingle's X display (`"xwayland": ":N"`), which is bound at startup, so it is known before a lazy Xwayland starts; it is `""` with `xwayland.mode: false`. `get_xwayland_display` returns `{"result": "ok", "display": ":N"}` and `get_xwayland_pid` `{"result": "ok", "pid": P}`, with -1 while no Xwayland runs, as in Wayfire.
 - `layout_views` validates and applies a batch of exact view rectangles, with optional output-name checks. Invalid input causes no partial update. The rectangles are relative to the current workspace, as `configure-view`'s are.
+
+## Shingle's methods for WCM
+
+Two methods of Shingle's own serve shingle-wcm (docs/design/wcm.md):
+
+- `shingle/config-status` replies with what Shingle made of its config file the last time it read it: `path` (absolute, or null), `generation` (1 after start-up, one more after each reload attempt, failed ones included), `loaded` (whether the last load was applied), `error` (why the last reload failed, as Shingle printed it, or null) and `warnings` (one line each, of the last applied load). WCM saves a change, waits for the generation to move and shows "Saved" or the error. Recorded by the frontend (crates/shingle/src/config_status.rs, crates/shingle-frontend/src/frontend/session.rs, `reload_config`).
+- `shingle/list-outputs` replies with `outputs`, every output including those turned off through output management: `name`, `description`, `enabled`, the layout `geometry` (logical, after the transform; zero for one turned off), `position` (`auto` or `fixed`), `scale`, `transform` as Wayfire spells it, `vrr`, `current-mode` and the backend's `modes` (empty in nested and headless), sizes in physical pixels and refresh rates in millihertz. `window-rules/list-outputs` stays as Wayfire's.

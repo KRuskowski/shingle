@@ -535,6 +535,8 @@ const SUPPORTED_METHODS: &[&str] = &[
   "list-methods",
   "scale/toggle",
   "scale/toggle_all",
+  "shingle/config-status",
+  "shingle/list-outputs",
   "shingle/quit",
   "simple-tile/get-layout",
   "simple-tile/set-layout",
@@ -1111,6 +1113,77 @@ fn layout_configuration(state: &CompositorState) -> Value {
     })
     .collect::<Vec<_>>();
   Value::Array(outputs)
+}
+
+/// `shingle/list-outputs`: every output, turned off ones included, with
+/// what WCM's Monitors page edits (docs/design/wcm.md, "Monitors"):
+/// `name`, `description`, `enabled`, the layout `geometry` (logical,
+/// after the transform; zero for one turned off), `position`
+/// (`auto` or `fixed`), `scale`, `transform` as Wayfire spells it,
+/// `vrr`, the `current-mode` and the backend's `modes` (empty in nested
+/// and headless), sizes in physical pixels and refresh rates in
+/// millihertz.
+fn list_outputs_with_modes(state: &CompositorState) -> Value {
+  let modes = |info: &crate::OutputInfo| {
+    info
+      .modes
+      .iter()
+      .map(|mode| {
+        json!({
+            "width": mode.width,
+            "height": mode.height,
+            "refresh": mode.refresh_mhz,
+            "preferred": mode.preferred,
+        })
+      })
+      .collect::<Vec<_>>()
+  };
+  let position = |position: &shingle_config::OutputPosition| match position {
+    shingle_config::OutputPosition::Auto => "auto",
+    shingle_config::OutputPosition::Fixed { .. } => "fixed",
+  };
+  let mut outputs = state
+    .outputs
+    .iter()
+    .map(|output| {
+      let (width, height) = output.physical_size();
+      json!({
+          "name": output.info.name,
+          "description": output.info.description(),
+          "enabled": !output.dark,
+          "geometry": geometry(output.rect),
+          "position": position(&output.position),
+          "scale": output.scale,
+          "transform": layout_transform_name(output.transform),
+          "vrr": output.info.adaptive_sync,
+          "current-mode": {
+              "width": width,
+              "height": height,
+              "refresh": output.info.refresh_mhz,
+          },
+          "modes": modes(&output.info),
+      })
+    })
+    .collect::<Vec<_>>();
+  outputs.extend(state.outputs.disabled.iter().map(|output| {
+    json!({
+        "name": output.info.name,
+        "description": output.info.description(),
+        "enabled": false,
+        "geometry": geometry(Rect::new(0, 0, 0, 0)),
+        "position": position(&output.position),
+        "scale": output.scale,
+        "transform": layout_transform_name(output.transform),
+        "vrr": output.info.adaptive_sync,
+        "current-mode": {
+            "width": output.physical.0,
+            "height": output.physical.1,
+            "refresh": output.info.refresh_mhz,
+        },
+        "modes": modes(&output.info),
+    })
+  }));
+  json!({"outputs": outputs})
 }
 
 /// `wayfire/create-headless-output`: a virtual output of `width` by
@@ -3538,6 +3611,8 @@ pub(crate) fn respond(state: &mut CompositorState, message: &Value) -> Value {
       state.shutdown = true;
       json_ok()
     }
+    "shingle/config-status" => state.config_status.to_json(),
+    "shingle/list-outputs" => list_outputs_with_modes(state),
     _ if method.starts_with("vswitch/binding_")
       || method.starts_with("vswitch/with_win_")
       || method.starts_with("vswitch/send_win_") =>
@@ -3746,12 +3821,12 @@ mod tests {
   }
 
   #[test]
-  fn list_methods_reports_90_sorted_methods_with_input_devices() {
+  fn list_methods_reports_92_sorted_methods_with_input_devices() {
     let mut state = test_state();
     let reply = call(&mut state, "list-methods", Value::Null);
     let methods = reply["methods"].as_array().unwrap();
-    assert_eq!(methods.len(), 90);
-    assert_eq!(SUPPORTED_METHODS.len(), 90);
+    assert_eq!(methods.len(), 92);
+    assert_eq!(SUPPORTED_METHODS.len(), 92);
     assert!(SUPPORTED_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
     for method in [
       "input/list-devices",
@@ -3764,6 +3839,38 @@ mod tests {
     ] {
       assert!(methods.contains(&json!(method)), "{method}");
     }
+  }
+
+  #[test]
+  fn config_status_reports_the_recorded_loads() {
+    let mut state = test_state();
+    let reply = call(&mut state, "shingle/config-status", Value::Null);
+    assert_eq!(reply["generation"], 0);
+    assert_eq!(reply["loaded"], false);
+    state
+      .config_status
+      .record(std::path::Path::new("/c/s.yaml"), Err("no".into()));
+    let reply = call(&mut state, "shingle/config-status", Value::Null);
+    assert_eq!(reply["generation"], 1);
+    assert_eq!(reply["error"], "no");
+    assert_eq!(reply["path"], "/c/s.yaml");
+  }
+
+  #[test]
+  fn list_outputs_gives_scale_transform_and_modes() {
+    let mut state = test_state();
+    let reply = call(&mut state, "shingle/list-outputs", Value::Null);
+    let outputs = reply["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), state.outputs.iter().count());
+    let first = &outputs[0];
+    let output = state.outputs.iter().next().unwrap();
+    assert_eq!(first["name"], output.info.name);
+    assert_eq!(first["enabled"], true);
+    assert_eq!(first["scale"], output.scale);
+    assert_eq!(first["transform"], "normal");
+    assert_eq!(first["geometry"]["width"], output.rect.width);
+    assert_eq!(first["modes"], json!([]));
+    assert!(first["current-mode"]["width"].as_u64().unwrap() > 0);
   }
 
   #[test]
