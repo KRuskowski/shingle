@@ -1514,6 +1514,7 @@ fn binding<'a>(config: &'a ShingleConfig, name: &str) -> &'a Binding {
     "toggle_sticky" => &keys.toggle_sticky,
     "scale_toggle" => &keys.scale_toggle,
     "scale_toggle_all" => &keys.scale_toggle_all,
+    "expo_toggle" => &keys.expo_toggle,
     "fast_switcher_next" => &keys.fast_switcher_next,
     "fast_switcher_previous" => &keys.fast_switcher_previous,
     "invert_toggle" => &keys.invert_toggle,
@@ -1571,7 +1572,9 @@ fn binding<'a>(config: &'a ShingleConfig, name: &str) -> &'a Binding {
     "reload" => &keys.reload,
     "quit" => &keys.quit,
     "toggle_menu" => &keys.toggle_menu,
-    _ => unreachable!("unknown keybinding"),
+    // A name this table lacks shows as unbound rather than crashing the
+    // page.
+    _ => &DISABLED_BINDING,
   }
 }
 
@@ -1784,6 +1787,63 @@ mod tests {
     match find_widget_mut(&mut ui, id) {
       Some(Widget::TextInput { value, .. }) => value.clone(),
       _ => panic!("no text input {id}"),
+    }
+  }
+
+  /// The configurations every page must draw: Wayfire files like the
+  /// operator's, their YAML exports read back, and Shingle's own YAML.
+  fn sample_configs() -> Vec<(String, ShingleConfig)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = [
+      "data/wayfire.ini",
+      "data/shingle.yaml",
+      "crates/shingle-config/testdata/wayfire-stock.ini",
+      "crates/shingle-config/testdata/wayfire-wcm.ini",
+    ];
+    let mut configs = Vec::new();
+    for source in sources {
+      let (config, _) =
+        ShingleConfig::load_with_warnings(Some(&root.join(source)))
+          .unwrap_or_else(|error| panic!("{source}: {error}"));
+      let yaml = config.to_yaml().expect("exports as YAML");
+      let exported =
+        ShingleConfig::parse(&yaml, shingle_config::ConfigFormat::Yaml)
+          .unwrap_or_else(|error| panic!("{source} exported: {error}"));
+      configs.push((source.to_owned(), config));
+      configs.push((format!("{source} as YAML"), exported));
+    }
+    configs
+  }
+
+  #[test]
+  fn every_page_builds_for_wayfire_derived_configs() {
+    for (name, config) in sample_configs() {
+      for page in Page::ALL {
+        let result = std::panic::catch_unwind(|| {
+          build(&UiModel {
+            config: &config,
+            source: Path::new("in.yaml"),
+            destination: Path::new("out.yaml"),
+            page,
+            capture_action: None,
+            status: "",
+            dirty: false,
+          })
+        });
+        assert!(result.is_ok(), "{name}: page {page:?} panicked");
+      }
+    }
+  }
+
+  #[test]
+  fn every_listed_key_action_has_a_binding() {
+    let config = ShingleConfig::default();
+    for (name, _) in KEY_ACTIONS {
+      let shown = binding(&config, name);
+      assert!(
+        !std::ptr::eq(shown, &*DISABLED_BINDING),
+        "{name} is not in the binding table"
+      );
     }
   }
 

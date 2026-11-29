@@ -972,6 +972,7 @@ fn set_binding(config: &mut ShingleConfig, action: &str, binding: Binding) {
     "scale_toggle" => keys.scale_toggle = binding,
     "scale_toggle_all" => keys.scale_toggle_all = binding,
     "expo_toggle" => keys.expo_toggle = binding,
+    "expo_toggle" => keys.expo_toggle = binding,
     "fast_switcher_next" => keys.fast_switcher_next = binding,
     "fast_switcher_previous" => keys.fast_switcher_previous = binding,
     "invert_toggle" => keys.invert_toggle = binding,
