@@ -137,8 +137,26 @@ class CaptureTest(unittest.TestCase):
     # Pushed against the output's edge.
     self.assertTrue(app_checks.centred_on(dict(child, x=0), parent, area))
 
+  def test_changed_box(self):
+    view = {'x': 0, 'y': 0, 'width': 120, 'height': 80}
+    before = solid(120, 80, (0, 0, 0))
+    dropdown = {'x': 10, 'y': 10, 'width': 100, 'height': 30}
+    after = painted(120, 80, (0, 0, 0), dropdown, (60, 60, 64))
+    self.assertEqual(app_checks.changed_box(before, after, view),
+                     (10, 10, 108, 38))
+    self.assertIsNone(app_checks.changed_box(before, before, view))
+    # A narrow change, such as a focus ring's edge, is no dropdown.
+    edge = {'x': 10, 'y': 50, 'width': 4, 'height': 20}
+    ring = painted(120, 80, (0, 0, 0), edge, (255, 255, 255))
+    self.assertIsNone(app_checks.changed_box(before, ring, view))
+
 class AppsTest(unittest.TestCase):
   """The swept applications' settings."""
+
+  def test_only_firefox_has_the_select_step(self):
+    self.assertEqual([app.name for app in app_checks.APPS if app.select],
+                     ['firefox'])
+    self.assertIn('select', app_checks.STEPS)
 
   def test_only_vlc_has_an_orphan_dialog(self):
     orphans = [app.name for app in app_checks.APPS if app.orphan_dialog]

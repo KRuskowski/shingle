@@ -79,7 +79,7 @@ TOKEN_TYPED = 'shingle typed 42'
 BROWSER_SETTLE = 8
 TOKEN_PASTED = 'shingle pasted 7'
 STEPS = ('maps', 'tiles', 'draws', 'focus', 'typing', 'popup', 'dialog',
-         'copy', 'paste', 'resize-tiler', 'resize-drag', 'fullscreen',
+         'copy', 'paste', 'select', 'resize-tiler', 'resize-drag', 'fullscreen',
          'workspace', 'output', 'close', 'protocol', 'crash')
 # US layout: characters typed with Shift, and the key of each.
 SHIFTED = {'_': 'KEY_MINUS', '+': 'KEY_EQUAL', ':': 'KEY_SEMICOLON',
@@ -93,6 +93,25 @@ PLAIN = {' ': 'KEY_SPACE', '\n': 'KEY_ENTER', '-': 'KEY_MINUS',
          ',': 'KEY_COMMA', '.': 'KEY_DOT', '/': 'KEY_SLASH',
          '[': 'KEY_LEFTBRACE', ']': 'KEY_RIGHTBRACE', '\\': 'KEY_BACKSLASH',
          '`': 'KEY_GRAVE', '\t': 'KEY_TAB'}
+# A page with one <select> in its lower half on black, with three
+# options; picking one writes its value into the title. Firefox draws the
+# open dropdown as a subsurface of its window, with its own colours.
+SELECT_PAGE = ('data:text/html,<title>picked-none</title>'
+               '<body style="margin:0;background:black">'
+               '<select onchange="document.title=\'picked-\'+this.value" '
+               'style="position:fixed;left:10vw;top:40vh;width:80vw;'
+               'height:50vh;font-size:6vh;background:black;color:white">'
+               '<option value=one>one<option value=two>two'
+               '<option value=three>three</select>')
+SELECT_OPTIONS = 3
+# Captures are compared every SELECT_STEP pixels; a channel that moved by
+# more than SELECT_CHANGE is a change, and a row of the dropdown changed
+# across at least SELECT_ROW of the window's width.
+SELECT_STEP = 2
+SELECT_CHANGE = 30
+SELECT_ROW = 0.5
+# Seconds between the page's title and the click on its <select>.
+SELECT_SETTLE = 2
 MODIFIERS = {'ctrl': 'KEY_LEFTCTRL', 'shift': 'KEY_LEFTSHIFT',
              'alt': 'KEY_LEFTALT', 'super': 'KEY_LEFTMETA'}
 NAMED_KEYS = {'esc': 'KEY_ESC', 'enter': 'KEY_ENTER', 'tab': 'KEY_TAB',
@@ -460,7 +479,8 @@ class App:
   def __init__(self, name, command, text=None, popup='right-click',
                dialog=None, fullscreen_key=None, environment=None,
                heavy=False, prepare=None, kind='wayland', map_timeout=None,
-               copy_paste=True, dismiss=None, orphan_dialog=None):
+               copy_paste=True, dismiss=None, orphan_dialog=None,
+               select=False):
     """`command` may contain `{dir}` (the app's files) and `{home}`.
 
     `text` is how typed text is checked: 'shell' (typed commands write a
@@ -472,7 +492,7 @@ class App:
     closed before the scenario. `orphan_dialog`, when set, says why the
     app's dialog has no parent, so that it is tiled as Wayfire tiles it:
     the dialog step then checks only that it is drawn, focused and
-    closed."""
+    closed. `select` runs the <select> step (SELECT_PAGE)."""
     self.name = name
     self.command = command
     self.text = text
@@ -487,6 +507,36 @@ class App:
     self.copy_paste = copy_paste
     self.dismiss = dismiss
     self.orphan_dialog = orphan_dialog
+    self.select = select
+
+def changed_box(before, after, area):
+  """The box (left, top, right, bottom) of the tallest run of rows of
+  the geometry dict `area` that changed from `before` to `after` across
+  at least SELECT_ROW of its width, sampled every SELECT_STEP pixels:
+  an opened dropdown. None without one."""
+  def changed(x, y):
+    return any(abs(first - second) > SELECT_CHANGE for first, second
+               in zip(before.pixel(x, y), after.pixel(x, y)))
+  xs = [x for x in range(area['x'], area['x'] + area['width'], SELECT_STEP)
+        if 0 <= x < min(before.width, after.width)]
+  rows = []
+  for y in range(area['y'], area['y'] + area['height'], SELECT_STEP):
+    if not 0 <= y < min(before.height, after.height):
+      continue
+    hits = [x for x in xs if changed(x, y)]
+    if len(hits) * SELECT_STEP >= SELECT_ROW * area['width']:
+      rows.append((y, min(hits), max(hits)))
+  runs = []
+  for row in rows:
+    if runs and row[0] - runs[-1][-1][0] <= SELECT_STEP:
+      runs[-1].append(row)
+    else:
+      runs.append([row])
+  if not runs:
+    return None
+  run = max(runs, key=len)
+  return (min(row[1] for row in run), run[0][0],
+          max(row[2] for row in run), run[-1][0])
 
 def _write(path, data):
   mode = 'wb' if isinstance(data, bytes) else 'w'
@@ -587,7 +637,8 @@ APPS = (
         text='editor', dialog='ctrl+o', heavy=True, map_timeout=180),
     App('firefox', ['firefox', '--no-remote', '--new-instance', '--profile',
                     '{dir}/profile', 'about:blank'],
-        text='browser', dialog='ctrl+o', heavy=True, prepare=_prepare_firefox),
+        text='browser', dialog='ctrl+o', heavy=True, prepare=_prepare_firefox,
+        select=True),
     App('chromium', ['chromium', *CHROMIUM_FLAGS], text='browser',
         dialog='ctrl+o', heavy=True),
     App('google-chrome', ['google-chrome', *CHROMIUM_FLAGS], text='browser',
@@ -899,7 +950,7 @@ class Scenario:
         return
       for step in (self.step_tiles, self.step_draws, self.step_focus,
                    self.step_typing, self.step_popup, self.step_dialog,
-                   self.step_copy_paste, self.step_resize,
+                   self.step_copy_paste, self.step_select, self.step_resize,
                    self.step_fullscreen, self.step_workspace,
                    self.step_output, self.step_close):
         if step != self.step_close and self.main_view() is None:
@@ -1249,6 +1300,53 @@ class Scenario:
         self.sweep.chord('esc')
     finally:
       copier.stop()
+
+  def step_select(self):
+    """A click opens a <select>'s dropdown and a click on its second
+    option picks it, which the page writes into its title. Firefox draws
+    the dropdown as a subsurface of its window; before Shingle kept the
+    keyboard on the window's own surface, the first click moved it to
+    the subsurface and Firefox closed the dropdown at once."""
+    if not self.app.select:
+      return self.skip('select', 'no <select> scenario')
+    self.sweep.chord('ctrl+l')
+    time.sleep(0.5)
+    self.sweep.type_text(SELECT_PAGE, delay=0.01)
+    time.sleep(0.5)
+    self.sweep.chord('enter')
+
+    def title():
+      return (self.main_view() or {}).get('title', '')
+    loaded = xw.wait_for(lambda: 'picked-none' in title(), timeout=20)
+    # The title comes before the page takes input.
+    time.sleep(SELECT_SETTLE)
+    base = self.base()
+    before = self.sweep.settled('select-closed', lambda shot: True)
+    self.sweep.click((base['x'] + base['width'] // 2,
+                      base['y'] + base['height'] * 2 // 3))
+    # Away from the options, so that none is highlighted under it, and
+    # from the toolbar, whose buttons show tooltips: the page's bottom
+    # left corner, below the <select>.
+    self.sweep.shingle.call(
+        'stipc/move_cursor',
+        {'x': base['x'] + 5, 'y': base['y'] + base['height'] - 5})
+    shot = self.sweep.settled(
+        'select-open',
+        lambda shot: changed_box(before, shot, base) is not None,
+        timeout=10) if before else None
+    box = changed_box(before, shot, base) if shot else None
+    if box is None:
+      subsurfaces = debug_requests(self.log(), 'wl_subcompositor',
+                                   'get_subsurface')
+      return self.record('select', False,
+                         f'no dropdown shown; title {title()!r}, '
+                         f'{subsurfaces} subsurfaces')
+    # The middle of the second of the dropdown's equal rows.
+    row = (box[3] - box[1]) / SELECT_OPTIONS
+    self.sweep.click(((box[0] + box[2]) // 2, int(box[1] + 1.5 * row)))
+    picked = xw.wait_for(lambda: 'picked-two' in title(), timeout=10)
+    self.record('select', loaded and picked,
+                f'title {title()!r}, the dropdown at {box}')
 
   def redrawn(self, step):
     """(passed, detail): the main view is drawn to its edges."""
