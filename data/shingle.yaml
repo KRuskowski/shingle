@@ -180,6 +180,15 @@ grid:
   preview_base_color: [0.5, 0.5, 1.0, 0.5]
   preview_border_color: [0.25, 0.25, 0.5, 0.8]
   preview_border_width: 3
+  # A Shingle extra: the dragged window lifts, shrinks a little, casts a
+  # soft shadow and tilts with the drag; the drop target glides; a drop
+  # flies the window into its tile and Esc flies it back.
+  effects:
+    enabled: true
+    lift_scale: 0.92
+    tilt: 4.0
+    shadow: 28
+    spring: 200
 
 extra_gestures:
   move_fingers: 3

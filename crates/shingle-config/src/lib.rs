@@ -583,6 +583,7 @@ impl ShingleConfig {
   pub(crate) fn validate_fields(&self) -> Result<(), ConfigError> {
     self.lock.validate()?;
     self.focus.highlight.validate()?;
+    self.grid.effects.validate()?;
     if !(1..=20).contains(&self.extra_gestures.move_fingers)
       || !(1..=20).contains(&self.extra_gestures.close_fingers)
       || !(1..=10_000).contains(&self.extra_gestures.move_delay)
@@ -985,6 +986,8 @@ pub struct GridConfig {
   /// Border width of the snap preview, in logical pixels. `[move]
   /// preview_border_width`; default 3.
   pub preview_border_width: u32,
+  /// How a dragged window lifts, glides and settles, a Shingle extra.
+  pub effects: DragEffectsConfig,
 }
 
 impl Default for GridConfig {
@@ -1000,6 +1003,92 @@ impl Default for GridConfig {
       preview_base_color: [0.5, 0.5, 1.0, 0.5],
       preview_border_color: [0.25, 0.25, 0.5, 0.8],
       preview_border_width: 3,
+      effects: DragEffectsConfig::default(),
+    }
+  }
+}
+
+/// How a window dragged with the move binding looks, a Shingle extra
+/// Wayfire does not have (docs/design/wayfire-gaps.md, prettier tile
+/// dragging as built). On, the dragged window lifts: it shrinks a little
+/// about the pointer, casts a soft shadow and tilts faintly with the
+/// drag's speed; the drop target is a rounded outline that glides between
+/// candidates while the tiles that would move make room; a drop flies the
+/// window into its tile and a cancel flies it back. In a Wayfire file
+/// these are `[move] effects`, `effects_lift_scale`, `effects_tilt`,
+/// `effects_shadow` and `effects_spring`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DragEffectsConfig {
+  /// Whether drags are drawn with the effects at all; off, a drag looks
+  /// as in Wayfire. Default true.
+  pub enabled: bool,
+  /// The dragged window's size while lifted, as a fraction of its own,
+  /// [`DragEffectsConfig::MIN_LIFT_SCALE`] to 1; default 0.92.
+  pub lift_scale: f64,
+  /// The largest tilt the drag's speed gives the window, in degrees, 0
+  /// (none) to [`DragEffectsConfig::MAX_TILT`]; default 4.
+  pub tilt: f64,
+  /// How far the shadow under the lifted window reaches past its edge,
+  /// in logical pixels, 0 (none) to [`DragEffectsConfig::MAX_SHADOW`];
+  /// default 28.
+  pub shadow: u32,
+  /// How long the springs take to settle, in milliseconds: the drop's
+  /// flight, the target outline's glide and the tiles making room; 0
+  /// jumps, at most [`DragEffectsConfig::MAX_SPRING`]. Default 200.
+  pub spring: u64,
+}
+
+impl DragEffectsConfig {
+  /// The smallest lift scale.
+  pub const MIN_LIFT_SCALE: f64 = 0.5;
+  /// The largest tilt, in degrees.
+  pub const MAX_TILT: f64 = 15.0;
+  /// The widest shadow, in logical pixels.
+  pub const MAX_SHADOW: u32 = 64;
+  /// The slowest spring, in milliseconds.
+  pub const MAX_SPRING: u64 = 2000;
+
+  /// Checks the ranges documented on the fields.
+  pub fn validate(&self) -> Result<(), ConfigError> {
+    if !self.lift_scale.is_finite()
+      || !(Self::MIN_LIFT_SCALE..=1.0).contains(&self.lift_scale)
+    {
+      return Err(ConfigError::Invalid(format!(
+        "grid.effects.lift_scale must be {}–1",
+        Self::MIN_LIFT_SCALE
+      )));
+    }
+    if !self.tilt.is_finite() || !(0.0..=Self::MAX_TILT).contains(&self.tilt) {
+      return Err(ConfigError::Invalid(format!(
+        "grid.effects.tilt must be 0–{}",
+        Self::MAX_TILT
+      )));
+    }
+    if self.shadow > Self::MAX_SHADOW {
+      return Err(ConfigError::Invalid(format!(
+        "grid.effects.shadow must be at most {}",
+        Self::MAX_SHADOW
+      )));
+    }
+    if self.spring > Self::MAX_SPRING {
+      return Err(ConfigError::Invalid(format!(
+        "grid.effects.spring must be at most {}",
+        Self::MAX_SPRING
+      )));
+    }
+    Ok(())
+  }
+}
+
+impl Default for DragEffectsConfig {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      lift_scale: 0.92,
+      tilt: 4.0,
+      shadow: 28,
+      spring: 200,
     }
   }
 }
@@ -3666,6 +3755,68 @@ mod tests {
       "focus:\n  highlight:\n    pop_tilt: 45\n",
       "focus:\n  highlight:\n    glow: 64\n",
       "focus:\n  highlight:\n    duration: 20000\n",
+    ] {
+      assert!(
+        ShingleConfig::parse(bad, ConfigFormat::Yaml).is_err(),
+        "{bad}"
+      );
+    }
+  }
+
+  #[test]
+  fn drag_effects_are_on_by_default_and_import_from_move() {
+    assert_eq!(GridConfig::default().effects, DragEffectsConfig::default());
+    assert!(DragEffectsConfig::default().enabled);
+    // On under a Wayfire file that does not name them.
+    let plain = ShingleConfig::parse(
+      "[core]\nplugins = move simple-tile\n",
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert_eq!(plain.grid.effects, DragEffectsConfig::default());
+    let (wayfire, warnings) = ShingleConfig::parse_with_warnings(
+      concat!(
+        "[core]\nplugins = move simple-tile\n",
+        "[move]\n",
+        "effects = false\n",
+        "effects_lift_scale = 0.9\n",
+        "effects_tilt = 2\n",
+        "effects_shadow = 12\n",
+        "effects_spring = 300ms\n",
+      ),
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let effects = wayfire.grid.effects;
+    assert!(!effects.enabled);
+    assert_eq!(effects.lift_scale, 0.9);
+    assert_eq!(effects.tilt, 2.0);
+    assert_eq!(effects.shadow, 12);
+    assert_eq!(effects.spring, 300);
+    // Out of range is a warning and keeps the default.
+    let (wide, warnings) = ShingleConfig::parse_with_warnings(
+      "[core]\nplugins = move\n[move]\neffects_lift_scale = 0.2\n",
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert_eq!(wide.grid.effects.lift_scale, 0.92);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let yaml = ShingleConfig::parse(
+      "grid:\n  effects:\n    tilt: 0\n    spring: 0\n",
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert_eq!(yaml.grid.effects.tilt, 0.0);
+    assert_eq!(yaml.grid.effects.spring, 0);
+    assert_eq!(yaml.grid.effects.lift_scale, 0.92);
+    for bad in [
+      "grid:\n  effects:\n    lift_scale: 1.5\n",
+      "grid:\n  effects:\n    lift_scale: 0.1\n",
+      "grid:\n  effects:\n    tilt: 30\n",
+      "grid:\n  effects:\n    shadow: 100\n",
+      "grid:\n  effects:\n    spring: 5000\n",
+      "grid:\n  effects:\n    wobble: true\n",
     ] {
       assert!(
         ShingleConfig::parse(bad, ConfigFormat::Yaml).is_err(),

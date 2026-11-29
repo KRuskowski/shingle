@@ -1046,6 +1046,22 @@ fn apply(
     ("move", "preview_border_width") => {
       config.grid.preview_border_width = number(value)?;
     }
+    // Shingle extras in Wayfire's move section, which Wayfire ignores.
+    ("move", "effects") => {
+      config.grid.effects.enabled = boolean(value)?;
+    }
+    ("move", "effects_lift_scale") => {
+      config.grid.effects.lift_scale = number(value)?;
+    }
+    ("move", "effects_tilt") => {
+      config.grid.effects.tilt = number(value)?;
+    }
+    ("move", "effects_shadow") => {
+      config.grid.effects.shadow = number(value)?;
+    }
+    ("move", "effects_spring") => {
+      config.grid.effects.spring = AnimationDuration::parse(value)?.ms;
+    }
     ("workarounds", "all_dialogs_modal") => {
       config.behavior.all_dialogs_modal = boolean(value)?;
     }
