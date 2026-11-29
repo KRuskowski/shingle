@@ -10,6 +10,12 @@ ab_glyph = "0.2"
 # resvg's version, already in the tree; it finds fonts in fontconfig's
 # directories, ~/.fonts among them.
 fontdb = "0.15"
+# Time zones by TZID, from the system's zoneinfo.
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+] }
 libc = "0.2"
 rustix.workspace = true
 serde_json.workspace = true

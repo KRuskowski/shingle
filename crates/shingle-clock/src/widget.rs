@@ -46,8 +46,7 @@ pub fn read_calendar(path: &Path) -> Calendar {
       return Calendar::default();
     }
   };
-  let (calendar, warnings) =
-    Calendar::parse(&text, &|epoch| local_time(epoch).date);
+  let (calendar, warnings) = Calendar::parse(&text);
   for warning in warnings.iter().take(5) {
     eprintln!("shingle-clock: {}: {warning}", path.display());
   }
@@ -100,9 +99,11 @@ impl Widget {
       title: month_title(now.date),
       weekdays,
       today: Some(now.date.day),
-      events: self
-        .calendar
-        .days_with_events(now.date.year, now.date.month),
+      events: self.calendar.days_with_events(
+        now.date.year,
+        now.date.month,
+        &|epoch| local_time(epoch).date,
+      ),
       week_numbers: config.week_numbers,
       grid,
     }

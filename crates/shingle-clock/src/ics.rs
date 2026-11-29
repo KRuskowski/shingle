@@ -1,79 +1,68 @@
-//! A small iCalendar (RFC 5545) reader for the calendar's event dots.
+//! A small iCalendar (RFC 5545) reader for the calendar's event dots,
+//! made for what Google Calendar and Outlook export as well as for hand
+//! written files.
 //!
-//! Only `VEVENT`s are read, and of them `DTSTART`, `DTEND`, `DURATION`,
-//! `SUMMARY`, `RRULE` and `EXDATE`. A start with `VALUE=DATE` is an
-//! all-day event, whose `DTEND` is exclusive; a UTC time (`...Z`) is
-//! moved to local time; a time with `TZID` or without a zone is taken
-//! as local wall-clock time, which is right for events in the local
-//! zone. `RRULE` is followed for `FREQ` `DAILY`, `WEEKLY` (with a plain
-//! `BYDAY` list), `MONTHLY` and `YEARLY` with `INTERVAL`, `COUNT` and
-//! `UNTIL`; a rule with other parts shows its first occurrence only and
-//! is reported.
+//! Only `VEVENT`s and `VTIMEZONE`s are read. Of an event: `UID`,
+//! `DTSTART`, `DTEND`, `DURATION`, `RRULE`, `RDATE`, `EXDATE`,
+//! `RECURRENCE-ID` and `STATUS`. A start with `VALUE=DATE` is an all-day
+//! event, whose `DTEND` is exclusive. A time with `TZID` is in that zone
+//! ([`zone`]: IANA and Windows names through the system's zoneinfo, else
+//! the file's `VTIMEZONE`), a UTC time (`...Z`) in UTC, and a time
+//! without either is local wall-clock time; each occurrence is moved to
+//! local days when the dots are counted. Recurrence follows [`rrule`];
+//! an override (`RECURRENCE-ID`) replaces its occurrence of the event
+//! with the same `UID`, and `STATUS:CANCELLED` removes an event or one
+//! occurrence. Only the shown month, with a margin, is ever expanded, so
+//! that files with years of events stay cheap.
+//!
+//! Warnings name the line they come from, never an event's title: the
+//! warnings of a subscription go to Shingle's log.
 
-use std::collections::{BTreeSet, HashSet};
+pub mod rrule;
+pub mod zone;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub use rrule::{Frequency, Rule};
+pub use zone::Zone;
+use zone::{
+  Block, Lookup, Observance, Resolver, from_wall_seconds, wall_seconds,
+};
 
 use crate::civil::{Date, days_in_month};
 
-/// How often a recurring event repeats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frequency {
-  /// Every `interval` days.
-  Daily,
-  /// Every `interval` weeks, on the start's weekday or `BYDAY`'s.
-  Weekly,
-  /// Every `interval` months on the start's day; months without that day
-  /// are skipped, as RFC 5545 says.
-  Monthly,
-  /// Every `interval` years on the start's month and day.
-  Yearly,
-}
-
-/// A recurrence rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rule {
-  /// The frequency.
-  pub frequency: Frequency,
-  /// Its multiple, at least 1.
-  pub interval: u32,
-  /// How many occurrences there are, if limited.
-  pub count: Option<u32>,
-  /// The last day an occurrence may start, if limited.
-  pub until: Option<Date>,
-  /// For a weekly rule, the ISO weekdays (1 for Monday) it falls on;
-  /// empty for the start's weekday.
-  pub weekdays: Vec<u32>,
-}
-
-/// One event.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One event, or one moved occurrence of a recurring event.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Event {
-  /// The first day.
+  /// Its `UID`, empty when it has none.
+  pub uid: String,
+  /// The first day, wall-clock in `zone`.
   pub start: Date,
-  /// How many days each occurrence covers, at least 1.
-  pub span: u32,
-  /// Whether it lasts whole days.
-  pub all_day: bool,
-  /// Its title.
-  pub summary: String,
+  /// The start's second of the day; `None` for an all-day event.
+  pub time: Option<u32>,
+  /// The zone of its times.
+  pub zone: Zone,
+  /// How long each occurrence lasts, in seconds; whole days for an
+  /// all-day event, at least one.
+  pub duration: i64,
   /// How it repeats.
   pub rule: Option<Rule>,
-  /// Start days of occurrences that were removed.
+  /// Start days, wall-clock in `zone`, of occurrences removed by
+  /// `EXDATE`, by an override or by a cancelled override.
   pub excluded: HashSet<Date>,
+  /// Start days added by `RDATE`.
+  pub extra: Vec<Date>,
 }
 
 /// The events of a file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calendar {
-  /// Every event read.
+  /// Every event read, overrides as events of their own.
   pub events: Vec<Event>,
 }
 
-/// The most occurrences of one rule walked through for one month, so
-/// that a daily rule from the distant past stays cheap.
-const MAX_STEPS: u32 = 200_000;
-
 /// A date and time as written: the date, the seconds into it, and
-/// whether it is UTC.
+/// whether it is UTC or a date alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
   date: Date,
@@ -83,14 +72,14 @@ struct Stamp {
 }
 
 /// Unfolds lines: a line starting with a space or tab continues the one
-/// before it.
-fn unfold(text: &str) -> Vec<String> {
-  let mut lines: Vec<String> = Vec::new();
-  for line in text.split('\n') {
+/// before it. Each line comes with its number, from 1, in the file.
+fn unfold(text: &str) -> Vec<(usize, String)> {
+  let mut lines: Vec<(usize, String)> = Vec::new();
+  for (index, line) in text.split('\n').enumerate() {
     let line = line.strip_suffix('\r').unwrap_or(line);
     match (line.chars().next(), lines.last_mut()) {
-      (Some(' ' | '\t'), Some(last)) => last.push_str(&line[1..]),
-      _ => lines.push(line.to_owned()),
+      (Some(' ' | '\t'), Some((_, last))) => last.push_str(&line[1..]),
+      _ => lines.push((index + 1, line.to_owned())),
     }
   }
   lines
@@ -120,7 +109,7 @@ fn content_line(line: &str) -> Option<(String, Parameters, &str)> {
     .map(|(key, value)| {
       (
         key.trim().to_ascii_uppercase(),
-        value.trim_matches('"').to_owned(),
+        value.trim().trim_matches('"').to_owned(),
       )
     })
     .collect();
@@ -168,7 +157,7 @@ fn stamp(value: &str) -> Option<Stamp> {
   }
   Some(Stamp {
     date,
-    seconds: hour * 3600 + minute * 60 + second,
+    seconds: hour * 3600 + minute * 60 + second.min(59),
     utc,
     date_only: false,
   })
@@ -209,280 +198,501 @@ fn duration(value: &str) -> Option<i64> {
   (any && number.is_empty()).then_some(sign * total)
 }
 
-fn weekday_code(code: &str) -> Option<u32> {
-  ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
-    .iter()
-    .position(|day| *day == code)
-    .map(|index| index as u32 + 1)
+/// One content line of a component.
+#[derive(Clone, Debug)]
+struct Property {
+  line: usize,
+  name: String,
+  parameters: Parameters,
+  value: String,
 }
 
-/// Parses an `RRULE` value; `Err` names what is not followed.
-fn rule(value: &str, to_local: &dyn Fn(i64) -> Date) -> Result<Rule, String> {
-  let mut frequency = None;
-  let mut rule = Rule {
-    frequency: Frequency::Daily,
-    interval: 1,
-    count: None,
-    until: None,
-    weekdays: Vec::new(),
-  };
-  for part in value.split(';').filter(|part| !part.is_empty()) {
-    let (key, value) = part.split_once('=').ok_or(part.to_owned())?;
-    match key.to_ascii_uppercase().as_str() {
-      "FREQ" => {
-        frequency = Some(match value.to_ascii_uppercase().as_str() {
-          "DAILY" => Frequency::Daily,
-          "WEEKLY" => Frequency::Weekly,
-          "MONTHLY" => Frequency::Monthly,
-          "YEARLY" => Frequency::Yearly,
-          other => return Err(format!("FREQ={other}")),
-        })
+impl Property {
+  fn parameter(&self, key: &str) -> Option<&str> {
+    self
+      .parameters
+      .iter()
+      .find(|(name, _)| name == key)
+      .map(|(_, value)| value.as_str())
+  }
+
+  fn date_value(&self) -> bool {
+    self
+      .parameter("VALUE")
+      .is_some_and(|value| value.eq_ignore_ascii_case("DATE"))
+  }
+}
+
+/// The parts of a file: its events' and time zones' lines.
+#[derive(Default)]
+struct Components {
+  events: Vec<Vec<Property>>,
+  timezones: HashMap<String, Block>,
+}
+
+/// Splits `text` into components; lines outside events and time zones,
+/// and those of alarms inside events, are dropped.
+fn components(text: &str, warnings: &mut Vec<String>) -> Components {
+  let mut found = Components::default();
+  let mut stack: Vec<String> = Vec::new();
+  let mut event: Vec<Property> = Vec::new();
+  let mut timezone: (Option<String>, Block) = (None, Block::default());
+  let mut observance: Vec<Property> = Vec::new();
+  for (line, text) in unfold(text) {
+    let Some((name, parameters, value)) = content_line(&text) else {
+      if !text.trim().is_empty() {
+        warnings.push(format!("line {line}: not a content line"));
       }
-      "INTERVAL" => {
-        rule.interval = digits(value)
-          .filter(|interval| *interval > 0)
-          .ok_or(part.to_owned())?
+      continue;
+    };
+    let upper = value.trim().to_ascii_uppercase();
+    match name.as_str() {
+      "BEGIN" => {
+        match upper.as_str() {
+          "VEVENT" => event.clear(),
+          "VTIMEZONE" => timezone = (None, Block::default()),
+          "STANDARD" | "DAYLIGHT" => observance.clear(),
+          _ => {}
+        }
+        stack.push(upper);
+        continue;
       }
-      "COUNT" => rule.count = Some(digits(value).ok_or(part.to_owned())?),
-      "UNTIL" => {
-        let until = stamp(value).ok_or(part.to_owned())?;
-        rule.until = Some(local_date(until, to_local));
+      "END" => {
+        let Some(depth) = stack.iter().rposition(|open| *open == upper) else {
+          continue;
+        };
+        stack.truncate(depth);
+        let parent = stack.last().map(String::as_str);
+        match upper.as_str() {
+          "VEVENT" if !stack.contains(&"VEVENT".to_owned()) => {
+            found.events.push(std::mem::take(&mut event))
+          }
+          "STANDARD" | "DAYLIGHT" if parent == Some("VTIMEZONE") => {
+            match read_observance(&observance) {
+              Some(read) => timezone.1.rules.observances.push(read),
+              None => warnings
+                .push(format!("line {line}: a time zone part is unreadable")),
+            }
+          }
+          "VTIMEZONE" => {
+            if let (Some(tzid), block) = std::mem::take(&mut timezone) {
+              found.timezones.insert(tzid, block);
+            }
+          }
+          _ => {}
+        }
+        continue;
       }
-      "BYDAY" => {
-        rule.weekdays = value
-          .split(',')
-          .map(|code| weekday_code(&code.trim().to_ascii_uppercase()))
-          .collect::<Option<Vec<_>>>()
-          .ok_or(part.to_owned())?
-      }
-      "WKST" => {}
-      _ => return Err(part.to_owned()),
+      _ => {}
+    }
+    let property = Property {
+      line,
+      name,
+      parameters,
+      value: value.to_owned(),
+    };
+    match stack.last().map(String::as_str) {
+      Some("VEVENT") => event.push(property),
+      Some("VTIMEZONE") => match property.name.as_str() {
+        "TZID" => timezone.0 = Some(property.value.trim().to_owned()),
+        "X-LIC-LOCATION" => {
+          timezone.1.location = Some(property.value.trim().to_owned())
+        }
+        _ => {}
+      },
+      Some("STANDARD" | "DAYLIGHT") => observance.push(property),
+      _ => {}
     }
   }
-  rule.frequency = frequency.ok_or("no FREQ".to_owned())?;
-  if !rule.weekdays.is_empty() && rule.frequency != Frequency::Weekly {
-    return Err("BYDAY outside a weekly rule".into());
+  found
+}
+
+/// A `STANDARD` or `DAYLIGHT` part from its lines.
+fn read_observance(properties: &[Property]) -> Option<Observance> {
+  let mut start = None;
+  let mut offset_from = None;
+  let mut offset_to = None;
+  let mut rule = None;
+  let mut dates = Vec::new();
+  for property in properties {
+    match property.name.as_str() {
+      "DTSTART" => {
+        start = stamp(&property.value).map(|stamp| (stamp.date, stamp.seconds))
+      }
+      "TZOFFSETFROM" => offset_from = zone::utc_offset(&property.value),
+      "TZOFFSETTO" => offset_to = zone::utc_offset(&property.value),
+      "RRULE" => rule = Some(property.value.clone()),
+      "RDATE" => dates.extend(
+        property
+          .value
+          .split(',')
+          .filter_map(stamp)
+          .map(|stamp| (stamp.date, stamp.seconds)),
+      ),
+      _ => {}
+    }
   }
-  Ok(rule)
+  let (offset_from, offset_to) = (offset_from?, offset_to?);
+  // UNTIL is in UTC; as wall time before the change it is near enough
+  // for a yearly rule.
+  let until = |value: &str| {
+    stamp(value).map(|stamp| {
+      let wall = wall_seconds(stamp.date, stamp.seconds)
+        + if stamp.utc { i64::from(offset_from) } else { 0 };
+      from_wall_seconds(wall)
+    })
+  };
+  let rule = match rule {
+    Some(text) => Some(rrule::parse(&text, &until).ok()?),
+    None => None,
+  };
+  Some(Observance {
+    start: start?,
+    offset_from,
+    offset_to,
+    rule,
+    dates,
+  })
 }
 
-/// The local date of a stamp: UTC times through `to_local`, others as
-/// written.
-fn local_date(stamp: Stamp, to_local: &dyn Fn(i64) -> Date) -> Date {
-  if stamp.utc {
-    to_local(stamp.date.days() * 86_400 + i64::from(stamp.seconds))
-  } else {
-    stamp.date
-  }
+/// A time with its zone.
+#[derive(Clone, Debug, PartialEq)]
+struct Moment {
+  date: Date,
+  seconds: u32,
+  date_only: bool,
+  zone: Zone,
 }
 
-/// What one `VEVENT` held so far.
-#[derive(Default)]
-struct Pending {
-  start: Option<Stamp>,
-  end: Option<Stamp>,
-  duration: Option<i64>,
-  summary: String,
-  rule: Option<String>,
-  excluded: Vec<Stamp>,
-}
-
-impl Pending {
-  fn finish(
-    self,
-    to_local: &dyn Fn(i64) -> Date,
-    warnings: &mut Vec<String>,
-  ) -> Option<Event> {
-    let Some(start) = self.start else {
-      warnings.push(format!("event {:?} has no DTSTART", self.summary));
+impl Moment {
+  /// The epoch second; `None` for a date or floating time.
+  fn epoch(&self) -> Option<i64> {
+    if self.date_only {
       return None;
-    };
-    let first = local_date(start, to_local);
-    // The last day the event covers, from DTEND (exclusive at midnight
-    // and for dates) or DURATION.
-    let last = match (self.end, self.duration) {
-      (Some(end), _) => {
-        let end_date = local_date(end, to_local);
-        let at_midnight = end.date_only
-          || (end.seconds == 0 && {
-            let start_seconds =
-              start.date.days() * 86_400 + i64::from(start.seconds);
-            end.date.days() * 86_400 > start_seconds
-          });
-        if at_midnight {
-          end_date.add_days(-1)
-        } else {
-          end_date
-        }
-      }
-      (None, Some(seconds)) if seconds > 0 => {
-        let from = start.date.days() * 86_400 + i64::from(start.seconds);
-        // An end exactly at midnight belongs to the day before.
-        let to = from + seconds - 1;
-        let end = Date::from_days(to.div_euclid(86_400));
-        if start.utc { to_local(to) } else { end }
-      }
-      _ => first,
-    };
-    let span = (last.days() - first.days() + 1).max(1) as u32;
-    let rule = match self.rule.as_deref().map(|text| rule(text, to_local)) {
-      Some(Ok(rule)) => Some(rule),
-      Some(Err(part)) => {
-        warnings.push(format!(
-          "event {:?} repeats with {part}, which is not followed; only \
-           its first day is marked",
-          self.summary
+    }
+    self.zone.to_epoch(self.date, self.seconds)
+  }
+
+  /// The wall-clock date and second in `zone`: through the epoch when
+  /// both have one, else as written.
+  fn wall_in(&self, zone: &Zone) -> (Date, u32) {
+    self
+      .epoch()
+      .and_then(|epoch| zone.wall(epoch))
+      .unwrap_or((self.date, self.seconds))
+  }
+}
+
+/// What an event's lines say.
+struct Read {
+  uid: String,
+  start: Moment,
+  end: Option<Moment>,
+  duration: Option<i64>,
+  rule: Option<String>,
+  rule_line: usize,
+  exdates: Vec<Moment>,
+  rdates: Vec<Moment>,
+  recurrence_id: Option<Moment>,
+  cancelled: bool,
+}
+
+/// Reads times and zones out of one event's lines.
+struct Reader<'a, 'b> {
+  resolver: Resolver<'a>,
+  warnings: &'b mut Vec<String>,
+}
+
+impl Reader<'_, '_> {
+  fn moments(&mut self, property: &Property) -> Vec<Moment> {
+    let date_value = property.date_value();
+    let zone = property.parameter("TZID").map(|tzid| tzid.to_owned());
+    let mut found = Vec::new();
+    for part in property.value.split(',') {
+      // A PERIOD's start is enough for a day.
+      let part = part.split('/').next().unwrap_or(part);
+      let Some(stamp) = stamp(part) else {
+        self.warnings.push(format!(
+          "line {}: unreadable {} value",
+          property.line, property.name
         ));
+        continue;
+      };
+      let date_only = date_value || stamp.date_only;
+      let zone = match (&zone, stamp.utc) {
+        _ if date_only => Zone::Floating,
+        (_, true) => Zone::Utc,
+        (Some(tzid), false) => self.resolver.zone(tzid),
+        (None, false) => Zone::Floating,
+      };
+      found.push(Moment {
+        date: stamp.date,
+        seconds: if date_only { 0 } else { stamp.seconds },
+        date_only,
+        zone,
+      });
+    }
+    found
+  }
+
+  fn read(&mut self, properties: &[Property]) -> Option<Read> {
+    let mut start = None;
+    let mut read = Read {
+      uid: String::new(),
+      start: Moment {
+        date: Date {
+          year: 1970,
+          month: 1,
+          day: 1,
+        },
+        seconds: 0,
+        date_only: true,
+        zone: Zone::Floating,
+      },
+      end: None,
+      duration: None,
+      rule: None,
+      rule_line: 0,
+      exdates: Vec::new(),
+      rdates: Vec::new(),
+      recurrence_id: None,
+      cancelled: false,
+    };
+    let first_line = properties.first().map_or(0, |property| property.line);
+    for property in properties {
+      match property.name.as_str() {
+        "UID" => read.uid = property.value.trim().to_owned(),
+        "DTSTART" => start = self.moments(property).into_iter().next(),
+        "DTEND" => read.end = self.moments(property).into_iter().next(),
+        "DURATION" => read.duration = duration(&property.value),
+        "RRULE" => {
+          read.rule = Some(property.value.clone());
+          read.rule_line = property.line;
+        }
+        "EXDATE" => read.exdates.extend(self.moments(property)),
+        "RDATE" => read.rdates.extend(self.moments(property)),
+        "RECURRENCE-ID" => {
+          read.recurrence_id = self.moments(property).into_iter().next()
+        }
+        "STATUS" => {
+          read.cancelled =
+            property.value.trim().eq_ignore_ascii_case("CANCELLED")
+        }
+        _ => {}
+      }
+    }
+    match start {
+      Some(start) => {
+        read.start = start;
+        Some(read)
+      }
+      None => {
+        self
+          .warnings
+          .push(format!("line {first_line}: an event has no DTSTART"));
         None
+      }
+    }
+  }
+
+  /// The event `read` describes.
+  fn event(&mut self, read: &Read) -> Event {
+    let start = &read.start;
+    let all_day = start.date_only;
+    let duration = if all_day {
+      let days = match (&read.end, read.duration) {
+        (Some(end), _) => end.date.days() - start.date.days(),
+        (None, Some(seconds)) => seconds.div_euclid(86_400),
+        (None, None) => 1,
+      };
+      days.max(1) * 86_400
+    } else {
+      let seconds = match (&read.end, read.duration) {
+        (Some(end), _) => match (start.epoch(), end.epoch()) {
+          (Some(from), Some(to)) => to - from,
+          _ => {
+            wall_seconds(end.date, end.seconds)
+              - wall_seconds(start.date, start.seconds)
+          }
+        },
+        (None, Some(seconds)) => seconds,
+        (None, None) => 0,
+      };
+      seconds.max(0)
+    };
+    let zone = start.zone.clone();
+    let rule = match read.rule.as_deref() {
+      Some(text) => {
+        let until = |value: &str| {
+          let stamp = stamp(value)?;
+          let moment = Moment {
+            date: stamp.date,
+            seconds: if stamp.date_only {
+              86_399
+            } else {
+              stamp.seconds
+            },
+            date_only: stamp.date_only,
+            zone: if stamp.utc { Zone::Utc } else { zone.clone() },
+          };
+          Some(if all_day {
+            (moment.date, moment.seconds)
+          } else {
+            moment.wall_in(&zone)
+          })
+        };
+        match rrule::parse(text, &until) {
+          Ok(rule) => Some(rule),
+          Err(part) => {
+            self.warnings.push(format!(
+              "line {}: a rule with {part} is not followed; only the \
+               event's first day is marked",
+              read.rule_line
+            ));
+            None
+          }
+        }
       }
       None => None,
     };
-    Some(Event {
-      start: first,
-      span,
-      all_day: start.date_only,
-      summary: self.summary,
+    let wall_date = |moment: &Moment| {
+      if all_day {
+        moment.date
+      } else {
+        moment.wall_in(&zone).0
+      }
+    };
+    Event {
+      uid: read.uid.clone(),
+      start: start.date,
+      time: (!all_day).then_some(start.seconds),
+      zone: zone.clone(),
+      duration,
       rule,
-      excluded: self
-        .excluded
-        .into_iter()
-        .map(|stamp| local_date(stamp, to_local))
-        .collect(),
-    })
-  }
-}
-
-/// Unescapes a TEXT value: `\n`, `\,`, `\;` and `\\`.
-fn text_value(value: &str) -> String {
-  let mut text = String::new();
-  let mut chars = value.chars();
-  while let Some(c) = chars.next() {
-    if c != '\\' {
-      text.push(c);
-      continue;
-    }
-    match chars.next() {
-      Some('n' | 'N') => text.push('\n'),
-      Some(other) => text.push(other),
-      None => {}
+      excluded: read.exdates.iter().map(wall_date).collect(),
+      extra: read.rdates.iter().map(wall_date).collect(),
     }
   }
-  text
 }
 
 impl Calendar {
-  /// Reads `text`; UTC times become local dates through `to_local`,
-  /// which takes epoch seconds. Returns the calendar and what it could
-  /// not follow.
-  pub fn parse(
-    text: &str,
-    to_local: &dyn Fn(i64) -> Date,
-  ) -> (Self, Vec<String>) {
-    let mut calendar = Self::default();
+  /// Reads `text`, resolving `TZID`s in the system's zoneinfo. Returns
+  /// the calendar and what it could not follow.
+  pub fn parse(text: &str) -> (Self, Vec<String>) {
+    Self::parse_with(text, &zone::system_lookup)
+  }
+
+  /// Reads `text`, resolving `TZID`s through `lookup`.
+  pub fn parse_with(text: &str, lookup: &Lookup) -> (Self, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut pending: Option<Pending> = None;
-    let mut depth = 0_u32;
-    for line in unfold(text) {
-      let Some((name, parameters, value)) = content_line(&line) else {
+    let found = components(text, &mut warnings);
+    let mut reader = Reader {
+      resolver: Resolver::new(found.timezones, lookup),
+      warnings: &mut warnings,
+    };
+    let reads: Vec<Read> = found
+      .events
+      .iter()
+      .filter_map(|properties| reader.read(properties))
+      .collect();
+    let mut calendar = Self::default();
+    // Masters first, by UID, so that overrides find theirs.
+    let mut masters: HashMap<&str, usize> = HashMap::new();
+    let mut cancelled: HashSet<&str> = HashSet::new();
+    for read in reads.iter().filter(|read| read.recurrence_id.is_none()) {
+      if read.cancelled {
+        cancelled.insert(&read.uid);
+        continue;
+      }
+      if !read.uid.is_empty() {
+        masters.insert(&read.uid, calendar.events.len());
+      }
+      let event = reader.event(read);
+      calendar.events.push(event);
+    }
+    for read in reads.iter() {
+      let Some(recurrence) = &read.recurrence_id else {
         continue;
       };
-      let upper = value.trim().to_ascii_uppercase();
-      match name.as_str() {
-        "BEGIN" if upper == "VEVENT" && pending.is_none() => {
-          pending = Some(Pending::default());
-          depth = 0;
-          continue;
-        }
-        "BEGIN" if pending.is_some() => {
-          // A VALARM inside the event; its properties are not the
-          // event's.
-          depth += 1;
-          continue;
-        }
-        "END" if pending.is_some() && depth > 0 => {
-          depth -= 1;
-          continue;
-        }
-        "END" if upper == "VEVENT" => {
-          if let Some(event) = pending
-            .take()
-            .and_then(|event| event.finish(to_local, &mut warnings))
-          {
-            calendar.events.push(event);
-          }
-          continue;
-        }
-        _ => {}
-      }
-      let Some(event) = pending.as_mut().filter(|_| depth == 0) else {
+      if cancelled.contains(read.uid.as_str()) {
         continue;
-      };
-      let date_value = parameters.iter().any(|(key, value)| {
-        key == "VALUE" && value.eq_ignore_ascii_case("DATE")
-      });
-      let parsed = || {
-        stamp(value).map(|mut stamp| {
-          if date_value {
-            stamp.date_only = true;
-            stamp.seconds = 0;
-          }
-          stamp
-        })
-      };
-      match name.as_str() {
-        "DTSTART" => match parsed() {
-          Some(stamp) => event.start = Some(stamp),
-          None => warnings.push(format!("unreadable DTSTART {value:?}")),
-        },
-        "DTEND" => event.end = parsed(),
-        "DURATION" => event.duration = duration(value),
-        "SUMMARY" => event.summary = text_value(value),
-        "RRULE" => event.rule = Some(value.trim().to_owned()),
-        "EXDATE" => {
-          event.excluded.extend(value.split(',').filter_map(|part| {
-            stamp(part).map(|mut stamp| {
-              stamp.date_only |= date_value;
-              stamp
-            })
-          }))
-        }
-        _ => {}
       }
+      if let Some(&index) = masters.get(read.uid.as_str()) {
+        let master = &mut calendar.events[index];
+        let day = if master.time.is_none() {
+          recurrence.date
+        } else {
+          recurrence.wall_in(&master.zone).0
+        };
+        master.excluded.insert(day);
+      }
+      if !read.cancelled {
+        let mut event = reader.event(read);
+        // An override is one occurrence, whatever it repeats.
+        event.rule = None;
+        event.extra.clear();
+        calendar.events.push(event);
+      }
+    }
+    for tzid in std::mem::take(&mut reader.resolver.unknown) {
+      warnings.push(format!(
+        "time zone {tzid:?} is unknown; its times are taken as local time"
+      ));
     }
     (calendar, warnings)
   }
 
-  /// The days of `month` of `year` that an event covers.
-  pub fn days_with_events(&self, year: i32, month: u32) -> BTreeSet<u32> {
+  /// The days of `month` of `year` that an event covers in local time;
+  /// `to_local` gives the local date of an epoch second.
+  pub fn days_with_events(
+    &self,
+    year: i32,
+    month: u32,
+    to_local: &dyn Fn(i64) -> Date,
+  ) -> BTreeSet<u32> {
+    let mut days = BTreeSet::new();
     let Some(first) = Date::new(year, month, 1) else {
-      return BTreeSet::new();
+      return days;
     };
     let last = Date {
       year,
       month,
       day: days_in_month(year, month),
     };
-    let mut days = BTreeSet::new();
     for event in &self.events {
-      let mut mark = |start: Date| {
-        for offset in 0..i64::from(event.span) {
-          let day = start.add_days(offset);
-          if day >= first && day <= last {
-            days.insert(day.day);
-          }
+      let span = event.duration.div_euclid(86_400) + 1;
+      // Zones move days by at most one, and an occurrence that starts
+      // before the month may last into it.
+      let from = first.add_days(-span - 2);
+      let through = last.add_days(2);
+      let mut starts = match &event.rule {
+        Some(rule) => rrule::occurrences(
+          rule,
+          event.start,
+          event.time.unwrap_or(0),
+          from,
+          through,
+        ),
+        None if event.start >= from && event.start <= through => {
+          vec![event.start]
         }
+        None => Vec::new(),
       };
-      match &event.rule {
-        None => mark(event.start),
-        Some(rule) => {
-          for start in occurrences(event, rule, last) {
-            if start.add_days(i64::from(event.span) - 1) < first {
-              continue;
-            }
-            if !event.excluded.contains(&start) {
-              mark(start);
-            }
-          }
+      starts.extend(
+        event
+          .extra
+          .iter()
+          .filter(|day| **day >= from && **day <= through),
+      );
+      for start in starts {
+        if event.excluded.contains(&start) {
+          continue;
+        }
+        let (begin, end) = event.local_days(start, to_local);
+        let mut day = begin.max(first);
+        while day <= end.min(last) {
+          days.insert(day.day);
+          day = day.add_days(1);
         }
       }
     }
@@ -490,231 +700,31 @@ impl Calendar {
   }
 }
 
-/// The start days of `event`'s occurrences under `rule`, in order, up to
-/// `through`.
-fn occurrences(event: &Event, rule: &Rule, through: Date) -> Vec<Date> {
-  let mut found = Vec::new();
-  let mut counted = 0_u32;
-  let start = event.start;
-  let interval = i64::from(rule.interval);
-  let limit = rule.until.map_or(through, |until| until.min(through));
-  let mut take = |date: Date, found: &mut Vec<Date>| -> bool {
-    if date > limit || rule.count.is_some_and(|count| counted >= count) {
-      return false;
-    }
-    counted += 1;
-    found.push(date);
-    true
-  };
-  let mut step = 0_i64;
-  while step < i64::from(MAX_STEPS) {
-    let more = match rule.frequency {
-      Frequency::Daily => take(start.add_days(step * interval), &mut found),
-      Frequency::Weekly if rule.weekdays.is_empty() => {
-        take(start.add_days(step * interval * 7), &mut found)
-      }
-      Frequency::Weekly => {
-        // The week of the start, from its Monday.
-        let monday = start
-          .add_days(1 - i64::from(start.weekday()))
-          .add_days(step * interval * 7);
-        let mut weekdays = rule.weekdays.clone();
-        weekdays.sort_unstable();
-        weekdays.dedup();
-        let mut more = true;
-        for weekday in weekdays {
-          let day = monday.add_days(i64::from(weekday) - 1);
-          if day < start {
-            continue;
-          }
-          if !take(day, &mut found) {
-            more = false;
-            break;
-          }
-        }
-        more
-      }
-      Frequency::Monthly => {
-        let months = i64::from(start.month) - 1 + step * interval;
-        let year = start.year + months.div_euclid(12) as i32;
-        let month = months.rem_euclid(12) as u32 + 1;
-        match Date::new(year, month, start.day) {
-          Some(date) => take(date, &mut found),
-          None => Date::new(year, month, 1).is_some_and(|date| date <= limit),
-        }
-      }
-      Frequency::Yearly => {
-        let year = start.year + (step * interval) as i32;
-        match Date::new(year, start.month, start.day) {
-          Some(date) => take(date, &mut found),
-          None => {
-            Date::new(year, start.month, 1).is_some_and(|date| date <= limit)
-          }
-        }
-      }
+impl Event {
+  /// The first and last local day of the occurrence starting on `day`.
+  fn local_days(
+    &self,
+    day: Date,
+    to_local: &dyn Fn(i64) -> Date,
+  ) -> (Date, Date) {
+    let Some(time) = self.time else {
+      let days = (self.duration / 86_400).max(1);
+      return (day, day.add_days(days - 1));
     };
-    if !more {
-      break;
+    // An end exactly at midnight belongs to the day before.
+    let length = (self.duration - 1).max(0);
+    match self.zone.to_epoch(day, time) {
+      Some(epoch) => (to_local(epoch), to_local(epoch + length)),
+      None => {
+        let wall = wall_seconds(day, time);
+        (
+          from_wall_seconds(wall).0,
+          from_wall_seconds(wall + length).0,
+        )
+      }
     }
-    step += 1;
   }
-  found
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  /// UTC+1, as Berlin in winter.
-  fn berlin(epoch: i64) -> Date {
-    Date::from_days((epoch + 3600).div_euclid(86_400))
-  }
-
-  fn parse(text: &str) -> (Calendar, Vec<String>) {
-    Calendar::parse(text, &berlin)
-  }
-
-  fn days(calendar: &Calendar, year: i32, month: u32) -> Vec<u32> {
-    calendar.days_with_events(year, month).into_iter().collect()
-  }
-
-  fn wrap(events: &str) -> String {
-    format!(
-      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n{events}\
-       END:VCALENDAR\r\n"
-    )
-  }
-
-  #[test]
-  fn all_day_and_timed_events_mark_their_days() {
-    let (calendar, warnings) = parse(&wrap(
-      "BEGIN:VEVENT\r\nUID:1\r\nDTSTART;VALUE=DATE:20261203\r\n\
-       DTEND;VALUE=DATE:20261204\r\nSUMMARY:Dentist\r\nEND:VEVENT\r\n\
-       BEGIN:VEVENT\r\nDTSTART:20261210T090000\r\nDTEND:20261210T100000\r\n\
-       SUMMARY:Standup\r\nEND:VEVENT\r\n",
-    ));
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(calendar.events.len(), 2);
-    assert!(calendar.events[0].all_day);
-    assert_eq!(calendar.events[0].summary, "Dentist");
-    assert!(!calendar.events[1].all_day);
-    assert_eq!(days(&calendar, 2026, 12), vec![3, 10]);
-    assert!(days(&calendar, 2026, 11).is_empty());
-  }
-
-  #[test]
-  fn ends_are_exclusive_for_dates_and_midnight() {
-    let (calendar, _) = parse(&wrap(
-      "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261130\nDTEND;VALUE=DATE:20261203\n\
-       SUMMARY:Trip\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART:20261215T220000\nDTEND:20261216T000000\n\
-       SUMMARY:Late\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART:20261220T220000\nDTEND:20261221T020000\n\
-       SUMMARY:Night\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261224\nDURATION:P2D\n\
-       SUMMARY:Holidays\nEND:VEVENT\n",
-    ));
-    assert_eq!(days(&calendar, 2026, 11), vec![30]);
-    assert_eq!(days(&calendar, 2026, 12), vec![1, 2, 15, 20, 21, 24, 25]);
-  }
-
-  #[test]
-  fn utc_times_move_to_local_dates() {
-    // 23:30 UTC on the 5th is 00:30 on the 6th in Berlin.
-    let (calendar, _) = parse(&wrap(
-      "BEGIN:VEVENT\nDTSTART:20261205T233000Z\nSUMMARY:Call\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART;TZID=Europe/Berlin:20261207T233000\n\
-       SUMMARY:Local\nEND:VEVENT\n",
-    ));
-    assert_eq!(days(&calendar, 2026, 12), vec![6, 7]);
-  }
-
-  #[test]
-  fn folded_lines_escapes_and_alarms_are_read() {
-    let (calendar, _) = parse(&wrap(
-      "BEGIN:VEVENT\r\nSUMMARY:A long\r\n  title\\, with a comma\r\n\
-       DTSTART;VALUE=DATE:20261201\r\nBEGIN:VALARM\r\n\
-       DTSTART:20990101T000000\r\nSUMMARY:alarm\r\nEND:VALARM\r\n\
-       END:VEVENT\r\n",
-    ));
-    assert_eq!(calendar.events.len(), 1);
-    assert_eq!(calendar.events[0].summary, "A long title, with a comma");
-    assert_eq!(days(&calendar, 2026, 12), vec![1]);
-  }
-
-  #[test]
-  fn broken_events_are_reported_and_skipped() {
-    let (calendar, warnings) = parse(&wrap(
-      "BEGIN:VEVENT\nSUMMARY:No start\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART:2026-12-01\nSUMMARY:Dashes\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART:20261301\nSUMMARY:Month 13\nEND:VEVENT\n\
-       garbage without a colon\n",
-    ));
-    assert!(calendar.events.is_empty());
-    assert_eq!(warnings.len(), 5, "{warnings:?}");
-    assert_eq!(parse("").0, Calendar::default());
-  }
-
-  #[test]
-  fn recurring_events_repeat_as_their_rule_says() {
-    let (calendar, warnings) = parse(&wrap(
-      "BEGIN:VEVENT\nDTSTART;VALUE=DATE:19900314\nRRULE:FREQ=YEARLY\n\
-       SUMMARY:Birthday\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART:20261102T100000\n\
-       RRULE:FREQ=WEEKLY;BYDAY=MO,TH;UNTIL=20261112T235959Z\n\
-       EXDATE:20261105T100000\nSUMMARY:Gym\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260131\n\
-       RRULE:FREQ=MONTHLY;COUNT=4\nSUMMARY:Rent\nEND:VEVENT\n\
-       BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261128\n\
-       RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3\nSUMMARY:Pills\nEND:VEVENT\n",
-    ));
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(days(&calendar, 2027, 3), vec![14]);
-    assert_eq!(days(&calendar, 2026, 3), vec![14, 31]);
-    // Gym on Mondays and Thursdays until the 12th, not on the 5th; pills
-    // on the 28th, 30th and 2 December.
-    assert_eq!(days(&calendar, 2026, 11), vec![2, 9, 12, 28, 30]);
-    assert_eq!(days(&calendar, 2026, 12), vec![2]);
-    // Rent on the 31st: January, March, May, July (months without a
-    // 31st are skipped, and COUNT counts only real occurrences).
-    assert_eq!(days(&calendar, 2026, 1), vec![31]);
-    assert!(days(&calendar, 2026, 2).is_empty());
-    assert_eq!(days(&calendar, 2026, 5), vec![31]);
-    assert_eq!(days(&calendar, 2026, 7), vec![31]);
-    assert!(days(&calendar, 2026, 8).is_empty());
-  }
-
-  #[test]
-  fn leap_day_birthdays_show_in_leap_years_only() {
-    let (calendar, _) = parse(&wrap(
-      "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20000229\nRRULE:FREQ=YEARLY\n\
-       END:VEVENT\n",
-    ));
-    assert_eq!(days(&calendar, 2028, 2), vec![29]);
-    assert!(days(&calendar, 2027, 2).is_empty());
-  }
-
-  #[test]
-  fn unsupported_rules_keep_the_first_day() {
-    let (calendar, warnings) = parse(&wrap(
-      "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261201\n\
-       RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\nSUMMARY:Odd\nEND:VEVENT\n",
-    ));
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("BYMONTHDAY=-1"), "{warnings:?}");
-    assert_eq!(days(&calendar, 2026, 12), vec![1]);
-    assert!(days(&calendar, 2027, 1).is_empty());
-  }
-
-  #[test]
-  fn durations_parse() {
-    assert_eq!(duration("P1D"), Some(86_400));
-    assert_eq!(duration("PT1H30M"), Some(5400));
-    assert_eq!(duration("P2W"), Some(14 * 86_400));
-    assert_eq!(duration("-PT15M"), Some(-900));
-    assert_eq!(duration("P1DT12H"), Some(129_600));
-    assert_eq!(duration("P"), None);
-    assert_eq!(duration("PT5"), None);
-    assert_eq!(duration("P1H"), None);
-  }
-}
+mod tests;
