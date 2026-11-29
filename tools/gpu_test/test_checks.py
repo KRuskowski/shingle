@@ -191,6 +191,7 @@ class PatternTest(unittest.TestCase):
     import dmabuf_checks
     import drag_icon_checks
     import colour_checks
+    import focus_across_checks
     import focus_checks
     import launcher_checks
     import lock_checks
@@ -245,6 +246,8 @@ class PatternTest(unittest.TestCase):
                      set(screenshot_checks.CHECKS))
     self.assertEqual(set(power_checks.GROUPS), set(power_checks.CHECKS))
     self.assertEqual(set(idle_checks.GROUPS), set(idle_checks.CHECKS))
+    self.assertEqual(set(focus_across_checks.GROUPS),
+                     set(focus_across_checks.CHECKS))
     self.assertEqual(
         checks.GROUPS + dmabuf_checks.GROUPS + output_checks.GROUPS
         + nested_output_checks.GROUPS + wayfire_checks.GROUPS
@@ -257,7 +260,8 @@ class PatternTest(unittest.TestCase):
         + rehearsal_checks.GROUPS + first_frame_checks.GROUPS
         + straddle_checks.GROUPS + expo_checks.GROUPS
         + screenshot_checks.GROUPS + power_checks.GROUPS
-        + idle_checks.GROUPS + app_checks.GROUPS,
+        + idle_checks.GROUPS + focus_across_checks.GROUPS
+        + app_checks.GROUPS,
         checks.run.CHECK_GROUPS)
     # Every DB-4 and DB-5 group runs NVIDIA Vulkan clients but `syncobj`,
     # `resize-nested` runs nested Shingle on NVIDIA, and the swept

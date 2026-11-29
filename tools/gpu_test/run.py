@@ -71,6 +71,10 @@ colours show as the bytes Wayfire writes, and `--checks minimize-focus`
 (focus_checks.py) that minimizing the focused view leaves the focus
 order as Wayfire leaves it; both compare with headless Wayfire, run in
 the namespace as an unprivileged user, when `wayfire` starts there.
+`--checks focus-across` (focus_across_checks.py) walks simple-tile's
+focus keys across three offscreen outputs through STIPC and checks the
+focus highlight's outline, pulse and frames in captures and the turn
+trace.
 WG-10's `--checks drag-icon` (drag_icon_checks.py) drags from a
 `wl_probe --drag-icon` window with STIPC's pointer and requires captures
 to show the icon following the pointer and gone after the drop.
@@ -174,7 +178,8 @@ test_nested_clipboard_checks.py, test_screencast_checks.py,
 test_app_checks.py, test_animate_checks.py, test_lock_checks.py,
 test_rehearsal_checks.py, test_first_frame_checks.py,
 test_straddle_checks.py, test_expo_checks.py,
-test_screenshot_checks.py, test_power_checks.py).
+test_screenshot_checks.py, test_power_checks.py,
+test_focus_across_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -222,7 +227,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # launcher_checks.GROUPS, animate_checks.GROUPS, lock_checks.GROUPS,
 # rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
 # straddle_checks.GROUPS, expo_checks.GROUPS,
-# screenshot_checks.GROUPS and power_checks.GROUPS, kept here so
+# screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS
+# and focus_across_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -234,7 +240,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
-                'power', 'idle') + APP_GROUPS
+                'power', 'idle', 'focus-across') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
