@@ -159,7 +159,7 @@ Built in workspace `shingle-power-menu` (2026-11-28), with the open questions de
 
 ## 11. Fixes from the first workstation session
 
-From the operator's first native session on the NVIDIA workstation, 2026-11-29, in workspace `shingle-daily-fixes` ([status.md](status.md#fixes-from-the-first-workstation-session)): protocol plugins added on a reload get their globals at once.
+From the operator's first native session on the NVIDIA workstation, 2026-11-29, in workspace `shingle-daily-fixes` ([status.md](status.md#fixes-from-the-first-workstation-session)): done. Protocol plugins added on a reload get their globals at once (removed ones are unloaded only where Wayfire unloads them); a power action's command that fails at once brings the menu back with the reason, and Shingle logs failing binding commands with their standard error; the window gets the keyboard back with an `enter` and today's modifiers when an exclusive layer surface goes, which was the dead keyboard after the power menu; the output layout is warned about once every connected output is placed; a failed pointer resize is logged once per drag; and the app sweep picks a `<select>` option in Firefox, whose dropdowns d762c32 fixed. Open: the operator's check on the workstation.
 
 ## Open decisions
 
