@@ -194,6 +194,10 @@ class Shot:
     if ipc:
       environment['WAYFIRE_SOCKET'] = ipc
     self.log_path = log
+    # How many trace events there were when the last input was sent: a
+    # wait looks only at later ones, so that a state from before the
+    # input, which may still match, is never taken for its answer.
+    self.since = 0
     self.client = None
     if log is None:
       self.client = checks.Client(
@@ -225,11 +229,16 @@ class Shot:
   def wait(self, name, predicate=lambda event: True, timeout=10):
     """Waits for a `name` event `predicate` accepts; returns it."""
     def match():
-      for event in reversed(self.events()):
+      for event in reversed(self.events()[self.since:]):
         if event.get('event') == name and predicate(event):
           return event
       return None
     return xw.wait_for(match, timeout=timeout, interval=0.02)
+
+  def mark(self):
+    """Notes that an input is about to be sent: later waits see only the
+    trace events printed after this."""
+    self.since = len(self.events())
 
   def state(self, predicate, timeout=10):
     """Waits for a state `predicate` accepts; returns it or None."""
@@ -238,6 +247,7 @@ class Shot:
   def key(self, *names):
     """Presses the keys `names` (KEYS names or evdev names) together."""
     keys = [KEYS.get(name, name) for name in names]
+    self.mark()
     for key in keys:
       self.compositor.call('stipc/feed_key', {'key': key, 'state': True})
     for key in reversed(keys):
@@ -254,11 +264,13 @@ class Shot:
 
   def move(self, point):
     """Moves the STIPC pointer to `point`."""
+    self.mark()
     self.compositor.call('stipc/move_cursor',
                          {'x': point[0], 'y': point[1]})
 
   def button(self, mode):
     """Presses, releases or clicks (`full`) the left button."""
+    self.mark()
     self.compositor.call('stipc/feed_button',
                          {'combo': 'BTN_LEFT', 'mode': mode})
 
@@ -411,8 +423,11 @@ def _annotate(results, shingle, binary, directory, log, geometry, captures):
     width, height = geometry['width'], geometry['height']
     # The red quadrant's middle, dimmed while choosing.
     red_at = (x + width // 4, y + height // 4)
+    # The dimmed level, and two captures alike, so that a frame of the
+    # overlay fading in is not taken for it.
     dimmed = captures.settled(
-        shingle, lambda capture: capture.pixel(*red_at)[0] < 200)
+        shingle, lambda capture: capture.pixel(*red_at)[0] <= 170,
+        stable=True)
     pixel = dimmed.pixel(*red_at) if dimmed else None
     results.check(
         'screenshot: the frozen output is shown dimmed while choosing',
@@ -427,8 +442,7 @@ def _annotate(results, shingle, binary, directory, log, geometry, captures):
     shot.button('press')
     middle = ((start[0] + end[0]) // 2, (start[1] + end[1]) // 2)
     shot.move(middle)
-    shot.state(lambda state: state['phase'] == 'select'
-               and state['selection'] is None)
+    # A drag prints no state until it ends; the capture waits for it.
     dragging = captures.settled(
         shingle, lambda capture: capture.pixel(start[0] + 2, start[1] + 2)
         == before.pixel(start[0] + 2, start[1] + 2))

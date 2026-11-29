@@ -1,6 +1,9 @@
 """Tests of screenshot_checks.py's pure helpers."""
 
+import json
+import os
 import struct
+import tempfile
 import unittest
 import zlib
 
@@ -59,6 +62,55 @@ class ScreenshotChecksTest(unittest.TestCase):
     self.assertIsNone(screenshot_checks.selected({'selection': None}))
     self.assertEqual(screenshot_checks.kinds(state), ['box'])
     self.assertTrue(screenshot_checks.gone(2 ** 22 + 12345))
+
+class FakeCompositor:
+  """Takes STIPC calls and appends what the tool would print to a log."""
+
+  def __init__(self, log, answers):
+    self.log = log
+    self.answers = answers
+    self.calls = []
+
+  def call(self, method, data=None):
+    """Records the call and writes the next answer, if any, as the tool's
+    trace line."""
+    self.calls.append((method, data))
+    if self.answers:
+      with open(self.log, 'a') as file:
+        file.write(json.dumps(self.answers.pop(0)) + '\n')
+    return {}
+
+class ShotWaitTest(unittest.TestCase):
+
+  def test_a_wait_after_an_input_ignores_states_from_before_it(self):
+    # The trace already holds a state in window mode while choosing, from
+    # before the choice; after the toolbar's Window button is clicked, the
+    # wait for choosing in window mode must not return that old state.
+    with tempfile.TemporaryDirectory() as directory:
+      log = os.path.join(directory, 'shot.log')
+      old = {'event': 'state', 'phase': 'select', 'mode': 'window',
+             'id': 'old'}
+      chosen = {'event': 'state', 'phase': 'annotate', 'mode': 'window',
+                'id': 'chosen'}
+      with open(log, 'w') as file:
+        file.write(json.dumps(old) + '\n' + json.dumps(chosen) + '\n')
+      new = {'event': 'state', 'phase': 'select', 'mode': 'window',
+             'id': 'new'}
+      # The first call prints nothing yet, as a tool that lags behind.
+      compositor = FakeCompositor(log, [])
+      shot = screenshot_checks.Shot(compositor, '/bin/false', directory,
+                                    log=log)
+
+      def choosing(state):
+        return state['phase'] == 'select' and state['mode'] == 'window'
+      self.assertEqual(shot.state(choosing, timeout=0.1)['id'], 'old')
+      shot.click((5, 5))
+      self.assertIsNone(shot.state(choosing, timeout=0.1))
+      # The tool's answer to the next input is seen.
+      compositor.answers.append(new)
+      shot.move((6, 6))
+      self.assertEqual(shot.state(choosing, timeout=0.5)['id'], 'new')
+      self.assertEqual(len(compositor.calls), 4)
 
 if __name__ == '__main__':
   unittest.main()
