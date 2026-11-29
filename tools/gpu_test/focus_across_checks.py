@@ -1,11 +1,11 @@
 """The real-client checks of directional focus across outputs and the
 focus highlight, run inside run.py's namespace.
 
-docs/design/wayfire-gaps.md, focus across outputs as built. Offscreen
-Shingle reads a synthetic wayfire.ini with simple-tile's focus keys
-(super+H/J/K/L) and move keys (super+shift+H/J/K/L), a black
-background, a 3 s highlight pulse so that a capture can catch it, and
-three outputs:
+docs/design/wayfire-gaps.md, focus across outputs as built and the pop
+as built. Offscreen Shingle reads a synthetic wayfire.ini with
+simple-tile's focus keys (super+H/J/K/L) and move keys
+(super+shift+H/J/K/L), a black background, a 3 s highlight so that a
+capture can catch it, and three outputs:
 
     HEADLESS-1 1280x720 at 0,0      HEADLESS-2 1024x768 at 1280,0
     HEADLESS-3 1280x720 at scale 2, 640x360 logical, at 320,720
@@ -20,16 +20,22 @@ comes through `stipc/feed_key`; focus is read with
   HEADLESS-2 the focused output; super+L there does nothing at the
   layout's edge; super+H comes back to `left-b`; super+J goes down to
   `below` on the scaled output and super+K back up to HEADLESS-1.
-  `grim -o` shows the outline: the focused view's top two logical rows
-  (four pixels on HEADLESS-3) brighter than its red quadrant just
-  inside, bright at once after a key, faint once the pulse ends, and
-  none on the view that lost the focus. Frames are counted from
-  `SHINGLE_TRACE_TURNS=0`'s render turns: many while a pulse fades and
-  none while nothing changes. super+shift+L at the edge of HEADLESS-1
-  moves `left-b` onto HEADLESS-2, focused there.
+  The default `pop` style: at rest `grim -o` shows no mark; a capture
+  during the pop after super+L shows `right` wider than its tile,
+  taller at its right edge than its left (tilted, entered from the
+  left) and a grey glow outside its edge; a capture after it is the
+  same, pixel for pixel, as the one at rest. Frames are counted from
+  `SHINGLE_TRACE_TURNS=0`'s render turns: many during the pop and none
+  at rest. super+shift+L at the edge of HEADLESS-1 moves `left-b` onto
+  HEADLESS-2, focused there.
+- The `outline` style with `rest_alpha` 0.25, around a
+  `wl_probe --pattern --shadow 30` window with a client-side shadow
+  margin: the outline lies on the window geometry IPC reports, not on
+  the shadow's edge 30 pixels out, and is four pixels wide on the scale
+  2 output.
 - With `focus_across_outputs = false` and `focus_highlight = false` in
-  `[simple-tile]`, super+L at the edge stays on HEADLESS-1 and no
-  outline is drawn.
+  `[simple-tile]`, super+L at the edge stays on HEADLESS-1 and nothing
+  is drawn.
 
 Signals go through `run.signal_checked`, via the Shingle and Client
 helpers of checks.py, to children of this process inside the PID
@@ -81,10 +87,13 @@ key_move_left = <super> <shift> KEY_H
 key_move_right = <super> <shift> KEY_L
 key_move_above = <super> <shift> KEY_K
 key_move_below = <super> <shift> KEY_J
+focus_highlight_duration = {pulse}
 focus_highlight_pulse_duration = {pulse}
 {extra}
 """ + OUTPUTS
 PULSE_MS = 3000
+# The client-side shadow margin of the outline instance's probe.
+SHADOW = 30
 # The outline at rest is 25 % white over the red quadrant: its green
 # and blue channels are sRGB(0.25), about 137; the pulse starts at 70 %,
 # about 218. The red quadrant itself has none.
@@ -98,14 +107,21 @@ DIRECTIONS = {'left': 'KEY_H', 'right': 'KEY_L', 'up': 'KEY_K',
               'down': 'KEY_J'}
 TURN = re.compile(r'^shingle: turn render \S+ ms at (\d+\.\d+)')
 
-def ini(across=True, highlight=True, pulse_ms=PULSE_MS):
-  """The wayfire.ini, with the Shingle extras on or off."""
+def ini(across=True, highlight=True, pulse_ms=PULSE_MS, outline=False):
+  """The wayfire.ini, with the Shingle extras on or off, and the
+  `outline` style faint at rest instead of the pop, with outer gaps
+  wider than the shadow probe's margin."""
   extra = []
   if not across:
     extra.append('focus_across_outputs = false')
   if not highlight:
     extra.append('focus_highlight = false')
-  return INI.replace('{pulse}', str(pulse_ms)).replace(
+  text = INI
+  if outline:
+    extra += ['focus_highlight_style = outline',
+              'focus_highlight_rest_alpha = 0.25']
+    text = text.replace('_gap_size = 20', f'_gap_size = {2 * SHADOW}')
+  return text.replace('{pulse}', str(pulse_ms)).replace(
       '{extra}', '\n'.join(extra))
 
 def render_turns(log, start, end):
@@ -138,10 +154,6 @@ def at_rest(level):
   """Whether `level` shows the faint outline over plain red."""
   return (level is not None and REST_RANGE[0] <= level[0] <= REST_RANGE[1]
           and level[1] <= PLAIN_MAX)
-
-def pulsing(level):
-  """Whether `level` shows the pulse's bright outline."""
-  return level is not None and level[0] >= PULSE_MIN and level[1] <= PLAIN_MAX
 
 def plain(level):
   """Whether `level` shows no outline."""
@@ -209,15 +221,74 @@ def level_of(shingle, app_id, name=None):
     save(name, shot)
   return outline_level(shot, view['geometry'], SCALES[output])
 
-def start_probes(shingle, wl_probe):
-  """Maps the four probes on their outputs; returns them, or None with
-  the name of the one that did not map."""
+PROBES = (('left-a', 'HEADLESS-1', ()), ('left-b', 'HEADLESS-1', ()),
+          ('right', 'HEADLESS-2', ()), ('below', 'HEADLESS-3', ()))
+SHADOW_PROBES = (('shadowed', 'HEADLESS-1', ('--shadow', str(SHADOW))),
+                 ('below', 'HEADLESS-3', ()))
+
+def is_window(pixel):
+  """Whether `pixel` is one of the pattern's saturated colours."""
+  return max(pixel) >= 200 and min(pixel) <= 60
+
+def is_glow(pixel):
+  """Whether `pixel` is a grey of the glow over the black background."""
+  return (12 <= min(pixel) and max(pixel) <= 200
+          and max(pixel) - min(pixel) <= 12)
+
+def row_span(shot, y, start, end):
+  """The first and last x in `start`..`end` on row `y` of `shot` showing
+  the window, or None."""
+  xs = [x for x in range(max(start, 0), min(end, shot.width))
+        if is_window(shot.pixel(x, y))]
+  return (xs[0], xs[-1]) if xs else None
+
+def column_top(shot, x, start, end):
+  """The first y in `start`..`end` of column `x` showing the window, or
+  None."""
+  for y in range(max(start, 0), min(end, shot.height)):
+    if is_window(shot.pixel(x, y)):
+      return y
+  return None
+
+def pop_measure(shot, geometry):
+  """What a capture shows of the window at `geometry` (logical, its
+  output at scale 1): its drawn width on the row a quarter down, the
+  top edge's y near its left and right sides, and how many glow pixels
+  lie within 8 pixels left of its drawn left edge on that row."""
+  if shot is None:
+    return None
+  x, y = geometry['x'], geometry['y']
+  width, height = geometry['width'], geometry['height']
+  row = y + height // 4
+  span = row_span(shot, row, x - 20, x + width + 20)
+  if span is None:
+    return None
+  left_top = column_top(shot, x + 10, y - 20, y + 40)
+  right_top = column_top(shot, x + width - 10, y - 20, y + 40)
+  glow = sum(1 for gx in range(span[0] - 8, span[0])
+             if 0 <= gx < shot.width and is_glow(shot.pixel(gx, row)))
+  return {'width': span[1] - span[0] + 1, 'left_top': left_top,
+          'right_top': right_top, 'glow': glow}
+
+def popped(measure, geometry):
+  """Whether `measure` shows the window grown, tilted with its right
+  edge nearer (entered from the left) and glowing."""
+  return (measure is not None and measure['width'] >= geometry['width'] + 3
+          and measure['left_top'] is not None
+          and measure['right_top'] is not None
+          and measure['left_top'] - measure['right_top'] >= 2
+          and measure['glow'] >= 2)
+
+def start_probes(shingle, wl_probe, probes_wanted=PROBES):
+  """Maps `probes_wanted`, (app id, output, extra arguments), on their
+  outputs; returns them, and the app id of one that did not map or
+  None."""
   probes = []
   ids = outputs_by_name(shingle)
-  for app_id, output in (('left-a', 'HEADLESS-1'), ('left-b', 'HEADLESS-1'),
-                         ('right', 'HEADLESS-2'), ('below', 'HEADLESS-3')):
-    probes.append(checks.Client(shingle, [wl_probe, app_id, '--pattern'],
-                                app_id, program='wl_probe'))
+  for app_id, output, extra in probes_wanted:
+    probes.append(checks.Client(
+        shingle, [wl_probe, app_id, '--pattern', *extra], app_id,
+        program='wl_probe'))
     view = xw.wait_for(lambda: shingle.view(app_id), timeout=15)
     if view is None:
       return probes, app_id
@@ -253,43 +324,98 @@ def walk_checks(results, shingle):
   results.check('focus-across: super+K goes back up to a tile of HEADLESS-1',
                 seen, str(focused(shingle)))
 
-def highlight_checks(results, shingle):
-  """The outline in captures: its pulse, its rest, and only on the
-  focused view."""
-  # Focus left-b, then cross to the right output and capture at once.
+def pop_checks(results, shingle):
+  """The pop in captures: nothing at rest, grown, tilted and glowing
+  during it, and nothing again after it."""
   focus_app(shingle, 'left-b')
-  time.sleep(PULSE_MS / 1000 + 0.5)
-  rest = level_of(shingle, 'left-b', 'rest')
-  results.check('focus-across: the focused view has a faint outline at rest',
-                at_rest(rest), f'outline and inside green {rest}')
+  time.sleep(0.5)
+  view = shingle.view('right')
+  rest = grim(shingle, 'HEADLESS-2')
+  save('rest', rest)
+  geometry = view['geometry'] if view else None
+  calm = pop_measure(rest, geometry) if geometry else None
+  results.check(
+      'focus-across: at rest nothing marks the focused window',
+      calm is not None and calm['width'] == geometry['width']
+      and calm['glow'] == 0 and calm['left_top'] == calm['right_top'],
+      f'{calm} for {geometry}')
   press(shingle, DIRECTIONS['right'])
   xw.wait_for(lambda: focused(shingle)[0] == 'right', timeout=5)
-  pulse = level_of(shingle, 'right', 'pulse')
-  results.check('focus-across: a keyboard focus change pulses the outline',
-                pulsing(pulse), f'outline and inside green {pulse}')
-  left = level_of(shingle, 'left-b', 'unfocused')
-  results.check('focus-across: the view that lost the focus has no outline',
-                plain(left), f'outline and inside green {left}')
-  time.sleep(PULSE_MS / 1000 + 0.5)
-  faded = level_of(shingle, 'right', 'faded')
-  results.check('focus-across: the pulse eases back to the faint outline',
-                at_rest(faded), f'outline and inside green {faded}')
-  # On the scale 2 output the outline is 2 logical pixels, 4 of its own.
-  focus_app(shingle, 'below')
+  # The growth peaks at 30 % of the 3 s pop, the tilt at 12 %.
   time.sleep(0.5)
-  view = shingle.view('below')
-  shot = grim(shingle, 'HEADLESS-3')
-  save('scaled', shot)
-  rows = []
-  if view is not None and shot is not None:
-    (x, y), _ = outline_rows(view['geometry'], 2)
-    rows = [shot.pixel(x, y + row)[1] for row in range(6)]
+  shot = grim(shingle, 'HEADLESS-2')
+  save('pop', shot)
+  measure = pop_measure(shot, geometry) if geometry else None
   results.check(
-      'focus-across: on the scale 2 output the outline is 4 pixels wide',
-      len(rows) == 6 and all(REST_RANGE[0] <= level <= REST_RANGE[1]
-                             for level in rows[:4])
-      and all(level <= PLAIN_MAX for level in rows[4:]),
-      f'green of the top six rows {rows}')
+      'focus-across: during the pop the window is larger, tilted in from '
+      'the left and glows', popped(measure, geometry),
+      f'{measure} for {geometry}')
+  time.sleep(PULSE_MS / 1000 + 0.5)
+  after = grim(shingle, 'HEADLESS-2')
+  save('after', after)
+  results.check(
+      'focus-across: after the pop the output is the same as at rest',
+      checks.same_pixels(rest, after),
+      'the same' if checks.same_pixels(rest, after) else 'captures differ')
+
+def outline_checks(results, binary, wl_probe):
+  """The outline style around a window with a client-side shadow."""
+  shingle = checks.Shingle(
+      binary, 'focus-across-outline', None, ini=ini(outline=True),
+      backend=('--backend', 'offscreen', '--outputs', '3'))
+  probes = []
+  try:
+    probes, missing = start_probes(shingle, wl_probe, SHADOW_PROBES)
+    if missing:
+      results.check(f'focus-across: {missing} maps', False,
+                    checks.tail(shingle.log_text()))
+      return
+    focus_app(shingle, 'shadowed')
+    time.sleep(0.5)
+    view = shingle.view('shadowed')
+    level = level_of(shingle, 'shadowed', 'shadowed')
+    shot = grim(shingle, 'HEADLESS-1')
+    geometry = view['geometry']
+    # Just outside the window and 30 pixels out, on the shadow's own top
+    # edge, no outline.
+    outside = []
+    if shot is not None:
+      x = geometry['x'] + geometry['width'] // 4
+      outside = [shot.pixel(x, geometry['y'] - offset)
+                 for offset in (1, 2, SHADOW - 1, SHADOW)]
+    if shot is not None:
+      inside = shot.pixel(geometry['x'] + 50, geometry['y'] + 50)
+      print(f'INFO focus-across: the shadowed window\'s red reads {inside}',
+            flush=True)
+    results.check(
+        'focus-across: the outline follows the window geometry, not the '
+        'client-side shadow', at_rest(level) and len(outside) == 4
+        and all(max(pixel) < 40 for pixel in outside),
+        f'outline and inside green {level}, shadow edge {outside}, '
+        f'geometry {geometry}')
+    # On the scale 2 output the outline is 2 logical pixels, 4 of its own.
+    focus_app(shingle, 'below')
+    time.sleep(0.5)
+    view = shingle.view('below')
+    shot = grim(shingle, 'HEADLESS-3')
+    save('scaled', shot)
+    rows = []
+    if view is not None and shot is not None:
+      (x, y), _ = outline_rows(view['geometry'], 2)
+      rows = [shot.pixel(x, y + row)[1] for row in range(6)]
+    results.check(
+        'focus-across: on the scale 2 output the outline is 4 pixels wide',
+        len(rows) == 6 and all(REST_RANGE[0] <= level <= REST_RANGE[1]
+                               for level in rows[:4])
+        and all(level <= PLAIN_MAX for level in rows[4:]),
+        f'green of the top six rows {rows}')
+  finally:
+    for probe in probes:
+      probe.stop()
+    status = shingle.stop()
+  results.check('focus-across: SIGTERM exits Shingle with the outline with '
+                'status 0', status == 0,
+                f'status {status}, {checks.tail(shingle.log_text())}')
 
 def frame_checks(results, shingle):
   """Frames while a pulse fades, and none at rest."""
@@ -302,14 +428,14 @@ def frame_checks(results, shingle):
   time.sleep(2.5)
   during = render_turns(shingle.log_text(), started + 0.3, started + 2.3)
   results.check(
-      f'focus-across: the pulse redraws smoothly, at least '
+      f'focus-across: the pop redraws smoothly, at least '
       f'{PULSE_FRAMES_MIN} frames in 2 s', during >= PULSE_FRAMES_MIN,
       f'{during} render turns')
   time.sleep(PULSE_MS / 1000 - 2.5 + 1.0)
   quiet = time.monotonic()
   time.sleep(2.0)
   after = render_turns(shingle.log_text(), quiet, quiet + 2.0)
-  results.check('focus-across: at rest the outline costs no frames',
+  results.check('focus-across: at rest the highlight costs no frames',
                 after == 0, f'{after} render turns in 2 s')
 
 def move_checks(results, shingle):
@@ -377,7 +503,7 @@ def focus_across_checks(results, binary, wl_probe, captures):
                     checks.tail(shingle.log_text()))
       return
     walk_checks(results, shingle)
-    highlight_checks(results, shingle)
+    pop_checks(results, shingle)
     frame_checks(results, shingle)
     move_checks(results, shingle)
   finally:
@@ -387,6 +513,7 @@ def focus_across_checks(results, binary, wl_probe, captures):
   results.check('focus-across: SIGTERM exits offscreen Shingle with status 0',
                 status == 0,
                 f'status {status}, {checks.tail(shingle.log_text())}')
+  outline_checks(results, binary, wl_probe)
   off_checks(results, binary, wl_probe)
 
 CHECKS = {
