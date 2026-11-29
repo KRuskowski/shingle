@@ -9,6 +9,7 @@
 
 pub mod animate;
 pub mod bindings;
+pub mod clock_widget;
 mod dmabuf;
 pub mod expo;
 pub mod expo_float;

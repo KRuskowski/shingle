@@ -10,10 +10,28 @@ use std::{
 use shingle_config::{ConfigWatcher, ShingleConfig};
 
 use super::Frontend;
+use crate::clock_widget::Process;
 
 /// The variable that names Shingle's config file for the lock client,
 /// which reads its `lock` section (crates/shingle-lock/src/options.rs).
 pub const LOCK_CONFIG_VARIABLE: &str = "SHINGLE_CONFIG_FILE";
+
+/// The environment of a client Shingle starts with its own config:
+/// [`shingle::Compositor::client_environment`] with
+/// [`LOCK_CONFIG_VARIABLE`] naming the file Shingle read, made absolute.
+fn config_environment(
+  compositor: &shingle::Compositor,
+  config_path: Option<&std::path::Path>,
+) -> shingle_session::ClientEnvironment {
+  let environment = compositor.client_environment();
+  match config_path {
+    Some(path) => {
+      let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+      environment.with_variable(LOCK_CONFIG_VARIABLE, path.as_os_str())
+    }
+    None => environment,
+  }
+}
 
 /// The shortest time between two polls of the config file.
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -73,18 +91,41 @@ impl Frontend {
     let program = std::env::var_os("SHINGLE_LOCK")
       .or_else(|| std::env::var_os("TILEFIRE_LOCK"))
       .unwrap_or_else(|| self.lock_command.clone().into());
-    let mut environment = self.compositor.client_environment();
     // shingle-lock reads its `lock` section from the file Shingle read.
-    if let Some(path) = self.config_path.as_deref() {
-      let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
-      environment =
-        environment.with_variable(LOCK_CONFIG_VARIABLE, path.as_os_str());
-    }
+    let environment =
+      config_environment(&self.compositor, self.config_path.as_deref());
     match shingle_session::launch_program(&program, &[], &environment) {
       Ok(child) => self.lock_client = Some(child),
       Err(error) => {
         eprintln!("shingle: failed to start lock client: {error}")
       }
+    }
+  }
+
+  /// Starts, reaps or restarts shingle-clock as `clock_widget` says
+  /// ([`crate::clock_widget::ClockWidget`]): `start` at session start,
+  /// `reconfigure` with a reloaded section, otherwise a poll each turn.
+  pub(super) fn supervise_clock_widget(
+    &mut self,
+    reloaded: Option<&shingle_config::ClockWidgetConfig>,
+    start: bool,
+  ) {
+    let compositor = &self.compositor;
+    let config_path = self.config_path.as_deref();
+    let mut spawn = || -> std::io::Result<Box<dyn Process>> {
+      // shingle-clock reads its section from the file Shingle read.
+      let environment = config_environment(compositor, config_path);
+      let program = crate::clock_widget::program();
+      shingle_session::launch_program(&program, &[], &environment)
+        .map(|child| Box::new(child) as Box<dyn Process>)
+    };
+    let now = Instant::now();
+    match (reloaded, start) {
+      (Some(config), _) => {
+        self.clock_widget.reconfigure(config, now, &mut spawn)
+      }
+      (None, true) => self.clock_widget.start(now, &mut spawn),
+      (None, false) => self.clock_widget.poll(now, &mut spawn),
     }
   }
 
@@ -147,6 +188,7 @@ impl Frontend {
         self.wsets_label_duration =
           Duration::from_millis(config.wsets.label_duration);
         self.lock_command = config.lock.command.clone();
+        self.supervise_clock_widget(Some(&config.clock_widget), false);
         self.unlock_fade = Duration::from_secs_f64(config.lock.unlock_fade);
         self.scale_exit = None;
         self.scale_titles.clear();

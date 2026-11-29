@@ -119,6 +119,8 @@ pub struct Frontend {
   /// unlock (`lock.unlock_fade`); zero for none.
   unlock_fade: Duration,
   lock_client: Option<Child>,
+  /// Runs shingle-clock while `clock_widget.enabled` is set.
+  clock_widget: crate::clock_widget::ClockWidget,
   /// What locking runs (`lock.command`), unless `SHINGLE_LOCK` says.
   lock_command: String,
   /// Every presented frame, written for the GPU harness
@@ -385,6 +387,7 @@ impl Frontend {
     for child in autostart.children {
       self.compositor.adopt_child(child);
     }
+    self.supervise_clock_widget(None, true);
     println!(
       "WAYLAND_DISPLAY={}",
       self.compositor.socket_name().to_string_lossy()
@@ -562,6 +565,9 @@ impl Frontend {
       wsets_label_duration: Duration::from_millis(config.wsets.label_duration),
       unlock_fade: Duration::from_secs_f64(config.lock.unlock_fade),
       lock_client: None,
+      clock_widget: crate::clock_widget::ClockWidget::new(
+        config.clock_widget.clone(),
+      ),
       lock_command: config.lock.command.clone(),
       recorder: crate::recorder::FrameRecorder::from_env(),
       turns: crate::turn_trace::TurnTrace::from_env(),
@@ -1123,6 +1129,7 @@ impl Frontend {
       return;
     }
     self.reload_if_changed();
+    self.supervise_clock_widget(None, false);
     self.process_key_repeat(host);
     self.process_workspace_switch_timeout();
     self.process_extra_gestures();
@@ -1238,6 +1245,7 @@ impl Frontend {
       self.workspace_switch_deadline(),
       self.gestures.deadline(),
       self.vswipe_deadline(),
+      self.clock_widget.deadline(),
       self
         .dmabuf
         .as_ref()
