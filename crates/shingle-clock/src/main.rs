@@ -35,6 +35,8 @@ section of Shingle's config (a [shingle-clock] section in a wayfire.ini).
   --at TIME           Show the clock as if it were TIME now, as
                       YYYY-MM-DDTHH:MM[:SS] local time, running on from
                       there
+  --window            Show it as an ordinary window (app_id shingle-clock)
+                      that tiles, whatever clock_widget.mode says
   --trace             Print one JSON line per frame
   --screenshot PATH   Draw the widget to a PNG without Wayland and exit
   --scale FACTOR      With --screenshot, draw at this scale (default 1)
@@ -60,6 +62,7 @@ struct Arguments {
   screenshot: Option<PathBuf>,
   scale: Option<f32>,
   allow_loopback_http: bool,
+  window: bool,
 }
 
 enum Action {
@@ -94,6 +97,7 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Action, String> {
       "--help" | "-h" => return Ok(Action::Help),
       "--version" => return Ok(Action::Version),
       "--trace" => arguments.trace = true,
+      "--window" => arguments.window = true,
       "--allow-loopback-http" => arguments.allow_loopback_http = true,
       "--config" => arguments.config = Some(value("--config")?.into()),
       "--screenshot" => {
@@ -147,8 +151,13 @@ fn config_path(
 
 /// The lock file of the Wayland socket that `WAYLAND_DISPLAY` names in
 /// `runtime`: beside the socket, named after it, whether the variable is
-/// a name or an absolute path. `None` without a display.
-fn lock_path(runtime: Option<&Path>, display: Option<&str>) -> Option<PathBuf> {
+/// a name or an absolute path; one per mode, so that a window opens
+/// beside the desktop widget. `None` without a display.
+fn lock_path(
+  runtime: Option<&Path>,
+  display: Option<&str>,
+  window: bool,
+) -> Option<PathBuf> {
   let display = Path::new(display.filter(|display| !display.is_empty())?);
   let socket = if display.is_absolute() {
     display.to_owned()
@@ -156,17 +165,19 @@ fn lock_path(runtime: Option<&Path>, display: Option<&str>) -> Option<PathBuf> {
     runtime?.join(display)
   };
   let name = socket.file_name()?.to_string_lossy().into_owned();
-  Some(socket.with_file_name(format!("{name}.shingle-clock.lock")))
+  let mode = if window { "-window" } else { "" };
+  Some(socket.with_file_name(format!("{name}.shingle-clock{mode}.lock")))
 }
 
-/// Holds an exclusive lock for this Wayland display, so that a second
-/// widget (an `[autostart]` line besides `enabled`, say) leaves at once.
+/// Holds an exclusive lock for this Wayland display and mode, so that a
+/// second widget in the same mode (an `[autostart]` line besides
+/// `enabled`, say) leaves at once.
 /// `Some(None)` when another holds it; `None` when no lock can be taken,
 /// which does not stop the widget.
-fn single_instance() -> Option<Option<std::fs::File>> {
+fn single_instance(window: bool) -> Option<Option<std::fs::File>> {
   let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
   let display = std::env::var("WAYLAND_DISPLAY").ok();
-  let path = lock_path(runtime.as_deref(), display.as_deref())?;
+  let path = lock_path(runtime.as_deref(), display.as_deref(), window)?;
   let file = std::fs::OpenOptions::new()
     .create(true)
     .truncate(false)
@@ -194,6 +205,8 @@ fn run(arguments: Arguments) -> Result<(), String> {
     None => (ShingleConfig::default(), Vec::new()),
   };
   let config = config.clock_widget;
+  let window =
+    arguments.window || config.mode == shingle_config::ClockMode::Window;
   let offset = match arguments.at {
     Some((date, hour, minute, second)) => {
       let at =
@@ -226,7 +239,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
       .save_png(path)
       .map_err(|error| format!("{}: {error}", path.display()));
   }
-  let _lock = match single_instance() {
+  let _lock = match single_instance(window) {
     Some(None) => {
       eprintln!("shingle-clock: already running on this display");
       return Ok(());
@@ -250,6 +263,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
       trace: arguments.trace,
       offset,
       feeds: feeds.map(std::sync::Arc::new),
+      window,
     },
   )
 }
@@ -296,6 +310,7 @@ mod tests {
       "/x.yaml",
       "--trace",
       "--allow-loopback-http",
+      "--window",
       "--at",
       "2026-11-30T23:59:50",
       "--screenshot",
@@ -307,6 +322,7 @@ mod tests {
     assert_eq!(parsed.config, Some("/x.yaml".into()));
     assert!(parsed.trace);
     assert!(parsed.allow_loopback_http);
+    assert!(parsed.window);
     assert_eq!(
       parsed.at,
       Some((Date::new(2026, 11, 30).unwrap(), 23, 59, 50))
@@ -336,17 +352,22 @@ mod tests {
   fn the_lock_sits_beside_the_socket() {
     let runtime = Path::new("/run/user/7");
     assert_eq!(
-      lock_path(Some(runtime), Some("wayland-1")),
+      lock_path(Some(runtime), Some("wayland-1"), false),
       Some("/run/user/7/wayland-1.shingle-clock.lock".into())
+    );
+    // A window has a lock of its own.
+    assert_eq!(
+      lock_path(Some(runtime), Some("wayland-1"), true),
+      Some("/run/user/7/wayland-1.shingle-clock-window.lock".into())
     );
     // The same socket by its absolute path takes the same lock.
     assert_eq!(
-      lock_path(None, Some("/run/user/7/wayland-1")),
+      lock_path(None, Some("/run/user/7/wayland-1"), false),
       Some("/run/user/7/wayland-1.shingle-clock.lock".into())
     );
-    assert_eq!(lock_path(Some(runtime), None), None);
-    assert_eq!(lock_path(Some(runtime), Some("")), None);
-    assert_eq!(lock_path(None, Some("wayland-1")), None);
+    assert_eq!(lock_path(Some(runtime), None, false), None);
+    assert_eq!(lock_path(Some(runtime), Some(""), false), None);
+    assert_eq!(lock_path(None, Some("wayland-1"), true), None);
   }
 
   #[test]

@@ -39,6 +39,32 @@ const PANEL_PADDING: f32 = 0.24;
 /// The panel's corner radius, in digit heights.
 const PANEL_RADIUS: f32 = 0.12;
 
+/// How the widget's natural layout sits in a window of another size:
+/// scaled by `factor` with its aspect kept, its top left corner at
+/// (`x`, `y`), all in the window's logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+  /// The scale of the layout.
+  pub factor: f32,
+  /// The left edge of the scaled layout.
+  pub x: f32,
+  /// The top edge of the scaled layout.
+  pub y: f32,
+}
+
+/// Fits a layout of `natural` size into `target`, both logical: as
+/// large as fits whole, centred. A zero target side fits nothing.
+pub fn fit(natural: (u32, u32), target: (u32, u32)) -> Fit {
+  let (width, height) = (natural.0.max(1) as f32, natural.1.max(1) as f32);
+  let (target_width, target_height) = (target.0 as f32, target.1 as f32);
+  let factor = (target_width / width).min(target_height / height).max(0.0);
+  Fit {
+    factor,
+    x: (target_width - width * factor) / 2.0,
+    y: (target_height - height * factor) / 2.0,
+  }
+}
+
 /// Which face a text is set in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -528,6 +554,35 @@ mod tests {
         .count(),
       6
     );
+  }
+
+  #[test]
+  fn layouts_fit_into_any_size_keeping_their_aspect() {
+    // Natural size in its own window: as it is.
+    assert_eq!(
+      fit((777, 171), (777, 171)),
+      Fit {
+        factor: 1.0,
+        x: 0.0,
+        y: 0.0
+      }
+    );
+    // A tall tile: as wide as the tile, centred vertically.
+    let tall = fit((800, 200), (400, 1000));
+    assert_eq!(tall.factor, 0.5);
+    assert_eq!((tall.x, tall.y), (0.0, 450.0));
+    // A wide tile: as tall as the tile, centred horizontally.
+    let wide = fit((800, 200), (2000, 400));
+    assert_eq!(wide.factor, 2.0);
+    assert_eq!((wide.x, wide.y), (200.0, 0.0));
+    // The scaled layout never leaves the target.
+    for target in [(1, 1), (37, 900), (1920, 1080), (640, 161)] {
+      let fitted = fit((777, 171), target);
+      assert!(fitted.x >= 0.0 && fitted.y >= 0.0, "{target:?}");
+      assert!(fitted.x * 2.0 + 777.0 * fitted.factor <= target.0 as f32 + 0.01);
+      assert!(fitted.y * 2.0 + 171.0 * fitted.factor <= target.1 as f32 + 0.01);
+    }
+    assert_eq!(fit((777, 171), (0, 500)).factor, 0.0);
   }
 
   #[test]

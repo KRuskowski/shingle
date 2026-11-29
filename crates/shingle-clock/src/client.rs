@@ -1,8 +1,11 @@
 //! The Wayland side: a wlr-layer-shell surface on the bottom layer of the
 //! chosen output, above the wallpaper and below windows, with no
 //! exclusive zone, no keyboard and an empty input region, so that every
-//! click passes through to what is below. It is drawn into `wl_shm`
-//! buffers at the output's fractional scale through a viewport, and only
+//! click passes through to what is below; or, in window mode, an
+//! ordinary `xdg_toplevel` (app_id `shingle-clock`) that the compositor
+//! sizes, with the layout fitted into it over an opaque background. It
+//! is drawn into `wl_shm` buffers at the output's fractional scale
+//! through a viewport, and only
 //! when what it shows changes; between changes the loop sleeps in
 //! `poll(2)` on the connection, the timer, the calendar watch and the
 //! socket on which the fetch thread hands over subscriptions.
@@ -28,6 +31,11 @@ use wayland_protocols::wp::{
   },
   viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
+use wayland_protocols::xdg::shell::client::{
+  xdg_surface::{self, XdgSurface},
+  xdg_toplevel::{self, XdgToplevel},
+  xdg_wm_base::{self, XdgWmBase},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
   zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
   zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
@@ -42,8 +50,10 @@ use crate::{
   widget::Widget,
 };
 
-/// The layer surface's namespace.
+/// The layer surface's namespace, and the window's app_id.
 pub const NAMESPACE: &str = "shingle-clock";
+/// The window's title.
+pub const TITLE: &str = "Clock";
 
 /// How the client runs.
 #[derive(Clone, Debug, Default)]
@@ -54,6 +64,23 @@ pub struct Options {
   pub offset: i64,
   /// The calendar subscriptions' fetch thread, if it runs.
   pub feeds: Option<std::sync::Arc<Feeds>>,
+  /// An ordinary window instead of the desktop layer.
+  pub window: bool,
+}
+
+/// The surface's role.
+enum Role {
+  /// On the bottom layer.
+  Layer(ZwlrLayerSurfaceV1),
+  /// A window.
+  Window {
+    // Kept for the window's life; the compositor talks through them.
+    _xdg: XdgSurface,
+    _toplevel: XdgToplevel,
+    /// The size of the last toplevel configure, not yet acknowledged;
+    /// `None` for 0x0, the window's choice.
+    pending: Option<(u32, u32)>,
+  },
 }
 
 /// An output the compositor offers.
@@ -66,14 +93,18 @@ struct Output {
 /// The surface on one output.
 struct Shown {
   surface: wl_surface::WlSurface,
-  layer: ZwlrLayerSurfaceV1,
+  role: Role,
   viewport: Option<WpViewport>,
   fractional: Option<WpFractionalScaleV1>,
   output: Option<u32>,
   /// The size asked for.
   requested: (u32, u32),
-  /// The size of the last configure, until the size asked for changes.
+  /// The size of the last configure, until the size asked for changes;
+  /// for a window, the size it is drawn at.
   configured: Option<(u32, u32)>,
+  /// For a window, whether the compositor chose its size (else it is
+  /// the layout's).
+  sized: bool,
   /// The scale in 120ths (fractional-scale-v1).
   scale120: u32,
   /// The integer scale without a viewport.
@@ -83,7 +114,8 @@ struct Shown {
 struct State {
   compositor: wl_compositor::WlCompositor,
   shm: wl_shm::WlShm,
-  layer_shell: ZwlrLayerShellV1,
+  layer_shell: Option<ZwlrLayerShellV1>,
+  wm_base: Option<XdgWmBase>,
   viewporter: Option<WpViewporter>,
   fractional: Option<WpFractionalScaleManagerV1>,
   outputs: Vec<Output>,
@@ -99,6 +131,8 @@ struct State {
   frames: u64,
   options: Options,
   exit: Option<String>,
+  /// The window was closed: end without an error.
+  closed: bool,
 }
 
 fn anchor(anchor: ClockAnchor) -> Anchor {
@@ -146,6 +180,10 @@ impl State {
   /// Makes the surface on the chosen output, or again after it was
   /// closed or the chosen output changed.
   fn ensure_surface(&mut self, qh: &QueueHandle<Self>) {
+    if self.options.window {
+      self.ensure_window(qh);
+      return;
+    }
     let wanted = self.widget.config.output.clone();
     let (target, found) = choose_output(
       self
@@ -166,7 +204,9 @@ impl State {
       return;
     }
     if let Some(shown) = self.shown.take() {
-      shown.layer.destroy();
+      if let Role::Layer(layer) = &shown.role {
+        layer.destroy();
+      }
       if let Some(viewport) = shown.viewport {
         viewport.destroy();
       }
@@ -199,7 +239,10 @@ impl State {
       ),
       _ => (None, None),
     };
-    let layer = self.layer_shell.get_layer_surface(
+    let Some(layer_shell) = &self.layer_shell else {
+      return;
+    };
+    let layer = layer_shell.get_layer_surface(
       &surface,
       output.as_ref(),
       zwlr_layer_shell_v1::Layer::Bottom,
@@ -225,6 +268,7 @@ impl State {
       .and_then(|output| output.name.clone());
     self.trace(json!({
       "event": "surface", "output": name, "width": width, "height": height,
+      "mode": "desktop",
     }));
     if !self.dirty {
       self.reason = "output";
@@ -232,12 +276,59 @@ impl State {
     self.dirty = true;
     self.shown = Some(Shown {
       surface,
-      layer,
+      role: Role::Layer(layer),
       viewport,
       fractional,
       output: target,
       requested: (width, height),
       configured: None,
+      sized: false,
+      scale120: 120,
+      buffer_scale: 1,
+    });
+  }
+
+  /// Makes the window once there is something to show. It keeps the
+  /// default input region and takes the keyboard when focused.
+  fn ensure_window(&mut self, qh: &QueueHandle<Self>) {
+    if self.shown.is_some() {
+      return;
+    }
+    let (Some(size), Some(wm_base)) = (self.widget.size(), &self.wm_base)
+    else {
+      return;
+    };
+    let surface = self.compositor.create_surface(qh, ());
+    let (viewport, fractional) = match (&self.viewporter, &self.fractional) {
+      (Some(viewporter), Some(manager)) => (
+        Some(viewporter.get_viewport(&surface, qh, ())),
+        Some(manager.get_fractional_scale(&surface, qh, ())),
+      ),
+      _ => (None, None),
+    };
+    let xdg = wm_base.get_xdg_surface(&surface, qh, ());
+    let toplevel = xdg.get_toplevel(qh, ());
+    toplevel.set_app_id(NAMESPACE.to_owned());
+    toplevel.set_title(TITLE.to_owned());
+    surface.commit();
+    self.trace(json!({
+      "event": "surface", "mode": "window", "width": size.0,
+      "height": size.1,
+    }));
+    self.dirty = true;
+    self.shown = Some(Shown {
+      surface,
+      role: Role::Window {
+        _xdg: xdg,
+        _toplevel: toplevel,
+        pending: None,
+      },
+      viewport,
+      fractional,
+      output: None,
+      requested: size,
+      configured: None,
+      sized: false,
       scale120: 120,
       buffer_scale: 1,
     });
@@ -250,11 +341,23 @@ impl State {
     else {
       return;
     };
-    if shown.requested != size {
-      shown.requested = size;
-      shown.configured = None;
-      shown.layer.set_size(size.0, size.1);
-      shown.surface.commit();
+    if shown.requested == size {
+      return;
+    }
+    shown.requested = size;
+    match &shown.role {
+      Role::Layer(layer) => {
+        shown.configured = None;
+        layer.set_size(size.0, size.1);
+        shown.surface.commit();
+      }
+      // A window the compositor sized keeps its size; one at its own
+      // size follows the layout.
+      Role::Window { .. } => {
+        if !shown.sized && shown.configured.is_some() {
+          shown.configured = Some(size);
+        }
+      }
     }
   }
 
@@ -265,12 +368,29 @@ impl State {
     if !self.dirty || shown.configured.is_none() {
       return;
     }
-    let (width, height) = shown.requested;
+    let window = matches!(shown.role, Role::Window { .. });
+    let (width, height) = if window {
+      shown.configured.unwrap_or(shown.requested)
+    } else {
+      shown.requested
+    };
     let scale = match shown.viewport {
       Some(_) => shown.scale120 as f32 / 120.0,
       None => shown.buffer_scale as f32,
     };
-    let Some(pixmap) = self.widget.draw(scale, [0.0; 4]) else {
+    let background = self.widget.config.background;
+    let drawn = if window {
+      self
+        .widget
+        .draw_window((width, height), scale, background)
+        .map(|(pixmap, fitted)| (pixmap, Some(fitted)))
+    } else {
+      self
+        .widget
+        .draw(scale, [0.0; 4])
+        .map(|pixmap| (pixmap, None))
+    };
+    let Some((pixmap, fitted)) = drawn else {
       self.dirty = false;
       return;
     };
@@ -306,6 +426,12 @@ impl State {
       }
       None => shown.surface.set_buffer_scale(shown.buffer_scale),
     }
+    if window && background[3] >= 1.0 {
+      let region = self.compositor.create_region(qh, ());
+      region.add(0, 0, width as i32, height as i32);
+      shown.surface.set_opaque_region(Some(&region));
+      region.destroy();
+    }
     shown.surface.attach(Some(&buffer.buffer), 0, 0);
     shown.surface.damage_buffer(
       0,
@@ -340,6 +466,9 @@ impl State {
           "color": dot.color.unwrap_or(self.widget.config.color),
         })).collect::<Vec<_>>(),
         "output": output,
+        "mode": if window { "window" } else { "desktop" },
+        "fit": fitted.map(|fitted| [fitted.factor, fitted.x, fitted.y]),
+        "content": [shown.requested.0, shown.requested.1],
         "size": [width, height],
         "buffer": [buffer_width, buffer_height],
         "scale": scale,
@@ -382,9 +511,17 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
   let shm: wl_shm::WlShm = globals
     .bind(&qh, 1..=1, ())
     .map_err(|error| format!("wl_shm: {error}"))?;
-  let layer_shell: ZwlrLayerShellV1 = globals
-    .bind(&qh, 1..=4, ())
-    .map_err(|_| "the compositor has no zwlr_layer_shell_v1".to_owned())?;
+  let (layer_shell, wm_base) = if options.window {
+    let wm_base: XdgWmBase = globals
+      .bind(&qh, 1..=6, ())
+      .map_err(|_| "the compositor has no xdg_wm_base".to_owned())?;
+    (None, Some(wm_base))
+  } else {
+    let layer_shell: ZwlrLayerShellV1 = globals
+      .bind(&qh, 1..=4, ())
+      .map_err(|_| "the compositor has no zwlr_layer_shell_v1".to_owned())?;
+    (Some(layer_shell), None)
+  };
   let viewporter = globals.bind(&qh, 1..=1, ()).ok();
   let fractional = globals.bind(&qh, 1..=1, ()).ok();
   let outputs = globals
@@ -408,6 +545,7 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
     compositor,
     shm,
     layer_shell,
+    wm_base,
     viewporter,
     fractional,
     outputs,
@@ -421,6 +559,7 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
     frames: 0,
     options: options.clone(),
     exit: None,
+    closed: false,
   };
   // The outputs' names.
   queue
@@ -443,6 +582,9 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
   loop {
     if let Some(message) = state.exit.take() {
       return Err(message);
+    }
+    if state.closed {
+      return Ok(());
     }
     state.ensure_surface(&qh);
     state.draw(&qh);
@@ -537,9 +679,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
-    let Some(shown) =
-      state.shown.as_mut().filter(|shown| shown.layer == *proxy)
-    else {
+    let Some(shown) = state.shown.as_mut().filter(
+      |shown| matches!(&shown.role, Role::Layer(layer) if layer == proxy),
+    ) else {
       return;
     };
     match event {
@@ -569,6 +711,79 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         state.reason = "reopened";
       }
       _ => {}
+    }
+  }
+}
+
+impl Dispatch<XdgWmBase, ()> for State {
+  fn event(
+    _: &mut Self,
+    proxy: &XdgWmBase,
+    event: xdg_wm_base::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    if let xdg_wm_base::Event::Ping { serial } = event {
+      proxy.pong(serial);
+    }
+  }
+}
+
+impl Dispatch<XdgToplevel, ()> for State {
+  fn event(
+    state: &mut Self,
+    _: &XdgToplevel,
+    event: xdg_toplevel::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    match event {
+      xdg_toplevel::Event::Configure { width, height, .. } => {
+        if let Some(Shown {
+          role: Role::Window { pending, .. },
+          ..
+        }) = state.shown.as_mut()
+        {
+          *pending =
+            (width > 0 && height > 0).then_some((width as u32, height as u32));
+        }
+      }
+      xdg_toplevel::Event::Close => {
+        state.trace(json!({"event": "closed"}));
+        state.closed = true;
+      }
+      _ => {}
+    }
+  }
+}
+
+impl Dispatch<XdgSurface, ()> for State {
+  fn event(
+    state: &mut Self,
+    proxy: &XdgSurface,
+    event: xdg_surface::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    let xdg_surface::Event::Configure { serial } = event else {
+      return;
+    };
+    proxy.ack_configure(serial);
+    let Some(shown) = state.shown.as_mut() else {
+      return;
+    };
+    let Role::Window { pending, .. } = &shown.role else {
+      return;
+    };
+    let size = pending.unwrap_or(shown.requested);
+    shown.sized = pending.is_some();
+    if shown.configured != Some(size) {
+      shown.configured = Some(size);
+      state.dirty = true;
+      state.reason = "configure";
     }
   }
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use shingle_config::{ClockPanel, ClockWidgetConfig};
-use tiny_skia::Pixmap;
+use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
 use crate::{
   civil::month_grid,
@@ -16,7 +16,7 @@ use crate::{
   feeds::worker::FeedCalendar,
   font::Faces,
   ics::Calendar,
-  layout::{Content, Layout, layout},
+  layout::{Content, Fit, Layout, fit, layout},
 };
 
 /// The widget's state.
@@ -225,6 +225,37 @@ impl Widget {
   }
 }
 
+impl Widget {
+  /// The pixels of a window of logical size `target` at `scale`: the
+  /// layout fitted and centred with its aspect kept, over `background`
+  /// (straight RGBA). `None` without a time or for an empty target.
+  pub fn draw_window(
+    &self,
+    target: (u32, u32),
+    scale: f32,
+    background: [f64; 4],
+  ) -> Option<(Pixmap, Fit)> {
+    let fitted = fit(self.size()?, target);
+    let width = (target.0 as f32 * scale).round() as u32;
+    let height = (target.1 as f32 * scale).round() as u32;
+    let mut pixmap = Pixmap::new(width, height)?;
+    let [r, g, b, a] = background.map(|component| component as f32);
+    pixmap.fill(Color::from_rgba(r, g, b, a).unwrap_or(Color::BLACK));
+    // Too small a factor draws nothing but the background.
+    if let Some(inner) = self.draw(scale * fitted.factor, [0.0; 4]) {
+      pixmap.draw_pixmap(
+        (fitted.x * scale).round() as i32,
+        (fitted.y * scale).round() as i32,
+        inner.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+      );
+    }
+    Some((pixmap, fitted))
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
@@ -345,6 +376,37 @@ mod tests {
     assert!(widget.marks(2026, 12).is_empty());
     widget.reload_calendar();
     assert_eq!(widget.marks(2026, 11).len(), 1);
+  }
+
+  #[test]
+  fn a_window_fits_the_layout_over_its_background() {
+    let mut widget = widget(ClockWidgetConfig::default(), None);
+    assert!(widget.draw_window((400, 300), 1.0, [0.0; 4]).is_none());
+    widget.set_time(at(Date::new(2026, 11, 29).unwrap(), 10, 40, 0));
+    let (width, height) = widget.size().unwrap();
+    let background = [17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 1.0];
+    // A tall tile at scale 1.5: the device size of the tile, the layout
+    // as wide as it and centred, the corners the background.
+    let target = (width / 2, height * 3);
+    let (pixmap, fitted) = widget.draw_window(target, 1.5, background).unwrap();
+    assert_eq!(pixmap.width(), (target.0 as f32 * 1.5).round() as u32);
+    assert_eq!(pixmap.height(), (target.1 as f32 * 1.5).round() as u32);
+    assert!((fitted.factor - 0.5).abs() < 0.01, "{fitted:?}");
+    assert!(fitted.y > height as f32);
+    let corner = pixmap.pixel(0, 0).unwrap();
+    assert_eq!((corner.red(), corner.alpha()), (17, 255));
+    // The digits' white is inside the fitted rectangle only.
+    let white = |x0: u32, y0: u32, x1: u32, y1: u32| {
+      (y0..y1).any(|y| {
+        (x0..x1).any(|x| pixmap.pixel(x, y).is_some_and(|p| p.red() > 200))
+      })
+    };
+    let top = (fitted.y * 1.5) as u32;
+    let bottom = ((fitted.y + height as f32 * fitted.factor) * 1.5) as u32;
+    assert!(white(0, top, pixmap.width(), bottom));
+    assert!(!white(0, 0, pixmap.width(), top.saturating_sub(1)));
+    assert!(!white(0, bottom + 1, pixmap.width(), pixmap.height()));
+    assert!(widget.draw_window((0, 10), 1.0, background).is_none());
   }
 
   #[test]
