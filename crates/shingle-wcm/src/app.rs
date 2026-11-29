@@ -242,6 +242,7 @@ impl Editor {
             "launcher" => Page::Launcher,
             "screenshot" => Page::Screenshot,
             "power" => Page::Power,
+            "clock" => Page::Clock,
             _ => return,
           };
           self.capture.cancel();
@@ -790,6 +791,51 @@ impl Editor {
         }
         self.config.power = power;
       }
+      Page::Clock => {
+        let parse_error =
+          |error: shingle_config::ConfigError| error.to_string();
+        let margins: Vec<i32> = self
+          .text("clock_margins")?
+          .split_whitespace()
+          .map(|margin| {
+            margin
+              .parse()
+              .map_err(|error| format!("invalid margin {margin:?}: {error}"))
+          })
+          .collect::<std::result::Result<_, _>>()?;
+        let [top, right, bottom, left] = margins[..] else {
+          return Err("clock_widget.margins takes four numbers".into());
+        };
+        let mut clock = self.config.clock_widget.clone();
+        clock.enabled = self.checkbox("clock_enabled")?;
+        clock.output = self.text("clock_output")?;
+        clock.anchor =
+          self.text("clock_anchor")?.parse().map_err(parse_error)?;
+        clock.margins = shingle_config::ClockMargins {
+          top,
+          right,
+          bottom,
+          left,
+        };
+        clock.size = self.number("clock_size")?;
+        clock.font = self.text("clock_font")?;
+        clock.weight = self.number("clock_weight")?;
+        clock.color = shingle_config::parse_color(&self.text("clock_color")?)
+          .map_err(parse_error)?;
+        clock.twelve_hour = self.checkbox("clock_twelve_hour")?;
+        clock.seconds = self.checkbox("clock_seconds")?;
+        clock.date_format = self.text("clock_date_format")?;
+        clock.week_start = self
+          .text("clock_week_start")?
+          .parse()
+          .map_err(parse_error)?;
+        clock.week_numbers = self.checkbox("clock_week_numbers")?;
+        let calendar = self.text("clock_calendar_file")?;
+        clock.calendar_file =
+          (!calendar.is_empty()).then_some(PathBuf::from(calendar));
+        clock.panel = self.text("clock_panel")?.parse().map_err(parse_error)?;
+        self.config.clock_widget = clock;
+      }
     }
     self.config.validate().map_err(|error| error.to_string())
   }
@@ -1062,6 +1108,61 @@ mod tests {
         .sync_page()
         .unwrap_err()
         .contains("screenshot.colors")
+    );
+  }
+
+  #[test]
+  fn the_clock_page_edits_the_clock_widget_section() {
+    let mut editor = Editor::new(
+      ShingleConfig::default(),
+      "in.yaml".into(),
+      "out.yaml".into(),
+    );
+    editor.handle_action("page:clock");
+    assert_eq!(editor.page, Page::Clock);
+    match find_widget_mut(&mut editor.ui, "clock_enabled") {
+      Some(Widget::Checkbox { checked, .. }) => *checked = true,
+      _ => panic!("no enabled checkbox"),
+    }
+    type_into(&mut editor, "clock_anchor", "top-right");
+    type_into(&mut editor, "clock_margins", "40 60 0 0");
+    type_into(&mut editor, "clock_size", "96");
+    type_into(&mut editor, "clock_color", "#B5E853");
+    type_into(&mut editor, "clock_week_start", "sunday");
+    type_into(&mut editor, "clock_calendar_file", "/tmp/c.ics");
+    type_into(&mut editor, "clock_panel", "frosted");
+    assert_eq!(editor.sync_page(), Ok(()));
+    let clock = &editor.config.clock_widget;
+    assert!(clock.enabled);
+    assert_eq!(clock.anchor, shingle_config::ClockAnchor::TopRight);
+    assert_eq!(clock.margins.top, 40);
+    assert_eq!(clock.margins.right, 60);
+    assert_eq!(clock.size, 96.0);
+    assert_eq!(clock.color[3], 1.0);
+    assert_eq!(clock.week_start, shingle_config::WeekStart::Sunday);
+    assert_eq!(clock.calendar_file, Some("/tmp/c.ics".into()));
+    assert_eq!(clock.panel, shingle_config::ClockPanel::Frosted);
+    assert_eq!(clock.font, "Fira Mono");
+    type_into(&mut editor, "clock_calendar_file", "");
+    assert_eq!(editor.sync_page(), Ok(()));
+    assert_eq!(editor.config.clock_widget.calendar_file, None);
+    type_into(&mut editor, "clock_margins", "1 2 3");
+    assert!(editor.sync_page().unwrap_err().contains("four numbers"));
+    type_into(&mut editor, "clock_margins", "0 0 0 0");
+    type_into(&mut editor, "clock_size", "5");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("clock_widget.size")
+    );
+    type_into(&mut editor, "clock_size", "120");
+    type_into(&mut editor, "clock_anchor", "middle");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("clock_widget.anchor")
     );
   }
 

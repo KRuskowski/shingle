@@ -95,10 +95,11 @@ pub enum Page {
   Launcher,
   Screenshot,
   Power,
+  Clock,
 }
 
 impl Page {
-  const ALL: [Self; 10] = [
+  const ALL: [Self; 11] = [
     Self::General,
     Self::Tiling,
     Self::Keybindings,
@@ -109,6 +110,7 @@ impl Page {
     Self::Launcher,
     Self::Screenshot,
     Self::Power,
+    Self::Clock,
   ];
 
   fn title(self) -> &'static str {
@@ -123,6 +125,7 @@ impl Page {
       Self::Launcher => "Launcher",
       Self::Screenshot => "Screenshots",
       Self::Power => "Power menu",
+      Self::Clock => "Clock widget",
     }
   }
 
@@ -138,6 +141,7 @@ impl Page {
       "launcher" => Some(Self::Launcher),
       "screenshot" => Some(Self::Screenshot),
       "power" => Some(Self::Power),
+      "clock" => Some(Self::Clock),
       _ => None,
     }
   }
@@ -156,6 +160,7 @@ impl Page {
         Self::Launcher => "launcher",
         Self::Screenshot => "screenshot",
         Self::Power => "power",
+        Self::Clock => "clock",
       }
     )
   }
@@ -1089,6 +1094,7 @@ pub fn build(model: &UiModel<'_>) -> Widget {
     Page::Launcher => launcher_page(config),
     Page::Screenshot => screenshot_page(config),
     Page::Power => power_page(config),
+    Page::Clock => clock_page(config),
   };
 
   let mut content_widget =
@@ -1230,6 +1236,91 @@ fn launcher_page(config: &ShingleConfig) -> Vec<Widget> {
     30.0,
   ));
   page
+}
+
+/// The Clock widget page: shingle-clock's `clock_widget` section.
+fn clock_page(config: &ShingleConfig) -> Vec<Widget> {
+  let clock = &config.clock_widget;
+  let margins = clock.margins;
+  vec![
+    heading("Desktop clock and calendar (shingle-clock)"),
+    checkbox_row(
+      "clock_enabled",
+      "Start it with the session (restarted if it crashes)",
+      clock.enabled,
+    ),
+    text_row(
+      "Output (empty for the first)",
+      "clock_output",
+      clock.output.clone(),
+    ),
+    text_row(
+      "Anchor (center, top-left, bottom, ...)",
+      "clock_anchor",
+      clock.anchor.as_str().to_owned(),
+    ),
+    text_row(
+      "Margins: top right bottom left (pixels)",
+      "clock_margins",
+      format!(
+        "{} {} {} {}",
+        margins.top, margins.right, margins.bottom, margins.left
+      ),
+    ),
+    text_row(
+      "Digit height (logical pixels)",
+      "clock_size",
+      clock.size.to_string(),
+    ),
+    text_row("Font family", "clock_font", clock.font.clone()),
+    text_row(
+      "Digit weight (100 to 900)",
+      "clock_weight",
+      clock.weight.to_string(),
+    ),
+    text_row(
+      "Colour (R G B A or #RRGGBB)",
+      "clock_color",
+      clock.color.map(|component| component.to_string()).join(" "),
+    ),
+    checkbox_row("clock_twelve_hour", "12-hour clock", clock.twelve_hour),
+    checkbox_row("clock_seconds", "Show seconds", clock.seconds),
+    text_row(
+      "Date format (strftime; empty hides it)",
+      "clock_date_format",
+      clock.date_format.clone(),
+    ),
+    text_row(
+      "First day of the week",
+      "clock_week_start",
+      clock.week_start.as_str().to_owned(),
+    ),
+    checkbox_row(
+      "clock_week_numbers",
+      "Show ISO week numbers",
+      clock.week_numbers,
+    ),
+    text_row(
+      "Calendar file (empty for calendar.ics in Shingle's data)",
+      "clock_calendar_file",
+      clock
+        .calendar_file
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default(),
+    ),
+    text_row(
+      "Panel (none or frosted)",
+      "clock_panel",
+      clock.panel.as_str().to_owned(),
+    ),
+    label(
+      "Shingle restarts the widget when this section changes.",
+      15.0,
+      700.0,
+      30.0,
+    ),
+  ]
 }
 
 /// The colour presets as the Screenshots page shows them: `R G B A`
