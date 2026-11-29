@@ -32,7 +32,10 @@ a second `--window` exits, be a view with app_id `shingle-clock` and
 title "Clock" tiled beside a `wl_probe` window, draw at its tile's size
 with the layout fitted inside over its background, redraw at the new
 size when the probe closes, and with the clock 0.4 of the calendar's height and
-no date line by default. Its calendar is navigated with STIPC keys
+no date line by default. In a capture of the whole output nothing but
+the background lies in the default padding (12 % of the smaller side
+on each side), the digits are in `clock_color`'s green and the
+calendar in `color`'s white. Its calendar is navigated with STIPC keys
 (Right, Page Down, Shift+Left, `]`, Home, Esc), wheel clicks of
 `stipc/feed_axis` (with Shift for years) and clicks on the arrows, the
 title (the year view of twelve months, captured) and a small month; the
@@ -604,6 +607,9 @@ def _under_wayfire(results, clock, captures):
     wayfire.stop()
 
 WINDOW_BACKGROUND = [0.2, 0.0, 0.2, 1.0]
+WHITE = [1.0, 1.0, 1.0, 1.0]
+# clock_widget.padding's default, which the window group leaves set.
+WINDOW_PADDING = 0.12
 
 def purple(r, g, b):
   """The window's background, `WINDOW_BACKGROUND`, as drawn."""
@@ -619,19 +625,65 @@ def side_by_side(first, second):
            or second['x'] + second['width'] <= first['x'])
   return apart and first['y'] == second['y']
 
-def fitted_inside(frame):
-  """Whether a window draw's fitted layout lies within its size and
-  touches two opposite sides (it keeps the aspect and is as large as
-  fits)."""
+def border(frame, padding=WINDOW_PADDING):
+  """The window's padding in logical pixels on each side."""
+  return padding * min(frame['size'])
+
+def fitted_inside(frame, padding=WINDOW_PADDING):
+  """Whether a window draw's fitted layout lies within its size less the
+  padding on each side and touches two opposite sides of that inside
+  (it keeps the aspect and is as large as fits)."""
   factor, x, y = frame['fit']
   width, height = frame['size']
   content_width, content_height = frame['content']
+  pad = border(frame, padding)
   right = x + content_width * factor
   bottom = y + content_height * factor
-  inside = (x >= -0.01 and y >= -0.01 and right <= width + 0.01
-            and bottom <= height + 0.01)
-  touches = abs(x) < 0.51 or abs(y) < 0.51
+  inside = (x >= pad - 0.01 and y >= pad - 0.01
+            and right <= width - pad + 0.01
+            and bottom <= height - pad + 0.01)
+  touches = abs(x - pad) < 0.51 or abs(y - pad) < 0.51
   return inside and touches
+
+def white(r, g, b):
+  """The calendar's white text."""
+  return min(r, g, b) > 200
+
+def drawn_rect(frame, origin, left, top, right, bottom):
+  """The output rectangle of layout box (`left`, `top`, `right`,
+  `bottom`) of a window draw whose window is at `origin`."""
+  factor, x, y = frame['fit']
+  x0 = origin[0] + x + left * factor
+  y0 = origin[1] + y + top * factor
+  return {'x': int(x0), 'y': int(y0),
+          'width': int((right - left) * factor),
+          'height': int((bottom - top) * factor)}
+
+def style_counts(shot, frame, origin):
+  """What a window's capture shows where: {'band': pixels in the
+  padding that are not the background, 'clock': (green, white) in the
+  digits' box, 'calendar': (green, white) in the calendar's box}."""
+  width, height = frame['size']
+  pad = int(border(frame)) - 1
+  band = 0
+  for rect in ({'x': 0, 'y': 0, 'width': width, 'height': pad},
+               {'x': 0, 'y': height - pad, 'width': width, 'height': pad},
+               {'x': 0, 'y': 0, 'width': pad, 'height': height},
+               {'x': width - pad, 'y': 0, 'width': pad, 'height': height}):
+    rect = {'x': rect['x'] + origin[0], 'y': rect['y'] + origin[1],
+            'width': rect['width'], 'height': rect['height']}
+    band += rect['width'] * rect['height'] - shot.matching(purple, rect)[0]
+  top, bottom = frame['digits_ink']
+  left, right = frame['grid_span']
+  clock = drawn_rect(frame, origin, 0, top - 4, left - 8, bottom + 4)
+  grid_top, grid_bottom = frame['grid_ink']
+  calendar = drawn_rect(frame, origin, left, grid_top - 30, right,
+                        grid_bottom + 8)
+
+  def pair(rect):
+    return (shot.matching(green, rect)[0], shot.matching(white, rect)[0])
+
+  return {'band': band, 'clock': pair(clock), 'calendar': pair(calendar)}
 
 def clock_window_checks(results, binary, wl_probe, captures):
   """The group `clock-window`; see the module documentation."""
@@ -654,7 +706,8 @@ def clock_window_checks(results, binary, wl_probe, captures):
                            extra_environment={'SHINGLE_CLOCK': script})
   window_config = os.path.join(FILES, 'window.yaml')
   launcher_checks.write_file(window_config, json.dumps({'clock_widget': {
-      'size': SIZE, 'color': GREEN, 'background': WINDOW_BACKGROUND,
+      'size': SIZE, 'color': WHITE, 'clock_color': GREEN,
+      'background': WINDOW_BACKGROUND,
       'calendar_file': os.path.join(FILES, 'none.ics')}}))
   probe = None
   client = None
@@ -689,6 +742,7 @@ def clock_window_checks(results, binary, wl_probe, captures):
     _tiled(results, shingle, widget, captures)
     _retiled(results, shingle, widget, probe)
     probe = None
+    _styled(results, shingle, widget, captures)
     _navigation(results, shingle, widget, client, captures)
     _window_quiet(results, widget, client)
     shingle.call('window-rules/close-view',
@@ -745,6 +799,36 @@ def _tiled(results, shingle, widget, captures):
       counts is not None and counts[0] > 1000
       and counts[1] > area['width'] * area['height'] // 4,
       f'green, background pixels {counts}')
+
+def _styled(results, shingle, widget, captures):
+  """The capture of the whole-output window: nothing but background in
+  the padding, green digits and a white calendar."""
+  view = shingle.view('shingle-clock')
+  geometry = view['geometry']
+  frame = _matching_frame(widget, geometry)
+  if frame is None:
+    results.check('clock-window: it draws at the whole output', False)
+    return
+  origin = (geometry['x'], geometry['y'])
+  area = rect_of(geometry)
+  shot = captures.settled(
+      shingle, lambda shot: green_count(shot, area) > 1000, stable=True)
+  save(captures, shot, 'clock-window-style')
+  counts = style_counts(shot, frame, origin) if shot else None
+  results.check(
+      'clock-window: the padding (12 % of the smaller side) holds only the '
+      'background',
+      counts is not None and counts['band'] == 0
+      and fitted_inside(frame),
+      json.dumps({'border': border(frame), 'fit': frame['fit'],
+                  'counts': counts}))
+  results.check(
+      'clock-window: the digits are drawn in clock_color and the calendar '
+      'in color',
+      counts is not None and counts['clock'][0] > 1000
+      and counts['clock'][1] == 0 and counts['calendar'][1] > 200
+      and counts['calendar'][0] == 0,
+      json.dumps(counts))
 
 def _retiled(results, shingle, widget, probe):
   """Closing the probe gives it the whole output; it redraws there."""

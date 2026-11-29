@@ -137,13 +137,19 @@ class WindowModeTest(unittest.TestCase):
   def test_fitted_layouts(self):
     frame = {'fit': [0.5, 0.0, 300.0], 'size': [400, 700],
              'content': [800, 200]}
-    self.assertTrue(clock_checks.fitted_inside(frame))
+    self.assertTrue(clock_checks.fitted_inside(frame, 0.0))
     # Too large for its window.
     self.assertFalse(clock_checks.fitted_inside(
-        dict(frame, fit=[0.6, 0.0, 300.0])))
+        dict(frame, fit=[0.6, 0.0, 300.0]), 0.0))
     # Smaller than it could be: touches no side.
     self.assertFalse(clock_checks.fitted_inside(
-        dict(frame, fit=[0.4, 40.0, 300.0])))
+        dict(frame, fit=[0.4, 40.0, 300.0]), 0.0))
+    # With 10 % padding the layout keeps 40 pixels from the sides.
+    padded = {'fit': [0.4, 40.0, 310.0], 'size': [400, 700],
+              'content': [800, 200]}
+    self.assertTrue(clock_checks.fitted_inside(padded, 0.1))
+    self.assertFalse(clock_checks.fitted_inside(padded, 0.12))
+    self.assertEqual(clock_checks.border(padded, 0.1), 40.0)
 
   def test_the_background_colour(self):
     self.assertTrue(clock_checks.purple(51, 0, 51))
@@ -176,6 +182,20 @@ class NavigationHelpersTest(unittest.TestCase):
              '[1.2][rs] -> wp_cursor_shape_device_v1#12.set_shape(7, 4)\n')
     self.assertEqual(clock_checks.cursor_shapes(debug), [1, 4])
     self.assertEqual(clock_checks.cursor_shapes(''), [])
+
+class StyleTest(unittest.TestCase):
+  """The padding and colour checks' helpers."""
+
+  def test_layout_boxes_map_through_the_fit(self):
+    frame = {'fit': [2.0, 100.0, 50.0]}
+    self.assertEqual(
+        clock_checks.drawn_rect(frame, (640, 0), 10, 20, 30, 25),
+        {'x': 760, 'y': 90, 'width': 40, 'height': 10})
+
+  def test_white_is_the_calendar(self):
+    self.assertTrue(clock_checks.white(230, 230, 230))
+    self.assertFalse(clock_checks.white(20, 230, 20))
+    self.assertFalse(clock_checks.white(51, 0, 51))
 
 if __name__ == '__main__':
   unittest.main()
