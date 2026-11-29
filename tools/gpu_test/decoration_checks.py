@@ -43,6 +43,8 @@ vheight = 1
 auto_reload_config = false
 
 [simple-tile]
+# The focus outline, a Shingle extra, would cover the frame's edge.
+focus_highlight = false
 animation_duration = 0
 tile_by_default = none
 
