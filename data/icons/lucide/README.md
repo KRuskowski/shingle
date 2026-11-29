@@ -1,6 +1,6 @@
 # Lucide icons
 
-A subset of [Lucide](https://lucide.dev) 1.83.0 (`lucide-static` from npm), under the ISC licence in LICENSE, for Shingle's own clients: the power menu, the screenshot tool's toolbar, the launcher and general use. They are 24x24 outline SVGs drawn with `stroke="currentColor"` and a stroke width of 2; a client sets the colour (white in the minimal style) when it renders them, for example by replacing `currentColor` before resvg draws the file.
+A subset of [Lucide](https://lucide.dev) 1.83.0 (`lucide-static` from npm), under the ISC licence in LICENSE, for Shingle's own clients: the power menu, the screenshot tool's toolbar, the launcher, WCM and general use. They are 24x24 outline SVGs drawn with `stroke="currentColor"` and a stroke width of 2; a client sets the colour (white in the minimal style) when it renders them, for example by replacing `currentColor` before resvg draws the file.
 
 To add one, copy `icons/NAME.svg` from the same `lucide-static` version and list it below.
 
@@ -52,3 +52,14 @@ To add one, copy `icons/NAME.svg` from the same `lucide-static` version and list
 - `camera`
 - `scan`
 - `download`
+- `layers`
+- `sparkles`
+- `mouse`
+- `rocket`
+- `clock`
+- `history`
+- `triangle-alert`
+- `info`
+- `chevron-down`
+- `circle-check`
+- `crosshair`
