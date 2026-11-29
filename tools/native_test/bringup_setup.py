@@ -6,12 +6,12 @@ for real: it only asks `sudo -n -l CMD`, which lists whether CMD may run
 without a password and runs nothing.
 
 `deploy` builds `shingle`, `shingle-lock`, `shingle-launcher`,
-`shingle-shot` and the present_probe example here in release and copies
-them, with the test tools and the tty1 start script, to ~/shingle-bringup
-on the test machine, after checking that the binaries' glibc symbol
-versions and shared libraries exist there. Otherwise it pushes the commit into
-~/shingle on the test machine with git over the same SSH connection and
-builds there.
+`shingle-shot`, `shingle-clock` and the present_probe example here in
+release and copies them, with the test tools and the tty1 start script,
+to ~/shingle-bringup on the test machine, after checking that the
+binaries' glibc symbol versions and shared libraries exist there.
+Otherwise it pushes the commit into ~/shingle on the test machine with
+git over the same SSH connection and builds there.
 """
 
 import dataclasses
@@ -41,6 +41,7 @@ BINARIES = {'shingle': 'release/shingle',
             'shingle-lock': 'release/shingle-lock',
             'shingle-launcher': 'release/shingle-launcher',
             'shingle-shot': 'release/shingle-shot',
+            'shingle-clock': 'release/shingle-clock',
             'present_probe': 'release/examples/present_probe'}
 LOAD_LIMIT = 12.0
 
@@ -283,6 +284,7 @@ def cargo_builds(jobs):
           common + ['-p', 'shingle-lock', '--bin', 'shingle-lock'],
           common + ['-p', 'shingle-launcher', '--bin', 'shingle-launcher'],
           common + ['-p', 'shingle-shot', '--bin', 'shingle-shot'],
+          common + ['-p', 'shingle-clock', '--bin', 'shingle-clock'],
           common + ['-p', 'shingle-native', '--example', 'present_probe']]
 
 class DeployError(Exception):
