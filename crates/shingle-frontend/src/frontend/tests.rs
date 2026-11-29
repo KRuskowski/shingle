@@ -744,6 +744,49 @@ fn a_tiled_resize_grabbed_near_the_middle_moves_the_nearer_edges() {
 }
 
 #[test]
+fn a_lone_tile_resized_without_a_neighbour_logs_once_per_drag() {
+  let config =
+    yaml_config(concat!("pointer:\n", "  resize_button: alt+btn_right\n",));
+  let mut fixture = Fixture::new(config);
+  fixture.window("alone");
+  let [alone] = fixture.tiles()[..] else {
+    panic!("one tile");
+  };
+  let failed = |fixture: &Fixture| {
+    matches!(
+      fixture.frontend.drag,
+      Some(DragState::Resize { failed: true, .. })
+    )
+  };
+  for _ in 0..2 {
+    let (x, y) = fixture.center(alone);
+    fixture.move_pointer(x + 10.0, y + 10.0);
+    fixture.key(KEY_LEFTALT, true);
+    fixture.button(BTN_RIGHT, true);
+    assert!(!failed(&fixture), "a new drag has logged nothing");
+    // Every motion towards a side without a neighbour fails in the
+    // core; the drag logs the first and keeps going, as Wayfire ignores
+    // it.
+    for step in 1..=5 {
+      fixture.move_pointer(x + 10.0 + 20.0 * f64::from(step), y + 10.0);
+      assert!(failed(&fixture));
+    }
+    fixture.button(BTN_RIGHT, false);
+    fixture.key(KEY_LEFTALT, false);
+    assert!(fixture.frontend.drag.is_none());
+  }
+}
+
+#[test]
+fn a_resize_failure_is_reported_once() {
+  let mut failed = false;
+  assert!(super::drag::report_resize_failure(&mut failed, &"first"));
+  assert!(failed);
+  assert!(!super::drag::report_resize_failure(&mut failed, &"second"));
+  assert!(!super::drag::report_resize_failure(&mut failed, &"third"));
+}
+
+#[test]
 fn a_move_the_client_asks_for_leaves_no_button_held() {
   let (mut fixture, [alpha, _, _]) = three_windows();
   let (x, y) = fixture.center(alpha);

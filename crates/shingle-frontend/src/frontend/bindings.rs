@@ -212,6 +212,7 @@ impl Frontend {
           self.pointer_y,
           geometry,
         )),
+        failed: false,
       });
     }
     true

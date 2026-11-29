@@ -23,7 +23,27 @@ pub(super) enum DragState {
     last_x: f64,
     last_y: f64,
     aspect: Option<(f64, f64, shingle_core::Rect)>,
+    /// Whether a resize of this drag failed and was logged: a tile with
+    /// no neighbour on the dragged side fails at every motion, and is
+    /// logged once ([`report_resize_failure`]).
+    failed: bool,
   },
+}
+
+/// Logs a failed resize of a drag unless one of the same drag was logged
+/// already, as `failed` says; returns whether it logged. Wayfire's
+/// simple-tile ignores a resize towards a side without a neighbour
+/// (wayfire:plugins/tile/tree-controller.cpp, `find_resizing_pair` and
+/// `input_motion`), which Shingle's core reports as an error.
+pub(super) fn report_resize_failure(
+  failed: &mut bool,
+  error: &dyn std::fmt::Display,
+) -> bool {
+  if std::mem::replace(failed, true) {
+    return false;
+  }
+  eprintln!("shingle: pointer resize failed: {error}");
+  true
 }
 
 #[derive(Clone, Copy)]
@@ -357,6 +377,7 @@ impl Frontend {
       last_x,
       last_y,
       aspect,
+      failed,
     }) = &mut self.drag
     else {
       return;
@@ -372,7 +393,7 @@ impl Frontend {
         dx,
         dy,
       ) {
-        eprintln!("shingle: aspect-preserving resize failed: {error}");
+        report_resize_failure(failed, &error);
       }
     } else {
       let dx = (x - *last_x).round() as i32;
@@ -399,7 +420,7 @@ impl Frontend {
             self.minimum_extent,
           )
         {
-          eprintln!("shingle: pointer resize failed: {error}");
+          report_resize_failure(failed, &error);
         }
       }
     }

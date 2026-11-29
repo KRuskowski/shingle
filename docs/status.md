@@ -341,6 +341,7 @@ crates/shingle-shot, docs/design/screenshot.md ([features.md](features.md#screen
 From the operator's first native session on the NVIDIA workstation (RTX 3060, three monitors, Shingle from SDDM with `~/.config/wayfire.ini`), 2026-11-29, workspace `shingle-daily-fixes`.
 
 - Protocol plugins on reload: a reload that adds a protocol plugin to `[core] plugins` creates its globals at once (crates/shingle/src/plugin_globals.rs), so `shingle-lock` finds `ext_session_lock_manager_v1` once `session-lock` is added to a running session's file. As in Wayfire, a removed plugin is unloaded only when Wayfire's `is_unloadable` allows it, which among the protocol plugins only `wayfire-shell` does; its global is retired as a replaced output's is, and objects clients bound from it keep working. Unit tests in crates/shingle/src/plugin_globals/tests.rs.
+- Resize log: a Super+right-click resize of a tile with no neighbour on the dragged side logged "pointer resize failed: ... no adjacent resizable split in that direction" at every motion. A drag now logs its first failed resize only (crates/shingle-frontend/src/frontend/drag.rs, `report_resize_failure`). Wayfire's simple-tile finds no resizing pair there and ignores the motion silently (wayfire:plugins/tile/tree-controller.cpp, `find_resizing_pair`, `input_motion`); Shingle keeps the one line, since its core reports the case as an error. Frontend tests drag a lone tile and check the once-per-drag rule.
 
 ## Verification
 

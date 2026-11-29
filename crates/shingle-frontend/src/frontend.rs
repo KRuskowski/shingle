@@ -829,6 +829,7 @@ impl Frontend {
             last_x: self.pointer_x,
             last_y: self.pointer_y,
             aspect: None,
+            failed: false,
           });
         }
         Event::SurfaceCommitted(snapshot) => {
