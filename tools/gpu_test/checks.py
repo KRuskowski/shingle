@@ -774,6 +774,7 @@ def all_checks():
   import animate_checks
   import app_checks
   import clock_checks
+  import clock_feed_checks
   import colour_checks
   import decoration_checks
   import drag_icon_checks
@@ -809,7 +810,8 @@ def all_checks():
           **straddle_checks.CHECKS, **expo_checks.CHECKS,
           **screenshot_checks.CHECKS, **power_checks.CHECKS,
           **app_checks.CHECKS, **idle_checks.CHECKS,
-          **focus_across_checks.CHECKS, **clock_checks.CHECKS}
+          **focus_across_checks.CHECKS, **clock_checks.CHECKS,
+          **clock_feed_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
   """Runs the check `groups` in order; returns 0 when all passed."""

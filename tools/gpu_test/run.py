@@ -35,6 +35,7 @@ namespaces:
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
                first-frame|straddle|expo|screenshot|power|idle|clock|
+               clock-feeds|
                apps|app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -164,7 +165,13 @@ headless Wayfire: its place, the equal heights of digits and calendar
 in captures, a window hiding it, a click passing through to a
 background-layer `wl_probe --wallpaper`, no draw or wake-up inside a
 minute, the calendar file's dots and their redraw, and the restart
-after a crash.
+after a crash. `--checks clock-feeds` (clock_feed_checks.py) brings up
+the namespace's loopback interface, serves two hand-written feeds
+shaped like Google's and Outlook's exports from 127.0.0.1 and checks
+the widget's calendar subscriptions: the refusal of a calendars.yaml
+others can read, the coloured dots, the redirect, gzip, the refresh
+and its 304, the private cache and the start from it offline, and that
+no log names a subscription's secret path.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -187,7 +194,8 @@ test_app_checks.py, test_animate_checks.py, test_lock_checks.py,
 test_rehearsal_checks.py, test_first_frame_checks.py,
 test_straddle_checks.py, test_expo_checks.py,
 test_screenshot_checks.py, test_power_checks.py,
-test_focus_across_checks.py, test_clock_checks.py).
+test_focus_across_checks.py, test_clock_checks.py,
+test_clock_feed_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -236,7 +244,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
 # straddle_checks.GROUPS, expo_checks.GROUPS,
 # screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS,
-# focus_across_checks.GROUPS and clock_checks.GROUPS, kept here so
+# focus_across_checks.GROUPS, clock_checks.GROUPS and
+# clock_feed_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -248,7 +257,8 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
-                'power', 'power-keyboard', 'idle', 'focus-across', 'clock') + APP_GROUPS
+                'power', 'power-keyboard', 'idle', 'focus-across', 'clock',
+                'clock-feeds') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
