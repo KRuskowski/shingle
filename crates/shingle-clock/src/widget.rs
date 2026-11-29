@@ -1,14 +1,19 @@
 //! What the widget shows, apart from Wayland: the time and month, the
-//! calendar file's events, and the layout and pixels made from them.
+//! events of the calendar file and of the subscriptions, and the layout
+//! and pixels made from them.
 
-use std::path::{Path, PathBuf};
+use std::{
+  collections::BTreeMap,
+  path::{Path, PathBuf},
+};
 
 use shingle_config::{ClockPanel, ClockWidgetConfig};
 use tiny_skia::Pixmap;
 
 use crate::{
   civil::month_grid,
-  clock::{LocalTime, local_time, month_title, weekday_name},
+  clock::{LocalTime, local_date, month_title, weekday_name},
+  feeds::worker::FeedCalendar,
   font::Faces,
   ics::Calendar,
   layout::{Content, Layout, layout},
@@ -24,12 +29,37 @@ pub struct Widget {
   pub calendar_path: Option<PathBuf>,
   /// Its events.
   pub calendar: Calendar,
+  /// The subscriptions' calendars, in the subscriptions file's order.
+  pub feeds: Vec<FeedCalendar>,
+  /// The days with events of the month last asked for, which changes
+  /// only with the month or a calendar.
+  marked: Option<((i32, u32), Marks)>,
   /// The time shown.
   pub now: Option<LocalTime>,
   /// What is shown.
   pub content: Option<Content>,
   /// Where it is.
   pub layout: Option<Layout>,
+}
+
+/// Days of a month with events, each with its dot's colour.
+pub type Marks = BTreeMap<u32, Option<[f64; 4]>>;
+
+/// The days of `month` of `year` with events in `calendars`, each with
+/// the colour of the first calendar, in order, that has an event on it.
+pub fn marks<'a>(
+  calendars: impl IntoIterator<Item = (&'a Calendar, Option<[f64; 4]>)>,
+  year: i32,
+  month: u32,
+  to_local: &dyn Fn(i64) -> crate::civil::Date,
+) -> Marks {
+  let mut marks = Marks::new();
+  for (calendar, color) in calendars {
+    for day in calendar.days_with_events(year, month, to_local) {
+      marks.entry(day).or_insert(color);
+    }
+  }
+  marks
 }
 
 /// Reads the calendar at `path`: empty when the file is missing, with a
@@ -77,14 +107,31 @@ impl Widget {
       faces,
       calendar_path,
       calendar,
+      feeds: Vec::new(),
+      marked: None,
       now: None,
       content: None,
       layout: None,
     }
   }
 
-  /// What is shown at `now`.
-  pub fn content_at(&self, now: &LocalTime) -> Content {
+  /// The days of `month` of `year` with events: the calendar file's
+  /// first, in the text colour, then each subscription's.
+  pub fn marks(&mut self, year: i32, month: u32) -> Marks {
+    if let Some((shown, marks)) = &self.marked
+      && *shown == (year, month)
+    {
+      return marks.clone();
+    }
+    let calendars = std::iter::once((&self.calendar, None))
+      .chain(self.feeds.iter().map(|feed| (&*feed.calendar, feed.color)));
+    let marks = marks(calendars, year, month, &local_date);
+    self.marked = Some(((year, month), marks.clone()));
+    marks
+  }
+
+  /// What is shown at `now`, with `events` marked.
+  pub fn content_at(&self, now: &LocalTime, events: Marks) -> Content {
     let config = &self.config;
     let grid = month_grid(
       now.date.year,
@@ -99,11 +146,7 @@ impl Widget {
       title: month_title(now.date),
       weekdays,
       today: Some(now.date.day),
-      events: self.calendar.days_with_events(
-        now.date.year,
-        now.date.month,
-        &|epoch| local_time(epoch).date,
-      ),
+      events,
       week_numbers: config.week_numbers,
       grid,
     }
@@ -120,6 +163,15 @@ impl Widget {
     if let Some(path) = &self.calendar_path {
       self.calendar = read_calendar(path);
     }
+    self.marked = None;
+    self.refresh()
+  }
+
+  /// Shows `feeds`, the subscriptions' calendars; whether what is shown
+  /// changed.
+  pub fn set_feeds(&mut self, feeds: Vec<FeedCalendar>) -> bool {
+    self.feeds = feeds;
+    self.marked = None;
     self.refresh()
   }
 
@@ -127,7 +179,8 @@ impl Widget {
     let Some(now) = self.now else {
       return false;
     };
-    let content = self.content_at(&now);
+    let events = self.marks(now.date.year, now.date.month);
+    let content = self.content_at(&now, events);
     let same = self.content.as_ref().is_some_and(|shown| {
       shown.digits == content.digits
         && shown.meridiem == content.meridiem
@@ -174,8 +227,13 @@ impl Widget {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use super::*;
-  use crate::{civil::Date, clock::epoch_of};
+  use crate::{
+    civil::Date,
+    clock::{epoch_of, local_time},
+  };
 
   fn widget(config: ClockWidgetConfig, calendar: Option<PathBuf>) -> Widget {
     Widget::new(config, crate::font::bundled(), calendar)
@@ -233,11 +291,60 @@ mod tests {
     assert!(widget.reload_calendar());
     assert_eq!(
       widget.content.as_ref().unwrap().events,
-      [3].into_iter().collect()
+      [(3, None)].into_iter().collect()
     );
     assert!(!widget.reload_calendar());
     std::fs::remove_file(&path).unwrap();
     assert!(widget.reload_calendar());
+  }
+
+  fn feed(day: u32, color: Option<[f64; 4]>) -> FeedCalendar {
+    let text = format!(
+      "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:202611{day:02}\n\
+       END:VEVENT\nEND:VCALENDAR\n"
+    );
+    FeedCalendar {
+      name: format!("feed {day}"),
+      color,
+      calendar: Arc::new(Calendar::parse(&text).0),
+    }
+  }
+
+  #[test]
+  fn subscriptions_add_dots_in_their_colours() {
+    let mut widget = widget(ClockWidgetConfig::default(), None);
+    let day = Date::new(2026, 11, 29).unwrap();
+    widget.set_time(at(day, 9, 0, 0));
+    let blue = Some([0.0, 0.0, 1.0, 1.0]);
+    let red = Some([1.0, 0.0, 0.0, 1.0]);
+    assert!(widget.set_feeds(vec![feed(4, blue), feed(9, None), feed(4, red)]));
+    // The first calendar with an event on a day colours its dot.
+    assert_eq!(
+      widget.content.as_ref().unwrap().events,
+      [(4, blue), (9, None)].into_iter().collect()
+    );
+    let layout = widget.layout.as_ref().unwrap();
+    assert_eq!(layout.dots.len(), 2);
+    assert_eq!(layout.dots[0].color, blue);
+    // The same feeds again change nothing; none clear the dots.
+    assert!(!widget.set_feeds(vec![feed(4, blue), feed(9, None)]));
+    assert!(widget.set_feeds(Vec::new()));
+    assert!(widget.content.as_ref().unwrap().events.is_empty());
+  }
+
+  #[test]
+  fn marks_are_kept_for_the_month() {
+    let mut widget = widget(ClockWidgetConfig::default(), None);
+    widget.feeds = vec![feed(4, None)];
+    assert_eq!(widget.marks(2026, 11).len(), 1);
+    // Changed behind its back, the month's marks stay until a reload.
+    widget.feeds.clear();
+    assert_eq!(widget.marks(2026, 11).len(), 1);
+    assert!(widget.marks(2026, 12).is_empty());
+    widget.feeds = vec![feed(4, None)];
+    assert!(widget.marks(2026, 12).is_empty());
+    widget.reload_calendar();
+    assert_eq!(widget.marks(2026, 11).len(), 1);
   }
 
   #[test]

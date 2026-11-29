@@ -4,7 +4,8 @@
 //! click passes through to what is below. It is drawn into `wl_shm`
 //! buffers at the output's fractional scale through a viewport, and only
 //! when what it shows changes; between changes the loop sleeps in
-//! `poll(2)` on the connection, the timer and the calendar watch.
+//! `poll(2)` on the connection, the timer, the calendar watch and the
+//! socket on which the fetch thread hands over subscriptions.
 
 use std::io;
 
@@ -35,6 +36,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
   clock::{local_time, next_wake},
   draw::to_argb8888,
+  feeds::worker::Feeds,
   shm::ShmBuffer,
   wake::{FileWatch, Fired, Timer, shifted_now},
   widget::Widget,
@@ -50,6 +52,8 @@ pub struct Options {
   pub trace: bool,
   /// Seconds added to the real time (`--at`).
   pub offset: i64,
+  /// The calendar subscriptions' fetch thread, if it runs.
+  pub feeds: Option<std::sync::Arc<Feeds>>,
 }
 
 /// An output the compositor offers.
@@ -330,7 +334,11 @@ impl State {
         "date": content.date,
         "month": [content.grid.year, content.grid.month],
         "today": content.today,
-        "events": content.events,
+        "events": content.events.keys().collect::<Vec<_>>(),
+        "dots": layout.dots.iter().map(|dot| json!({
+          "day": dot.day, "x": dot.x, "y": dot.y, "radius": dot.radius,
+          "color": dot.color.unwrap_or(self.widget.config.color),
+        })).collect::<Vec<_>>(),
         "output": output,
         "size": [width, height],
         "buffer": [buffer_width, buffer_height],
@@ -455,14 +463,19 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
     let Some(guard) = queue.prepare_read() else {
       continue;
     };
-    let (wayland, timer_ready, watch_ready) = {
+    let (wayland, timer_ready, watch_ready, feeds_ready) = {
       let connection_fd = guard.connection_fd();
       let mut fds = vec![
         PollFd::from_borrowed_fd(connection_fd, PollFlags::IN),
         PollFd::from_borrowed_fd(timer.fd(), PollFlags::IN),
       ];
+      let watch_index = fds.len();
       if let Some(watch) = &watch {
         fds.push(PollFd::from_borrowed_fd(watch.fd(), PollFlags::IN));
+      }
+      let feeds_index = fds.len();
+      if let Some(feeds) = &options.feeds {
+        fds.push(PollFd::from_borrowed_fd(feeds.fd(), PollFlags::IN));
       }
       match poll(&mut fds, None) {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}
@@ -472,7 +485,8 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
       (
         ready(&fds[0]),
         ready(&fds[1]),
-        fds.get(2).is_some_and(ready),
+        watch.is_some() && ready(&fds[watch_index]),
+        options.feeds.is_some() && ready(&fds[feeds_index]),
       )
     };
     if wayland {
@@ -504,6 +518,12 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
       && state.widget.reload_calendar()
     {
       state.mark("calendar");
+    }
+    if feeds_ready
+      && let Some(feeds) = options.feeds.as_ref().and_then(|feeds| feeds.take())
+      && state.widget.set_feeds(feeds)
+    {
+      state.mark("subscriptions");
     }
   }
 }

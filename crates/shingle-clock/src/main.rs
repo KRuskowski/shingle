@@ -11,6 +11,10 @@ use shingle_clock::{
   civil::Date,
   client::{self, Options},
   clock::{self, epoch_of},
+  feeds::{
+    cache, subscriptions,
+    worker::{self, Feeds},
+  },
   font,
   wake::{default_calendar_path, shifted_now},
   widget::Widget,
@@ -34,11 +38,18 @@ section of Shingle's config (a [shingle-clock] section in a wayfire.ini).
   --trace             Print one JSON line per frame
   --screenshot PATH   Draw the widget to a PNG without Wayland and exit
   --scale FACTOR      With --screenshot, draw at this scale (default 1)
+  --allow-loopback-http
+                      For tests: also fetch http:// subscriptions from
+                      127.0.0.1, ::1 or localhost
   --help              Show this help
   --version           Show the version
 
 Files: the clock_widget calendar_file, by default
-$XDG_DATA_HOME/shingle/calendar.ics, watched for changes.";
+$XDG_DATA_HOME/shingle/calendar.ics, watched for changes; calendar
+subscriptions in $XDG_CONFIG_HOME/shingle/calendars.yaml, which must be
+mode 0600 (a list of name, url, color and enabled; https:// or
+webcal:// URLs, never logged), fetched every refresh_minutes and cached
+in $XDG_CACHE_HOME/shingle/calendars.";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq)]
@@ -48,6 +59,7 @@ struct Arguments {
   trace: bool,
   screenshot: Option<PathBuf>,
   scale: Option<f32>,
+  allow_loopback_http: bool,
 }
 
 enum Action {
@@ -82,6 +94,7 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Action, String> {
       "--help" | "-h" => return Ok(Action::Help),
       "--version" => return Ok(Action::Version),
       "--trace" => arguments.trace = true,
+      "--allow-loopback-http" => arguments.allow_loopback_http = true,
       "--config" => arguments.config = Some(value("--config")?.into()),
       "--screenshot" => {
         arguments.screenshot = Some(value("--screenshot")?.into())
@@ -191,8 +204,20 @@ fn run(arguments: Arguments) -> Result<(), String> {
   };
   let faces = font::load(&config.font, config.weight);
   let calendar = config.calendar_file.clone().or_else(default_calendar_path);
+  let feed_options =
+    subscriptions::default_path().map(|path| worker::Options {
+      path,
+      cache: cache::default_directory(),
+      refresh: i64::from(config.refresh_minutes) * 60,
+      allow_loopback_http: arguments.allow_loopback_http,
+      trace: arguments.trace,
+    });
   let mut widget = Widget::new(config, faces, calendar);
   if let Some(path) = &arguments.screenshot {
+    // Subscriptions as cached, without the network.
+    if let Some(options) = &feed_options {
+      widget.set_feeds(worker::cached(options));
+    }
     widget.set_time(clock::local_time(shifted_now(offset)));
     let pixmap = widget
       .draw(arguments.scale.unwrap_or(1.0), [0.1, 0.1, 0.1, 1.0])
@@ -210,11 +235,19 @@ fn run(arguments: Arguments) -> Result<(), String> {
     None => None,
   };
   eprintln!("shingle-clock: {}", widget.faces.description);
+  let feeds = feed_options.and_then(|options| {
+    Feeds::start(options)
+      .inspect_err(|error| {
+        eprintln!("shingle-clock: cannot start fetching subscriptions: {error}")
+      })
+      .ok()
+  });
   client::run(
     widget,
     Options {
       trace: arguments.trace,
       offset,
+      feeds: feeds.map(std::sync::Arc::new),
     },
   )
 }
@@ -260,6 +293,7 @@ mod tests {
       "--config",
       "/x.yaml",
       "--trace",
+      "--allow-loopback-http",
       "--at",
       "2026-11-30T23:59:50",
       "--screenshot",
@@ -270,6 +304,7 @@ mod tests {
     .unwrap();
     assert_eq!(parsed.config, Some("/x.yaml".into()));
     assert!(parsed.trace);
+    assert!(parsed.allow_loopback_http);
     assert_eq!(
       parsed.at,
       Some((Date::new(2026, 11, 30).unwrap(), 23, 59, 50))

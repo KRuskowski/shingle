@@ -125,13 +125,13 @@ pub fn draw(
       None,
     );
   }
-  for &(x, y, radius) in &layout.dots {
+  for dot in &layout.dots {
     if let Some(path) =
-      PathBuilder::from_circle(x * scale, y * scale, radius * scale)
+      PathBuilder::from_circle(dot.x * scale, dot.y * scale, dot.radius * scale)
     {
       pixmap.fill_path(
         &path,
-        &paint(faded(colour, DOT)),
+        &paint(faded(dot.color.unwrap_or(colour), DOT)),
         FillRule::Winding,
         Transform::identity(),
         None,
@@ -206,7 +206,9 @@ mod tests {
       weekdays: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(str::to_owned),
       grid: month_grid(2026, 11, 1),
       today: Some(29),
-      events: [3].into_iter().collect(),
+      events: [(3, None), (12, Some([1.0, 0.0, 0.0, 1.0]))]
+        .into_iter()
+        .collect(),
       week_numbers: false,
     };
     let laid = layout(&content, &faces.digits, &faces.text, 96.0, panel);
@@ -299,6 +301,25 @@ mod tests {
     )
     .unwrap();
     assert_eq!(opaque.pixel(0, 0).unwrap().alpha(), 255);
+  }
+
+  #[test]
+  fn dots_take_their_subscription_colour() {
+    let (laid, faces) = sample(false);
+    let pixmap =
+      draw(&laid, &faces.digits, &faces.text, [1.0; 4], 2.0, [0.0; 4]).unwrap();
+    let centre = |day: u32| {
+      let dot = laid.dots.iter().find(|dot| dot.day == day).unwrap();
+      let pixel = pixmap
+        .pixel((dot.x * 2.0) as u32, (dot.y * 2.0) as u32)
+        .unwrap()
+        .demultiply();
+      (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha())
+    };
+    let (red, green, blue, alpha) = centre(3);
+    assert!(red > 240 && green > 240 && blue > 240 && alpha > 200);
+    let (red, green, blue, alpha) = centre(12);
+    assert!(red > 240 && green < 10 && blue < 10 && alpha > 200);
   }
 
   #[test]

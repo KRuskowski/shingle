@@ -67,6 +67,25 @@ pub fn local_time(epoch: i64) -> LocalTime {
   }
 }
 
+/// The local date at `epoch` seconds, without re-reading the time zone:
+/// for the many conversions of one calendar update, after a
+/// [`local_time`] has read it. Safe from any thread.
+pub fn local_date(epoch: i64) -> Date {
+  // SAFETY: localtime_r writes only the `tm` given; glibc guards its
+  // time zone state with a lock.
+  let tm = unsafe {
+    let mut tm: libc::tm = std::mem::zeroed();
+    let time = epoch as libc::time_t;
+    libc::localtime_r(&time, &mut tm);
+    tm
+  };
+  Date {
+    year: tm.tm_year + 1900,
+    month: (tm.tm_mon + 1) as u32,
+    day: tm.tm_mday as u32,
+  }
+}
+
 /// The seconds since the epoch of local `date` at `hour`:`minute`:`second`,
 /// as `mktime(3)` resolves it, or `None` when it cannot.
 pub fn epoch_of(
@@ -248,5 +267,6 @@ mod tests {
     assert_eq!((time.hour, time.minute, time.second), (10, 40, 18));
     assert_eq!(time, local_time(epoch));
     assert_ne!(time, local_time(epoch + 1));
+    assert_eq!(local_date(epoch), date);
   }
 }

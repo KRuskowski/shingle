@@ -13,7 +13,7 @@
 //! small above the digits, as in tclock, and the month's title on the
 //! same line above the calendar.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use ab_glyph::{Font, FontArc};
 
@@ -84,6 +84,21 @@ pub struct Text {
   pub role: Role,
 }
 
+/// An event dot below a day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dot {
+  /// The day of the month it marks.
+  pub day: u32,
+  /// Its centre.
+  pub x: f32,
+  /// Its centre.
+  pub y: f32,
+  /// Its radius.
+  pub radius: f32,
+  /// Its colour, `[r, g, b, a]`; `None` for the text colour.
+  pub color: Option<[f64; 4]>,
+}
+
 /// A rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -116,8 +131,9 @@ pub struct Content {
   pub grid: MonthGrid,
   /// Today's day, when the grid shows today's month.
   pub today: Option<u32>,
-  /// The days with events.
-  pub events: BTreeSet<u32>,
+  /// The days with events, each with its dot's colour (`None` for the
+  /// text colour).
+  pub events: BTreeMap<u32, Option<[f64; 4]>>,
   /// Whether week numbers are shown.
   pub week_numbers: bool,
 }
@@ -133,8 +149,8 @@ pub struct Layout {
   pub texts: Vec<Text>,
   /// Today's highlight.
   pub today: Option<Rect>,
-  /// The event dots: centre and radius.
-  pub dots: Vec<(f32, f32, f32)>,
+  /// The event dots.
+  pub dots: Vec<Dot>,
   /// The frosted panel, if any.
   pub panel: Option<Rect>,
   /// The digits' ink top and bottom.
@@ -342,8 +358,14 @@ pub fn layout(
           radius: 0.35 * cal_ascent,
         });
       }
-      if content.events.contains(day) {
-        dots.push((centre, baseline + dot_drop, dot_radius));
+      if let Some(color) = content.events.get(day) {
+        dots.push(Dot {
+          day: *day,
+          x: centre,
+          y: baseline + dot_drop,
+          radius: dot_radius,
+          color: *color,
+        });
       }
     }
   }
@@ -386,7 +408,9 @@ mod tests {
       weekdays: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(str::to_owned),
       grid: month_grid(year, month, 1),
       today: Some(29),
-      events: [3, 30].into_iter().collect(),
+      events: [(3, None), (30, Some([0.0, 0.5, 1.0, 1.0]))]
+        .into_iter()
+        .collect(),
       week_numbers,
     }
   }
@@ -444,7 +468,7 @@ mod tests {
           .map(|day| day.baseline)
           .fold(f32::MIN, f32::max);
         let weeks = content(year, month, true).grid.weeks.len();
-        let rows: BTreeSet<i64> = laid
+        let rows: std::collections::BTreeSet<i64> = laid
           .texts
           .iter()
           .filter(|text| text.role == Role::Day)
@@ -521,9 +545,13 @@ mod tests {
     assert!(today.y < day.baseline && today.y + today.height > day.baseline);
     assert_eq!(laid.dots.len(), 2);
     // Every dot is inside the surface.
-    for (x, y, radius) in &laid.dots {
-      assert!(*y + radius < laid.height as f32 && *x < laid.width as f32);
+    for dot in &laid.dots {
+      assert!(dot.y + dot.radius < laid.height as f32);
+      assert!(dot.x < laid.width as f32);
     }
+    assert_eq!(laid.dots[0].day, 3);
+    assert_eq!(laid.dots[0].color, None);
+    assert_eq!(laid.dots[1].color, Some([0.0, 0.5, 1.0, 1.0]));
     let mut other = content(2026, 10, false);
     other.today = None;
     other.events.clear();
