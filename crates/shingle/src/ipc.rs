@@ -3124,6 +3124,11 @@ fn live_option(state: &CompositorState, name: &str) -> Option<String> {
     "workarounds/focus_main_surface_instead_of_popup" => {
       state.focus_main_surface_instead_of_popup.to_string()
     }
+    "shortcuts-inhibit/inhibit_by_default" => state
+      .shortcut_inhibitors
+      .inhibit_by_default()
+      .as_str()
+      .to_owned(),
     _ => return None,
   })
 }
@@ -3196,6 +3201,7 @@ enum ConfigUpdate {
   FocusPopup(bool),
   GridWidth(u32),
   GridHeight(u32),
+  InhibitByDefault(shingle_config::ViewMatcher),
 }
 
 fn config_text(value: &Value) -> String {
@@ -3288,6 +3294,9 @@ fn parse_config_update(name: &str, text: &str) -> Option<ConfigUpdate> {
     "workarounds/focus_main_surface_instead_of_popup" => {
       Some(ConfigUpdate::FocusPopup(boolean()?))
     }
+    "shortcuts-inhibit/inhibit_by_default" => Some(
+      ConfigUpdate::InhibitByDefault(text.to_owned().try_into().ok()?),
+    ),
     _ => None,
   }
 }
@@ -3390,6 +3399,10 @@ fn apply_config_updates(
         state
           .set_workspace_grid(width, height)
           .map_err(|error| error.to_string())?;
+      }
+      ConfigUpdate::InhibitByDefault(matcher) => {
+        state.shortcut_inhibitors.set_inhibit_by_default(matcher);
+        crate::shortcuts::sync(state);
       }
     }
   }
@@ -3839,6 +3852,30 @@ mod tests {
     ] {
       assert!(methods.contains(&json!(method)), "{method}");
     }
+  }
+
+  #[test]
+  fn inhibit_by_default_is_set_and_read_over_ipc() {
+    let mut state = test_state();
+    let option = "shortcuts-inhibit/inhibit_by_default";
+    let reply = call(
+      &mut state,
+      "wayfire/set-config-options",
+      json!({option: "title is \"Shingle Settings\""}),
+    );
+    assert_eq!(reply["result"], "ok");
+    let reply = call(
+      &mut state,
+      "wayfire/get-config-option",
+      json!({"option": option}),
+    );
+    assert_eq!(reply["value"], "title is \"Shingle Settings\"");
+    let reply = call(
+      &mut state,
+      "wayfire/set-config-options",
+      json!({option: "title is"}),
+    );
+    assert!(reply["error"].is_string(), "{reply}");
   }
 
   #[test]

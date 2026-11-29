@@ -41,6 +41,21 @@ impl ShortcutInhibitors {
     self.config = config;
   }
 
+  /// The views whose shortcuts are inhibited without asking.
+  pub(crate) fn inhibit_by_default(&self) -> &shingle_config::ViewMatcher {
+    &self.config.inhibit_by_default
+  }
+
+  /// Replaces `inhibit_by_default` until the next config reload, as IPC
+  /// `wayfire/set-config-options` does; WCM's key recorder adds itself
+  /// to it while it records (docs/design/wcm.md, "Keys").
+  pub(crate) fn set_inhibit_by_default(
+    &mut self,
+    matcher: shingle_config::ViewMatcher,
+  ) {
+    self.config.inhibit_by_default = matcher;
+  }
+
   fn contains_surface(&self, surface: &ObjectId) -> bool {
     self
       .objects
