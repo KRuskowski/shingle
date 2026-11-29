@@ -364,6 +364,15 @@ impl App {
       },
       None => (monitors::from_config(&self.config), Source::Config),
     };
+    let names = live
+      .iter()
+      .map(|monitor| monitor.name.clone())
+      .collect::<Vec<_>>();
+    self.emit(json!({
+      "event": "outputs",
+      "source": format!("{source:?}").to_lowercase(),
+      "names": names,
+    }));
     self.set_outputs(live, source);
   }
 
@@ -1388,6 +1397,13 @@ impl App {
       (true, Some("z"), _) => self.undo(),
       (true, Some("y"), _) => self.redo(),
       (_, _, Named::Escape) => self.expanded = None,
+      // Enter on a binding search jumped to records it.
+      (_, _, Named::Enter) if self.page == Page::Keys => {
+        let flashed = self.flash.as_ref().map(|(id, _)| id.clone());
+        if let Some(id) = flashed {
+          self.start_recording(&id);
+        }
+      }
       (_, _, Named::PageDown) => {
         self.scrolled(-self.layout.viewport.height * 0.8)
       }

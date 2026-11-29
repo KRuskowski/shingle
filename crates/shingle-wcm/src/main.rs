@@ -142,6 +142,7 @@ fn screenshots(options: &Options) -> Result<()> {
   };
   let ipc = options.ipc.clone().map(|path| Ipc { path });
   let mut app = App::new(document, config, ipc);
+  app.trace = options.trace;
   let mut renderer = HeadlessRenderer::new(HeadlessConfig {
     width,
     height,

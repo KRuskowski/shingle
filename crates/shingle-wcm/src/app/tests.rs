@@ -250,6 +250,14 @@ fn the_recorder_takes_the_next_chord_and_reports_conflicts() {
   app.modifiers.clear();
   assert!(app.recording.is_none());
   assert_eq!(String::from(on_disk(&path).keybindings.close), "super+w");
+  // Search jumps to a binding; Enter records it.
+  app.activate("page:general");
+  typed(&mut app, "lock the session super");
+  app.key(&key(Named::Enter, None));
+  assert_eq!(app.page, Page::Keys);
+  app.key(&key(Named::Enter, None));
+  assert_eq!(app.recording.as_deref(), Some("keybindings.lock"));
+  app.key(&key(Named::Escape, None));
   // Esc cancels; Backspace clears.
   app.start_recording("keybindings.lock");
   app.key(&key(Named::Escape, None));

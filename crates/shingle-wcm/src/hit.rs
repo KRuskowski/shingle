@@ -95,7 +95,7 @@ impl Layout {
 /// down by `scroll`.
 pub fn collect(root: &Widget, scroll: f32, window: Area) -> Layout {
   let mut layout = Layout::default();
-  walk(root, (0.0, 0.0), window, scroll, false, &mut layout);
+  walk(root, (0.0, 0.0), window, scroll, &mut layout);
   layout
 }
 
@@ -104,7 +104,6 @@ fn walk(
   origin: (f32, f32),
   clip: Area,
   scroll: f32,
-  in_content: bool,
   layout: &mut Layout,
 ) {
   let Widget::Container {
@@ -126,7 +125,6 @@ fn walk(
   };
   let mut child_origin = (area.x, area.y);
   let mut clip = clip;
-  let mut in_content = in_content;
   if let Some(id) = id {
     if let Some(action) = id.strip_prefix(HIT)
       && let Some(visible) = area.clipped(&clip)
@@ -153,12 +151,10 @@ fn walk(
         + padding;
       clip = area.clipped(&clip).unwrap_or_default();
       child_origin.1 -= scroll;
-      in_content = true;
     }
   }
-  let _ = in_content;
   for child in children {
-    walk(child, child_origin, clip, scroll, in_content, layout);
+    walk(child, child_origin, clip, scroll, layout);
   }
 }
 
