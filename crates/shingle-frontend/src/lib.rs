@@ -11,6 +11,7 @@ pub mod animate;
 pub mod bindings;
 pub mod clock_widget;
 mod dmabuf;
+mod drag_effects;
 pub mod expo;
 pub mod expo_float;
 pub mod extra_gestures;

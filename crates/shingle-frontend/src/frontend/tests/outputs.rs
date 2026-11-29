@@ -247,7 +247,10 @@ fn a_dragged_window_is_drawn_on_every_output_it_crosses() {
   let Some(mut target) = recording_target() else {
     return;
   };
-  let (mut fixture, [_, bravo, _], _toplevels) = split_windows(still());
+  // Flat, as Wayfire draws it; the lifted look is checked below.
+  let mut config = still();
+  config.grid.effects.enabled = false;
+  let (mut fixture, [_, bravo, _], _toplevels) = split_windows(config);
   let reply = fixture.ipc(&format!(
     concat!(
       r#"{{"method":"window-rules/configure-view","data":{{"id":{},"#,
@@ -302,6 +305,62 @@ fn a_dragged_window_is_drawn_on_every_output_it_crosses() {
     "clipped to its own output: {:?}",
     target.frames.last()
   );
+}
+
+#[test]
+fn a_lifted_window_is_drawn_with_its_shadow_on_every_output_it_crosses() {
+  let Some(mut target) = recording_target() else {
+    return;
+  };
+  let (mut fixture, [_, bravo, _], _toplevels) = split_windows(still());
+  let reply = fixture.ipc(&format!(
+    concat!(
+      r#"{{"method":"window-rules/configure-view","data":{{"id":{},"#,
+      r#""geometry":{{"x":700,"y":100,"width":200,"height":150}}}}}}"#
+    ),
+    bravo.0
+  ));
+  assert_eq!(reply, r#"{"result":"ok"}"#);
+  fixture
+    .frontend
+    .compositor_mut()
+    .raise_window(bravo)
+    .expect("bravo is raised");
+  fixture.process();
+  fixture.move_pointer(750.0, 150.0);
+  fixture.key(KEY_LEFTMETA, true);
+  fixture.button(BTN_LEFT, true);
+  fixture.move_pointer(950.0, 150.0);
+  // A first frame starts the lift, which the next shows begun.
+  render(&mut fixture, &primary(), &mut target);
+  std::thread::sleep(std::time::Duration::from_millis(20));
+  for output in [primary(), second()] {
+    render(&mut fixture, &output, &mut target);
+    let draw = fixture.frontend.drag_draws()[&bravo];
+    assert!(draw.lifted && draw.shadow.is_some(), "{draw:?}");
+    let offset = if output == primary() { 0 } else { -1000 };
+    let frame = target.frames.last().unwrap();
+    assert!(
+      frame.contains(&(translate(draw.to, offset, 0), true)),
+      "drawn lifted on {output:?}: {frame:?}"
+    );
+    // The shadow's nine pieces are drawn below it.
+    let shadow = frame
+      .iter()
+      .position(|(rect, textured)| {
+        *textured
+          && rect.x == translate(draw.to, offset, 0).x - 28
+          && rect.width == 56
+      })
+      .expect("the shadow's corner");
+    let window = frame
+      .iter()
+      .position(|tile| *tile == (translate(draw.to, offset, 0), true))
+      .unwrap();
+    assert!(shadow < window);
+  }
+  fixture.button(BTN_LEFT, false);
+  fixture.key(KEY_LEFTMETA, false);
 }
 
 #[test]

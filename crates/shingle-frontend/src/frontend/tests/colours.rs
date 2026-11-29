@@ -78,6 +78,8 @@ fn expos_background_is_drawn_as_its_bytes() {
 #[test]
 fn the_drop_preview_is_drawn_in_its_premultiplied_bytes() {
   let mut config = config();
+  // The flat preview, which the drag effects' gliding outline replaces.
+  config.grid.effects.enabled = false;
   config.tiling.preview_base_color = [0.5, 0.5, 1.0, 0.5];
   config.tiling.preview_border_color = colour();
   config.tiling.preview_border_width = 3;

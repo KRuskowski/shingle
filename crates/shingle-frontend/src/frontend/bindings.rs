@@ -18,6 +18,9 @@ use crate::{
   keyboard::{Key, KeyState},
 };
 
+/// The evdev code of Esc, which cancels a move drag.
+const KEY_ESC: u32 = 1;
+
 impl Frontend {
   /// Sends the shared keyboard's modifier masks to the compositor.
   pub(super) fn update_modifiers(&mut self, device: InputDeviceId) {
@@ -55,13 +58,27 @@ impl Frontend {
     if !pressed && self.rotation_drag.take().is_some() {
       return true;
     }
+    // The release of a button whose drag Esc cancelled.
+    if !pressed
+      && self.drag.is_none()
+      && std::mem::take(&mut self.drag_cancelled)
+    {
+      return true;
+    }
     if !pressed {
+      if matches!(self.drag, Some(DragState::Move { .. })) {
+        // From where it is drawn, before the drop moves its tile.
+        self.release_lift();
+      }
       let Some(drag) = self.drag.take() else {
         return false;
       };
       let drop_slot = self.drop_slot.take();
       self.workspace_switch_started = None;
       self.drop_preview = None;
+      self.drop_candidate = None;
+      self.drop_room = None;
+      self.drag_origin = None;
       if let DragState::Move { source, .. } = drag {
         if let Some(slot) = drop_slot {
           // A window drawn here from a workspace it straddles snaps into
@@ -146,18 +163,7 @@ impl Frontend {
     };
     self.workspace_switch_started = None;
     if moving {
-      self.drag = Some(DragState::Move {
-        source: window,
-        last_x: self.pointer_x,
-        last_y: self.pointer_y,
-        snap_off_origin: (self.enable_snap_off
-          && self
-            .compositor
-            .core()
-            .window_info(window)
-            .is_ok_and(|info| info.state.snapped.is_some()))
-        .then_some((self.pointer_x, self.pointer_y)),
-      });
+      self.begin_move(window);
     } else if let Some(geometry) = self.window_geometry(window) {
       let local_x = self.pointer_x - geometry.x as f64;
       let local_y = self.pointer_y - geometry.y as f64;
@@ -479,6 +485,14 @@ impl Frontend {
     if event.state == KeyState::Pressed
       && let Some(vt) = event.symbol.as_deref().and_then(switch_vt_target)
       && host.switch_vt(vt)
+    {
+      return;
+    }
+    // Esc cancels a move drag with the drag effects on; its release, and
+    // its repeats, go nowhere until the button is released.
+    if event.code == KEY_ESC
+      && ((event.state == KeyState::Pressed && self.cancel_move_drag())
+        || self.drag_cancelled)
     {
       return;
     }

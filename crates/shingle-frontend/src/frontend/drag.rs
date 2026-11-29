@@ -1,13 +1,177 @@
 //! Pointer drags: moving and resizing windows, grid snapping and
 //! workspace switching while dragging, and window rotation.
 
-use std::time::Instant;
+use std::{collections::HashMap, error::Error, time::Instant};
 
 use shingle::Direction;
 use shingle_core::WindowId as TileWindowId;
-use shingle_render::{PreviewDirection, RenderRect, split_preview};
+use shingle_render::{
+  GpuTexture, PreviewDirection, Projection, RenderRect, RenderTile,
+  split_preview, srgb_fill,
+};
 
 use super::Frontend;
+use crate::{
+  drag_effects::{self, Area, Goals, Lift},
+  render_target::RenderTarget,
+};
+
+/// Texels a logical pixel of the outline's and the shadow's masks, so that
+/// they stay smooth on outputs scaled up to twice.
+const MASK_SCALE: u32 = 2;
+
+/// The layout a drop of `source` on a candidate would give
+/// ([`Frontend::drop_candidate`]).
+pub(super) struct DropRoom {
+  source: TileWindowId,
+  candidate: (TileWindowId, Direction),
+  /// Each window whose tile the drop would move: its layout geometry now
+  /// and after the drop.
+  moves: HashMap<TileWindowId, (shingle_core::Rect, shingle_core::Rect)>,
+}
+
+/// The masks the drop target's outline and the lifted window's shadow
+/// are drawn with, made when first needed.
+#[derive(Default)]
+pub(super) struct DragMasks {
+  fill: Option<GpuTexture>,
+  ring: Option<(u32, GpuTexture)>,
+  shadow: Option<(u32, GpuTexture)>,
+}
+
+impl DragMasks {
+  /// The shadow tiles of a window drawn as `draw` says, below it.
+  pub(super) fn shadow_tiles(&self, draw: &DragDraw) -> Vec<RenderTile<'_>> {
+    let (Some((area, alpha)), Some((reach, texture))) =
+      (draw.shadow, &self.shadow)
+    else {
+      return Vec::new();
+    };
+    let mut tiles = drag_effects::nine_slice(
+      area,
+      f64::from(2 * reach),
+      texture,
+      [0.0, 0.0, 0.0, alpha as f32],
+    );
+    for tile in &mut tiles {
+      tile.projection = draw.projection;
+    }
+    tiles
+  }
+
+  /// The drop target's outline as it glides, `shown` at an area and an
+  /// opacity: a faint fill and a rounded border, in `colours` as
+  /// [`Frontend::drop_colours`] gives them.
+  pub(super) fn outline_tiles(
+    &self,
+    shown: Option<(Area, f64)>,
+    (base, border, width): ([f64; 4], [f64; 4], u32),
+  ) -> Vec<RenderTile<'_>> {
+    let Some((area, alpha)) = shown else {
+      return Vec::new();
+    };
+    let faded = |color: [f64; 4]| srgb_fill(color).map(|c| c * alpha as f32);
+    let mut fill = base;
+    fill[3] *= drag_effects::FILL_SHARE;
+    let corner = f64::from(drag_effects::OUTLINE_RADIUS);
+    let mut tiles = Vec::new();
+    if let Some(texture) = &self.fill {
+      tiles.extend(drag_effects::nine_slice(
+        area,
+        corner,
+        texture,
+        faded(fill),
+      ));
+    }
+    if width > 0
+      && let Some((_, texture)) = &self.ring
+    {
+      tiles.extend(drag_effects::nine_slice(
+        area,
+        corner,
+        texture,
+        faded(border),
+      ));
+    }
+    tiles
+  }
+
+  /// Makes the masks for a border `border` and a shadow `reach` logical
+  /// pixels wide, unless made already.
+  fn prepare(
+    &mut self,
+    renderer: &dyn RenderTarget,
+    border: u32,
+    reach: u32,
+  ) -> Result<(), Box<dyn Error>> {
+    let upload =
+      |(side, rgba): (u32, Vec<u8>)| renderer.create_texture(side, side, &rgba);
+    if self.fill.is_none() {
+      self.fill = Some(upload(drag_effects::fill_mask(
+        drag_effects::OUTLINE_RADIUS * MASK_SCALE,
+      ))?);
+    }
+    if border > 0
+      && self.ring.as_ref().is_none_or(|(width, _)| *width != border)
+    {
+      let mask = drag_effects::ring_mask(
+        drag_effects::OUTLINE_RADIUS * MASK_SCALE,
+        border * MASK_SCALE,
+      );
+      self.ring = Some((border, upload(mask)?));
+    }
+    if reach > 0 && self.shadow.as_ref().is_none_or(|(made, _)| *made != reach)
+    {
+      let mask = drag_effects::shadow_mask(2 * reach * MASK_SCALE);
+      self.shadow = Some((reach, upload(mask)?));
+    }
+    Ok(())
+  }
+}
+
+/// How one window is drawn away from its place during or after a drag.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DragDraw {
+  /// Its visible geometry, where it is.
+  pub(super) from: RenderRect,
+  /// Where it is drawn.
+  pub(super) to: RenderRect,
+  /// Its tilt.
+  pub(super) projection: Option<Projection>,
+  /// Its shadow and the shadow's opacity.
+  pub(super) shadow: Option<(Area, f64)>,
+  /// Whether it is the lifted window, drawn above the others.
+  pub(super) lifted: bool,
+}
+
+fn render_rect(rect: shingle_core::Rect) -> RenderRect {
+  RenderRect {
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+  }
+}
+
+/// `area` carried along when `from` becomes `to`.
+fn map_area(
+  area: Area,
+  from: shingle_core::Rect,
+  to: shingle_core::Rect,
+) -> Area {
+  let (from, to) = (Area::of(render_rect(from)), Area::of(render_rect(to)));
+  if from.width <= 0.0 || from.height <= 0.0 {
+    return area;
+  }
+  let scale_x = to.width / from.width;
+  let scale_y = to.height / from.height;
+  Area {
+    x: to.x + (area.x - from.x) * scale_x,
+    y: to.y + (area.y - from.y) * scale_y,
+    width: area.width * scale_x,
+    height: area.height * scale_y,
+  }
+}
 
 pub(super) enum DragState {
   Move {
@@ -60,8 +224,11 @@ impl Frontend {
     if self.drag.take().is_none() {
       return;
     }
+    self.release_lift();
     self.drop_slot = None;
     self.drop_preview = None;
+    self.drop_candidate = None;
+    self.drop_room = None;
     self.workspace_switch_started = None;
     self.save();
   }
@@ -259,6 +426,13 @@ impl Frontend {
     self.update_workspace_switch_timer();
     self.drop_preview = None;
     self.drop_slot = None;
+    self.drop_candidate = None;
+    self.find_drop_preview(source);
+    self.update_drop_room(source);
+  }
+
+  /// [`Frontend::update_drop_preview`] without the tiles making room.
+  fn find_drop_preview(&mut self, source: TileWindowId) {
     if self.grid_snap
       && let Some(slot) = self.compositor.grid_slot_at(
         self.pointer_x,
@@ -300,6 +474,7 @@ impl Frontend {
       Direction::Up => PreviewDirection::Up,
       Direction::Down => PreviewDirection::Down,
     };
+    self.drop_candidate = Some((target, self.drop_direction(target)));
     if let Some(geometry) = self.window_geometry(target) {
       self.drop_preview_snaps = false;
       self.drop_preview = Some(split_preview(
@@ -367,6 +542,10 @@ impl Frontend {
     if changed {
       self.save();
     }
+    // The lifted window is drawn where the pointer is, on any output.
+    if self.drag_effects.lift.is_some() {
+      self.request_redraw();
+    }
   }
 
   pub(super) fn resize_drag(&mut self, x: f64, y: f64) {
@@ -427,5 +606,294 @@ impl Frontend {
     *last_x = x;
     *last_y = y;
     self.save();
+  }
+}
+
+impl Frontend {
+  /// Starts a move drag of `window` from the pointer, lifting it when the
+  /// drag effects are on.
+  pub(super) fn begin_move(&mut self, window: TileWindowId) {
+    let floating = self
+      .compositor
+      .core()
+      .window_info(window)
+      .ok()
+      .and_then(|info| info.state.floating);
+    self.drag = Some(DragState::Move {
+      source: window,
+      last_x: self.pointer_x,
+      last_y: self.pointer_y,
+      snap_off_origin: (self.enable_snap_off
+        && self
+          .compositor
+          .core()
+          .window_info(window)
+          .is_ok_and(|info| info.state.snapped.is_some()))
+      .then_some((self.pointer_x, self.pointer_y)),
+    });
+    self.drag_origin = floating;
+    self.drag_cancelled = false;
+    self.drop_candidate = None;
+    self.drop_room = None;
+    if self.drag_effects_config.enabled {
+      self.drag_effects.lift = Some(Lift::new(
+        window,
+        (self.pointer_x, self.pointer_y),
+        floating.is_none(),
+      ));
+      self.request_redraw();
+    }
+  }
+
+  /// The visible geometry of `window`, as the drag effects move it.
+  fn home_area(&self, window: TileWindowId) -> Option<Area> {
+    self
+      .compositor
+      .window_geometry(window)
+      .map(|rect| Area::of(render_rect(rect)))
+  }
+
+  /// Lets the lifted window go from where it is drawn now, to fly to its
+  /// place. Call it before the drop changes the layout.
+  pub(super) fn release_lift(&mut self) {
+    let pointer = (self.pointer_x, self.pointer_y);
+    let Some(window) = self.drag_effects.lift.map(|lift| lift.window) else {
+      return;
+    };
+    let Some(home) = self.home_area(window) else {
+      self.drag_effects.lift = None;
+      return;
+    };
+    let config = self.drag_effects_config;
+    if let Some(lift) = &mut self.drag_effects.lift {
+      let drawn = lift.look(&config, pointer, home).area;
+      lift.release(drawn);
+    }
+    self.request_redraw();
+  }
+
+  /// Cancels a move drag, as Esc does with the drag effects on: the
+  /// window flies back, a floating one to where the drag started, and
+  /// the button's release does nothing. Returns whether there was one.
+  pub(super) fn cancel_move_drag(&mut self) -> bool {
+    if !self.drag_effects_config.enabled {
+      return false;
+    }
+    let Some(DragState::Move { source, .. }) = self.drag else {
+      return false;
+    };
+    self.release_lift();
+    self.drag = None;
+    self.drop_slot = None;
+    self.drop_preview = None;
+    self.drop_candidate = None;
+    self.drop_room = None;
+    self.workspace_switch_started = None;
+    if let Some(origin) = self.drag_origin.take()
+      && let Some(now) = self
+        .compositor
+        .core()
+        .window_info(source)
+        .ok()
+        .and_then(|info| info.state.floating)
+      && let Err(error) = self.compositor.move_floating_group(
+        source,
+        origin.x.saturating_sub(now.x),
+        origin.y.saturating_sub(now.y),
+        self.join_views,
+      )
+    {
+      eprintln!("shingle: cancelling the move failed: {error}");
+    }
+    self.drag_cancelled = true;
+    self.save();
+    true
+  }
+
+  /// Works out where a drop of `source` on the current candidate would
+  /// put each tile, unless known already, for the tiles to make room.
+  /// A clone of the core takes the drop, so that the layout is the one
+  /// the drop will give.
+  fn update_drop_room(&mut self, source: TileWindowId) {
+    if !self.drag_effects_config.enabled {
+      self.drop_room = None;
+      return;
+    }
+    let Some(candidate) = self.drop_candidate else {
+      self.drop_room = None;
+      return;
+    };
+    let core = self.compositor.core();
+    let fresh = self.drop_room.as_ref().is_some_and(|room| {
+      room.source == source
+        && room.candidate == candidate
+        && room.moves.iter().all(|(window, (before, _))| {
+          core
+            .window_layout(*window)
+            .is_ok_and(|layout| layout.geometry == *before)
+        })
+    });
+    if fresh {
+      return;
+    }
+    let mut preview = core.clone();
+    if preview
+      .drop_window(source, candidate.0, candidate.1)
+      .is_err()
+    {
+      self.drop_room = None;
+      return;
+    }
+    let moves = core
+      .window_ids()
+      .filter(|window| *window != source)
+      .filter_map(|window| {
+        let before = core.window_layout(window).ok()?.geometry;
+        let after = preview.window_layout(window).ok()?.geometry;
+        (before != after).then_some((window, (before, after)))
+      })
+      .collect();
+    self.drop_room = Some(DropRoom {
+      source,
+      candidate,
+      moves,
+    });
+  }
+
+  /// Advances the drag effects' springs to `now`, the frame time, and
+  /// notes whether they still move.
+  pub(super) fn advance_drag_effects(&mut self, now: Instant) {
+    if !self.drag_effects_config.enabled {
+      self.drag_effects = Default::default();
+      self.drag_effects_moving = false;
+      return;
+    }
+    let moving_drag = matches!(self.drag, Some(DragState::Move { .. }));
+    if !moving_drag && !self.drag_effects.active() {
+      self.drag_effects_moving = false;
+      return;
+    }
+    let lifted = self.drag_effects.lift.map(|lift| lift.window);
+    let target = self
+      .drop_preview
+      .filter(|_| moving_drag)
+      .map(drag_effects::outline_area);
+    let moves = self
+      .drop_room
+      .as_ref()
+      .filter(|room| moving_drag && Some(room.candidate) == self.drop_candidate)
+      .map(|room| &room.moves);
+    let mut windows =
+      self.drag_effects.room.keys().copied().collect::<Vec<_>>();
+    windows.extend(moves.into_iter().flat_map(|moves| moves.keys().copied()));
+    let room = windows
+      .into_iter()
+      .filter(|window| Some(*window) != lifted)
+      .filter_map(|window| {
+        let place = self.home_area(window)?;
+        let goal = moves
+          .and_then(|moves| moves.get(&window))
+          .map_or(place, |(before, after)| map_area(place, *before, *after));
+        Some((window, (place, goal)))
+      })
+      .collect();
+    let goals = Goals {
+      pointer: (self.pointer_x, self.pointer_y),
+      home: lifted.and_then(|window| self.home_area(window)),
+      target,
+      room,
+    };
+    self.drag_effects_moving =
+      self
+        .drag_effects
+        .advance(&self.drag_effects_config, now, &goals);
+  }
+
+  /// How each window the drag effects move is drawn at this frame.
+  pub(super) fn drag_draws(&self) -> HashMap<TileWindowId, DragDraw> {
+    let mut draws = HashMap::new();
+    if !self.drag_effects_config.enabled {
+      return draws;
+    }
+    for (window, rect) in &self.drag_effects.room {
+      let Some(place) = self.compositor.window_geometry(*window) else {
+        continue;
+      };
+      draws.insert(
+        *window,
+        DragDraw {
+          from: render_rect(place),
+          to: rect.area().rect(),
+          projection: None,
+          shadow: None,
+          lifted: false,
+        },
+      );
+    }
+    if let Some(lift) = &self.drag_effects.lift
+      && let Some(place) = self.compositor.window_geometry(lift.window)
+    {
+      let config = &self.drag_effects_config;
+      let look = lift.look(
+        config,
+        (self.pointer_x, self.pointer_y),
+        Area::of(render_rect(place)),
+      );
+      let to = look.area.rect();
+      let shadow = (config.shadow > 0 && look.shadow > 0.0).then(|| {
+        (
+          drag_effects::shadow_area(look.area, config.shadow),
+          look.shadow,
+        )
+      });
+      draws.insert(
+        lift.window,
+        DragDraw {
+          from: render_rect(place),
+          to,
+          projection: drag_effects::tilt_projection(to, &look),
+          shadow,
+          lifted: true,
+        },
+      );
+    }
+    draws
+  }
+
+  /// Makes the masks the drag effects draw with, while they show.
+  pub(super) fn prepare_drag_masks(
+    &mut self,
+    renderer: &dyn RenderTarget,
+  ) -> Result<(), Box<dyn Error>> {
+    if !self.drag_effects_config.enabled || !self.drag_effects.active() {
+      return Ok(());
+    }
+    let (_, _, border) = self.drop_colours();
+    self
+      .drag_masks
+      .prepare(renderer, border, self.drag_effects_config.shadow)
+  }
+
+  /// The colours of the drop target: those of the plugin whose preview
+  /// it is, its fill, border and border width.
+  pub(super) fn drop_colours(&self) -> ([f64; 4], [f64; 4], u32) {
+    if self.drop_preview_snaps {
+      (
+        self.snap_preview_base_color,
+        self.snap_preview_border_color,
+        self.snap_preview_border_width,
+      )
+    } else {
+      (
+        self.preview_base_color,
+        self.preview_border_color,
+        self.preview_border_width,
+      )
+    }
+  }
+
+  /// Whether the drag effects need another frame.
+  pub(super) fn drag_effects_moving(&self) -> bool {
+    self.drag_effects_moving
   }
 }

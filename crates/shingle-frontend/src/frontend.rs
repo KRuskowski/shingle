@@ -220,6 +220,26 @@ pub struct Frontend {
   /// simple-tile's drop preview.
   drop_preview_snaps: bool,
   drop_slot: Option<&'static str>,
+  /// The tile and side a tiled window dragged now would be dropped on,
+  /// whose layout the tiles making room show.
+  drop_candidate: Option<(TileWindowId, Direction)>,
+  /// `grid.effects`: how a drag looks.
+  drag_effects_config: shingle_config::DragEffectsConfig,
+  /// The springs of the drag's look.
+  drag_effects: crate::drag_effects::DragEffects,
+  /// Whether they still move, so that another frame is needed.
+  drag_effects_moving: bool,
+  /// The layout a drop on [`Frontend::drop_candidate`] would give, by
+  /// window: where each tile would go.
+  drop_room: Option<drag::DropRoom>,
+  /// The outline's and the shadow's masks.
+  drag_masks: drag::DragMasks,
+  /// A floating window's rectangle when its drag started, which a cancel
+  /// puts it back to.
+  drag_origin: Option<shingle_core::Rect>,
+  /// Esc cancelled a drag whose button is still held: its release, and
+  /// Esc's, go nowhere.
+  drag_cancelled: bool,
   grid_snap: bool,
   snap_threshold: u32,
   quarter_snap_threshold: u32,
@@ -651,6 +671,14 @@ impl Frontend {
       drop_preview: None,
       drop_preview_snaps: false,
       drop_slot: None,
+      drop_candidate: None,
+      drag_effects_config: config.grid.effects,
+      drag_effects: Default::default(),
+      drag_effects_moving: false,
+      drop_room: None,
+      drag_masks: Default::default(),
+      drag_origin: None,
+      drag_cancelled: false,
       grid_snap: config.grid.enable_snap,
       snap_threshold: config.grid.snap_threshold,
       quarter_snap_threshold: config.grid.quarter_snap_threshold,
@@ -821,20 +849,7 @@ impl Frontend {
           });
           save = true;
         }
-        Event::BeginMove { window } => {
-          self.drag = Some(DragState::Move {
-            source: window,
-            last_x: self.pointer_x,
-            last_y: self.pointer_y,
-            snap_off_origin: (self.enable_snap_off
-              && self
-                .compositor
-                .core()
-                .window_info(window)
-                .is_ok_and(|info| info.state.snapped.is_some()))
-            .then_some((self.pointer_x, self.pointer_y)),
-          });
-        }
+        Event::BeginMove { window } => self.begin_move(window),
         Event::BeginResize { window, edges } => {
           self.drag = Some(DragState::Resize {
             window,

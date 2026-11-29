@@ -245,6 +245,8 @@ impl Frontend {
         self.enable_snap_off = config.grid.enable_snap_off;
         self.snap_off_threshold = config.grid.snap_off_threshold;
         self.join_views = config.grid.join_views;
+        self.drag_effects_config = config.grid.effects;
+        self.drag_masks = Default::default();
         self.gestures.set_config(config.extra_gestures.clone());
         self.gestures_enabled = gestures_enabled;
         self.wrot_reset_radius = config.effects.wrot_reset_radius;

@@ -353,6 +353,7 @@ impl Frontend {
     let Some(view) = self.compositor.output_view(output) else {
       return Ok(());
     };
+    self.advance_drag_effects(now);
     self.draw_output(&view, target, now, true)?;
     // Outputs created over IPC are drawn only for their captures.
     let virtual_outputs = self
@@ -563,12 +564,49 @@ impl Frontend {
           extend(&mut snapshots, self.compositor.window_surfaces(window));
         }
       }
-      // A window being dragged is drawn on every output it crosses.
-      if let Some(DragState::Move { source, .. }) = &self.drag {
-        let dragged = self.compositor.window_surfaces(*source);
-        if dragged
-          .iter()
-          .any(|snapshot| overlaps(snapshot.geometry, rect))
+      // How the drag effects draw the windows they move; not while an
+      // overview or a workspace slide places the windows.
+      let overview_drawn = self.scale.is_some()
+        || self.scale_exit.is_some()
+        || self.expo.is_some()
+        || self.expo_exit.is_some()
+        || self.switcher_view.is_some()
+        || scene.workspace_transition.is_some()
+        || wall.is_some();
+      let drag_draws = if overview_drawn {
+        HashMap::new()
+      } else {
+        self.drag_draws()
+      };
+      // A window being dragged is drawn on every output it crosses, and
+      // a lifted one on every output it is drawn over.
+      let lifted = drag_draws
+        .iter()
+        .find(|(_, draw)| draw.lifted)
+        .map(|(window, draw)| (*window, draw));
+      let moved = match &self.drag {
+        Some(DragState::Move { source, .. }) => Some(*source),
+        _ => lifted.map(|(window, _)| window),
+      };
+      if let Some(source) = moved {
+        let dragged = self.compositor.window_surfaces(source);
+        let drawn_here = lifted.is_some_and(|(window, draw)| {
+          let reach = self.drag_effects_config.shadow as i32;
+          window == source
+            && overlaps(
+              shingle_core::Rect::new(
+                draw.to.x.saturating_sub(reach),
+                draw.to.y.saturating_sub(reach),
+                draw.to.width + 2 * reach as u32,
+                draw.to.height + 2 * reach as u32,
+              ),
+              rect,
+            )
+        });
+        if drawn_here
+          || dragged
+            .iter()
+            .any(|snapshot| overlaps(snapshot.geometry, rect))
         {
           extend(&mut snapshots, dragged);
         }
@@ -640,6 +678,7 @@ impl Frontend {
         &self.decoration_config,
         view.scale,
       )?;
+      self.prepare_drag_masks(&*renderer)?;
       // Each view's subsurfaces, which move and animate with it.
       let roots = whole_view::subsurface_roots(&snapshots);
       let members = whole_view::view_members(&snapshots, &roots);
@@ -689,9 +728,13 @@ impl Frontend {
           ),
           old_shift,
         );
+        // The drag effects move the windows they draw themselves.
         if old_own == own
           || scene.animations.contains_key(&snapshot.id)
           || self.animation_duration.is_zero()
+          || snapshot
+            .window
+            .is_some_and(|window| drag_draws.contains_key(&window))
         {
           continue;
         }
@@ -861,7 +904,7 @@ impl Frontend {
         }
         .tiles(shown, now)
       } else {
-        snapshots
+        let groups = snapshots
           .iter()
           .filter_map(|snapshot| {
             // A view drawn as one draws its subsurfaces with it.
@@ -1286,10 +1329,55 @@ impl Frontend {
             {
               crate::expo_float::apply(&mut tiles, cells, projections);
             }
-            Some(tiles)
+            // The drag effects draw the window where its springs are,
+            // the lifted one tilted, over its shadow.
+            let mut raised = false;
+            if let Some(window) = window
+              && let Some(draw) = drag_draws.get(&window)
+              && !self.rotations.contains_key(&window)
+            {
+              let from = RenderRect {
+                x: draw.from.x.saturating_add(snapshot.shift.0),
+                y: draw.from.y.saturating_add(snapshot.shift.1),
+                ..draw.from
+              };
+              for tile in &mut tiles {
+                tile.geometry = map_rect(tile.geometry, from, draw.to);
+                tile.projection = draw.projection;
+              }
+              if draw.lifted
+                && owner == snapshot.id
+                && role == SurfaceRole::Toplevel
+              {
+                tiles.splice(0..0, self.drag_masks.shadow_tiles(draw));
+              }
+              raised = draw.lifted;
+            }
+            Some((snapshot.role, raised, tiles))
           })
-          .flatten()
-          .collect::<Vec<_>>()
+          .collect::<Vec<_>>();
+        // The lifted window goes above the other windows and the layers,
+        // over the drop target's outline, and below the cursor.
+        let mut flat = Vec::new();
+        let mut raised = self
+          .drag_masks
+          .outline_tiles(self.drag_effects.glide.shown(), self.drop_colours());
+        let mut cursor_at = None;
+        for (role, lifted, group) in groups {
+          if lifted {
+            raised.extend(group);
+            continue;
+          }
+          if cursor_at.is_none()
+            && matches!(role, SurfaceRole::Cursor | SurfaceRole::DragIcon)
+          {
+            cursor_at = Some(flat.len());
+          }
+          flat.extend(group);
+        }
+        let at = cursor_at.unwrap_or(flat.len());
+        flat.splice(at..at, raised);
+        flat
       };
       scene.previous_shifts = snapshots
         .iter()
@@ -1385,7 +1473,8 @@ impl Frontend {
       cells.append(&mut tiles);
       tiles = cells;
     }
-    if !switcher_here {
+    // With the drag effects on, the gliding outline shows the target.
+    if !switcher_here && !self.drag_effects_config.enabled {
       self.append_drop_preview(&mut tiles);
     }
     if overview_here && let Some(state) = &self.scale {
@@ -1784,6 +1873,10 @@ impl Frontend {
   /// the outputs they are drawn on while they run and once more after
   /// they end, so that the final state is drawn.
   fn finish_frame(&mut self, now: Instant) {
+    // The drag's springs draw on every output until they rest.
+    if self.drag_effects_moving() {
+      self.request_redraw();
+    }
     if !crate::focus_highlight::pulsing(
       &self.focus_highlight,
       self.focus_pulse.as_ref(),
