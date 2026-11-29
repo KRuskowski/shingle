@@ -254,6 +254,16 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 - **Actions.** Lock runs `lock.command` (`SHINGLE_LOCK` overrides it). Log out ends Shingle cleanly, saving its session, through the IPC method `shingle/quit` or SIGTERM, and under Wayfire runs `loginctl terminate-session`. Suspend, restart and shut down run `systemctl suspend`, `reboot` and `poweroff`, which logind allows the active local session. The `power:` section renames or hides each action or gives it a command of its own.
 - **In the launcher.** The same five are entries of the launcher's Session category and its search ("Shut down", "reboot", "sleep"), with the same question in place.
 
+## Clock widget
+
+`shingle-clock` is a desktop clock and calendar ([design/clock-widget.md](design/clock-widget.md)): big digits with the date small above them, as tclock shows them, and the month's calendar to their right, exactly as tall as the digits. It sits on the bottom layer, above the wallpaper and under the windows, and every click passes through it. Shingle starts it with the session when `clock_widget.enabled` is set (off by default) and restarts it if it crashes; under Wayfire an `[autostart]` line starts it. It works the same under both.
+
+- **Look.** Fira Mono Bold digits (any monospace font without Fira Mono), `HH:MM` or with `seconds` `HH:MM:SS`, 24 hours or `twelve_hour` with AM or PM; the date in `date_format`; the month with its title, weekday names from `week_start` and optional ISO `week_numbers`; today with a faint fill. White by default, or any `color`; no panel, or `panel: frosted` for a faint dark one. Sharp at fractional scales.
+- **Place.** `anchor` (`center`, an edge or a corner) and `margins` on the `output` named, by default centred on the first output; `size` is the digits' height in logical pixels.
+- **Events.** Days with events in an iCalendar file (`calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`) get a dot; all-day, timed and simply recurring events count, and saving the file updates the dots at once. Editing events from the desktop is designed but not built.
+- **Cost.** It draws once a minute (once a second with `seconds`) and when the calendar file changes, and does not run at all in between.
+- **Config.** The `clock_widget:` section, `[shingle-clock]` in a wayfire.ini, or WCM's Clock widget page; a reload restarts the widget with the new options.
+
 ## Lock screen
 
 `shingle-lock` (crates/shingle-lock) is the lock screen, an ext-session-lock-v1 client that takes swaylock's and swaylock-effects' options and unlocks through PAM ([design/lock-screen.md](design/lock-screen.md)). The lock binding (`super+f8`) and `idle.lock_seconds` run `lock.command`, `shingle-lock` by default (`SHINGLE_LOCK` overrides it).

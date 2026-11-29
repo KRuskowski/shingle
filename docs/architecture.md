@@ -21,6 +21,7 @@
 | `shingle-screenshot` | Screenshots of outputs through wlr-screencopy on their own event queue, which `shingle-lock`, `shingle-launcher` and `shingle-shot` share: requests sent at once and waited for on any thread, 8-, 10- and 24-bit shm formats, and the choice of a capture for an output (`pick_capture`). |
 | `shingle-launcher` | Application launcher: a layer-shell client drawing Gloomy widgets on lavapipe into `wl_shm`, by default in the minimal style over a blurred capture of its output, with discovery, fuzzy matching, frecency and the user's layout file in a library unit-tested without Wayland ([design/launcher.md](design/launcher.md)). With `--power` it is the power menu ([design/power-menu.md](design/power-menu.md)). |
 | `shingle-shot` | Annotating screenshot tool: a layer-shell client per output showing the frozen capture, with the region, window or output chosen, annotations drawn with tiny-skia into `wl_shm`, Lucide icons through resvg, and the PNG copied (served by a forked process) or saved; everything but the Wayland client in a library unit-tested without a compositor |
+| `shingle-clock` | Desktop clock and calendar widget: a bottom-layer layer-shell client with an empty input region, digits and a month grid of equal height drawn with tiny-skia and ab_glyph into `wl_shm`, an iCalendar reader for the event dots, and a real-time timerfd and inotify watch so that it sleeps between minutes |
 
 ## Where things live
 
@@ -159,6 +160,7 @@
 | Screenshot tool: model, annotations and undo, drawing and export, toolbar and icons, clipboard serving, saving, IPC views, Wayland client | `crates/shingle-shot/src/model.rs`, `annotation.rs`, `render.rs`, `toolbar.rs`, `icons.rs`, `clipboard.rs`, `daemon.rs`, `save.rs`, `views.rs`, `client.rs`; real-run checks `tools/gpu_test/screenshot_checks.py` |
 | The `power:` config section (`PowerConfig`) and the Ctrl+Alt+Delete binding of a Wayfire import | `crates/shingle-config/src/power.rs` |
 | Power menu: state, confirmation, actions through a faked `System`, panel, built-in Lucide icons, and the launcher's Session entries | `crates/shingle-launcher/src/power.rs`, `power_view.rs`, `lucide.rs`, `client.rs` (`run_power`, `schedule_expiry`), `model.rs` (`with_power`); real-run checks `tools/gpu_test/power_checks.py` |
+| Clock widget: the `clock_widget:` section, dates and the month grid, local time and texts, the iCalendar reader, fonts, layout, drawing, timer and file watch, layer surface, and Shingle's supervisor | `crates/shingle-config/src/clock_widget.rs`, `crates/shingle-clock/src/civil.rs`, `clock.rs`, `ics.rs`, `font.rs`, `layout.rs`, `draw.rs`, `wake.rs`, `widget.rs`, `client.rs`, `crates/shingle-frontend/src/clock_widget.rs`; real-run checks `tools/gpu_test/clock_checks.py` |
 | WCM's pages, the Launcher page among them | `crates/shingle-wcm/src/ui.rs`, `app.rs` |
 
 ## Design rules

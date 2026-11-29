@@ -161,6 +161,12 @@ Built in workspace `shingle-power-menu` (2026-11-28), with the open questions de
 
 From the operator's first native session on the NVIDIA workstation, 2026-11-29, in workspace `shingle-daily-fixes` ([status.md](status.md#fixes-from-the-first-workstation-session)): done. Protocol plugins added on a reload get their globals at once (removed ones are unloaded only where Wayfire unloads them); a power action's command that fails at once brings the menu back with the reason, and Shingle logs failing binding commands with their standard error; the window gets the keyboard back with an `enter` and today's modifiers when an exclusive layer surface goes, which was the dead keyboard after the power menu; the output layout is warned about once every connected output is placed; a failed pointer resize is logged once per drag; and the app sweep picks a `<select>` option in Firefox, whose dropdowns d762c32 fixed. Open: the operator's check on the workstation.
 
+## 12. Clock widget
+
+The operator's request of 2026-11-29, with a screenshot of tclock: "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers".
+
+Built in workspace `shingle-clock-widget` (2026-11-29), with the open questions decided on the operator's behalf for review ([design/clock-widget.md](design/clock-widget.md#decisions)): `shingle-clock`, a bottom-layer layer-shell client with an empty input region that works under Shingle and Wayfire, with Fira Mono Bold digits, the date above them and the month's calendar to their right exactly as tall as the digits; days with events from `$XDG_DATA_HOME/shingle/calendar.ics` marked with a dot and redrawn when the file changes; a draw once a minute and no wake-up in between; the `clock_widget:` section (off by default) and `[shingle-clock]`, a WCM page, and Shingle starting it with the session and restarting it after a crash at most once a minute ([status.md](status.md#clock-widget)). Building it found and fixed Shingle stacking a later wallpaper over bottom-layer surfaces. Open: enabling it in the operator's config (the coordinator), editing events from the desktop (designed: a click mode on the widget, [design](design/clock-widget.md#9-editing-events)), and a first run in the operator's native session.
+
 ## Open decisions
 
 - **Removing Tilefire fallbacks.** The rename kept fallbacks for old config, session, PAM service and environment variable names. Decide when they can be dropped.
