@@ -584,6 +584,46 @@ pub fn build(model: &UiModel<'_>) -> Widget {
         "Keep fullscreen when focusing an adjacent tile",
         config.tiling.keep_fullscreen_on_adjacent,
       ),
+      checkbox_row(
+        "focus_across_outputs",
+        "Directional focus and moves continue onto the next output",
+        config.focus.across_outputs,
+      ),
+      checkbox_row(
+        "focus_highlight",
+        "Outline the focused window",
+        config.focus.highlight.enabled,
+      ),
+      text_row(
+        "Focus outline opacity at rest",
+        "focus_highlight_rest_alpha",
+        config.focus.highlight.rest_alpha.to_string(),
+      ),
+      text_row(
+        "Focus outline opacity of the pulse",
+        "focus_highlight_pulse_alpha",
+        config.focus.highlight.pulse_alpha.to_string(),
+      ),
+      text_row(
+        "Focus outline pulse length (ms)",
+        "focus_highlight_pulse_ms",
+        config.focus.highlight.pulse_ms.to_string(),
+      ),
+      text_row(
+        "Focus outline width",
+        "focus_highlight_width",
+        config.focus.highlight.width.to_string(),
+      ),
+      text_row(
+        "Focus outline colour",
+        "focus_highlight_color",
+        config
+          .focus
+          .highlight
+          .color
+          .map(|component| component.to_string())
+          .join(" "),
+      ),
       text_row(
         "Minimum tile extent",
         "minimum_extent",

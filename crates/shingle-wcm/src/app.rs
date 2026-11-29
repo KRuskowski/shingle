@@ -570,6 +570,21 @@ impl Editor {
           .map_err(|error: shingle_config::ConfigError| error.to_string())?;
         self.config.tiling.keep_fullscreen_on_adjacent =
           self.checkbox("keep_fullscreen_on_adjacent")?;
+        self.config.focus.across_outputs =
+          self.checkbox("focus_across_outputs")?;
+        self.config.focus.highlight.enabled =
+          self.checkbox("focus_highlight")?;
+        self.config.focus.highlight.rest_alpha =
+          self.number("focus_highlight_rest_alpha")?;
+        self.config.focus.highlight.pulse_alpha =
+          self.number("focus_highlight_pulse_alpha")?;
+        self.config.focus.highlight.pulse_ms =
+          self.number("focus_highlight_pulse_ms")?;
+        self.config.focus.highlight.width =
+          self.number("focus_highlight_width")?;
+        self.config.focus.highlight.color =
+          shingle_config::parse_color(&self.text("focus_highlight_color")?)
+            .map_err(|error| error.to_string())?;
         self.config.tiling.minimum_extent = self.number("minimum_extent")?;
         self.config.grid.enable_snap = self.checkbox("enable_snap")?;
         self.config.grid.snap_threshold = self.number("snap_threshold")?;
@@ -937,6 +952,47 @@ mod tests {
       Some(Widget::TextInput { value: field, .. }) => *field = value.into(),
       _ => panic!("no text input {id}"),
     }
+  }
+
+  #[test]
+  fn the_tiling_page_edits_focus_across_outputs_and_the_highlight() {
+    let mut editor = Editor::new(
+      ShingleConfig::default(),
+      "in.yaml".into(),
+      "out.yaml".into(),
+    );
+    editor.handle_action("page:tiling");
+    assert_eq!(editor.page, Page::Tiling);
+    for id in ["focus_across_outputs", "focus_highlight"] {
+      match find_widget_mut(&mut editor.ui, id) {
+        Some(Widget::Checkbox { checked, .. }) => {
+          assert!(*checked, "{id} is on by default");
+          *checked = false;
+        }
+        _ => panic!("no checkbox {id}"),
+      }
+    }
+    type_into(&mut editor, "focus_highlight_rest_alpha", "0.2");
+    type_into(&mut editor, "focus_highlight_pulse_alpha", "0.8");
+    type_into(&mut editor, "focus_highlight_pulse_ms", "300");
+    type_into(&mut editor, "focus_highlight_width", "1");
+    type_into(&mut editor, "focus_highlight_color", "1 0.5 0 1");
+    assert_eq!(editor.sync_page(), Ok(()));
+    let focus = &editor.config.focus;
+    assert!(!focus.across_outputs);
+    assert!(!focus.highlight.enabled);
+    assert_eq!(focus.highlight.rest_alpha, 0.2);
+    assert_eq!(focus.highlight.pulse_alpha, 0.8);
+    assert_eq!(focus.highlight.pulse_ms, 300);
+    assert_eq!(focus.highlight.width, 1);
+    assert_eq!(focus.highlight.color, [1.0, 0.5, 0.0, 1.0]);
+    type_into(&mut editor, "focus_highlight_width", "0");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("focus.highlight.width")
+    );
   }
 
   #[test]
