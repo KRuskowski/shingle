@@ -24,6 +24,17 @@ docs/design/clock-widget.md, "Verification". The group `clock`:
 - Under headless Wayfire (wayfire_reference.py), anchored bottom right:
   it draws, sits at its anchor and keeps the equal heights.
 
+The group `clock-window` runs it as an ordinary window
+(`shingle-clock --window`, docs/design/clock-widget.md, "Window
+mode"), started by hand while Shingle's own desktop widget runs: it
+must open despite that one (the single-instance lock is per mode) while
+a second `--window` exits, be a view with app_id `shingle-clock` and
+title "Clock" tiled beside a `wl_probe` window, draw at its tile's size
+with the layout fitted inside over its background, redraw at the new
+size when the probe closes, neither draw nor wake over 20 quiet seconds
+(the fetch thread included), draw once at the next minute, and exit
+with status 0 when the view is closed.
+
 `run.py --clock PATH` (default target/debug/shingle-clock) names the
 binary. Captures are kept as PNG files with `--captures DIR`. Signals
 go through `run.signal_checked`, via checks.py's helpers.
@@ -44,7 +55,7 @@ import run
 import wayfire_reference
 
 xw = checks.xw
-GROUPS = ('clock',)
+GROUPS = ('clock', 'clock-window')
 CLOCK_VARIABLE = 'SHINGLE_CLOCK_BINARY'
 # The comm the kernel keeps of `shingle-clock`.
 CLOCK_COMM = 'shingle-clock'
@@ -585,4 +596,192 @@ def _under_wayfire(results, clock, captures):
     client.stop()
     wayfire.stop()
 
-CHECKS = {'clock': clock_checks}
+WINDOW_BACKGROUND = [0.2, 0.0, 0.2, 1.0]
+
+def purple(r, g, b):
+  """The window's background, `WINDOW_BACKGROUND`, as drawn."""
+  return 40 <= r <= 64 and g <= 10 and 40 <= b <= 64
+
+def rect_of(geometry):
+  """A capture rectangle from a view's `geometry`."""
+  return {key: geometry[key] for key in ('x', 'y', 'width', 'height')}
+
+def side_by_side(first, second):
+  """Whether two geometries share no pixel and sit in one row."""
+  apart = (first['x'] + first['width'] <= second['x']
+           or second['x'] + second['width'] <= first['x'])
+  return apart and first['y'] == second['y']
+
+def fitted_inside(frame):
+  """Whether a window draw's fitted layout lies within its size and
+  touches two opposite sides (it keeps the aspect and is as large as
+  fits)."""
+  factor, x, y = frame['fit']
+  width, height = frame['size']
+  content_width, content_height = frame['content']
+  right = x + content_width * factor
+  bottom = y + content_height * factor
+  inside = (x >= -0.01 and y >= -0.01 and right <= width + 0.01
+            and bottom <= height + 0.01)
+  touches = abs(x) < 0.51 or abs(y) < 0.51
+  return inside and touches
+
+def clock_window_checks(results, binary, wl_probe, captures):
+  """The group `clock-window`; see the module documentation."""
+  clock = os.environ.get(CLOCK_VARIABLE) or os.path.abspath(
+      'target/debug/shingle-clock')
+  if not os.access(clock, os.X_OK):
+    results.check('clock-window: the shingle-clock binary exists', False,
+                  clock)
+    return
+  os.makedirs(FILES, exist_ok=True)
+  log = os.path.join(FILES, 'desktop-clock.log')
+  script = os.path.join(FILES, 'desktop-clock.sh')
+  launcher_checks.write_file(script, wrapper(clock, log))
+  os.chmod(script, 0o755)
+  config = dict(checks.BASE_CONFIG)
+  config['clock_widget'] = {
+      'enabled': True, 'size': SIZE, 'color': GREEN,
+      'calendar_file': os.path.join(FILES, 'none.ics')}
+  shingle = checks.Shingle(binary, 'clock-window', config,
+                           extra_environment={'SHINGLE_CLOCK': script})
+  window_config = os.path.join(FILES, 'window.yaml')
+  launcher_checks.write_file(window_config, json.dumps({'clock_widget': {
+      'size': SIZE, 'color': GREEN, 'background': WINDOW_BACKGROUND,
+      'calendar_file': os.path.join(FILES, 'none.ics')}}))
+  probe = None
+  client = None
+  try:
+    desktop = Widget(log)
+    results.check('clock-window: Shingle\'s desktop widget runs',
+                  bool(desktop.wait_frames(1)), checks.tail(desktop.text()))
+    probe = checks.Client(shingle, [wl_probe, 'probe'], 'probe',
+                          program='wl_probe')
+    xw.wait_for(lambda: shingle.view('probe'), timeout=15)
+    client = checks.Client(
+        shingle, [clock, '--window', '--trace', '--config', window_config],
+        'window-clock')
+    widget = Widget(client.log_path)
+    view = xw.wait_for(lambda: shingle.view('shingle-clock'), timeout=15)
+    results.check(
+        'clock-window: --window opens beside the desktop widget as a view '
+        'with app_id shingle-clock and title Clock',
+        view is not None and view.get('title') == 'Clock',
+        json.dumps(view) if view else checks.tail(client.output()))
+    if view is None:
+      return
+    second = checks.Client(shingle, [clock, '--window', '--config',
+                                     window_config], 'second-window')
+    status = second.exited(10)
+    if status is None:
+      second.stop()
+    results.check(
+        'clock-window: a second --window exits with status 0',
+        status == 0 and 'already running' in second.output(),
+        f'status {status}, {checks.tail(second.output())}')
+    _tiled(results, shingle, widget, captures)
+    _retiled(results, shingle, widget, probe)
+    probe = None
+    _window_quiet(results, widget, client)
+    shingle.call('window-rules/close-view',
+                 {'id': shingle.view('shingle-clock')['id']})
+    status = client.exited(10)
+    results.check('clock-window: closing the view ends it with status 0',
+                  status == 0, f'status {status}')
+  finally:
+    for running in (probe, client):
+      if running is not None:
+        running.stop()
+    status = shingle.stop()
+  results.check('clock-window: SIGTERM ends Shingle with status 0',
+                status == 0, f'status {status}')
+
+def _matching_frame(widget, geometry, timeout=15):
+  """The last window draw at `geometry`'s size, waiting for it."""
+  size = [geometry['width'], geometry['height']]
+  return xw.wait_for(
+      lambda: next((frame for frame in reversed(widget.frames())
+                    if frame.get('mode') == 'window'
+                    and frame['size'] == size), None), timeout=timeout)
+
+def _tiled(results, shingle, widget, captures):
+  """It tiles beside the probe, drawn at its tile's size."""
+  views = xw.wait_for(
+      lambda: (lambda pair: pair if all(pair) and side_by_side(
+          pair[0]['geometry'], pair[1]['geometry']) else None)(
+              (shingle.view('probe'), shingle.view('shingle-clock'))),
+      timeout=15)
+  results.check(
+      'clock-window: it tiles beside the probe window',
+      views is not None,
+      json.dumps([shingle.view(name) and shingle.view(name)['geometry']
+                  for name in ('probe', 'shingle-clock')]))
+  if views is None:
+    return
+  geometry = views[1]['geometry']
+  frame = _matching_frame(widget, geometry)
+  results.check(
+      'clock-window: it draws at its tile\'s size with the layout fitted '
+      'inside',
+      frame is not None and fitted_inside(frame),
+      json.dumps(frame and {key: frame[key] for key in
+                            ('size', 'content', 'fit', 'buffer')}))
+  area = rect_of(geometry)
+  shot = captures.settled(
+      shingle, lambda shot: green_count(shot, area) > 1000, stable=True)
+  save(captures, shot, 'clock-window-tiled')
+  counts = shot and (green_count(shot, area), shot.matching(purple, area)[0])
+  results.check(
+      'clock-window: in the capture its tile holds the digits over its '
+      'background',
+      counts is not None and counts[0] > 1000
+      and counts[1] > area['width'] * area['height'] // 4,
+      f'green, background pixels {counts}')
+
+def _retiled(results, shingle, widget, probe):
+  """Closing the probe gives it the whole output; it redraws there."""
+  before = shingle.view('shingle-clock')['geometry']
+  probe.stop()
+  geometry = xw.wait_for(
+      lambda: (lambda view: view['geometry'] if view and view['geometry']
+               != before else None)(shingle.view('shingle-clock')),
+      timeout=15)
+  frame = geometry and _matching_frame(widget, geometry)
+  results.check(
+      'clock-window: when the probe closes it redraws at its new tile size',
+      frame is not None and frame['reason'] == 'configure'
+      and fitted_inside(frame),
+      json.dumps({'before': before, 'after': geometry,
+                  'frame': frame and {key: frame[key] for key in
+                                      ('reason', 'size', 'fit')}}))
+
+def _window_quiet(results, widget, client):
+  """No draw and no wake-up of any thread inside a minute; one draw at
+  the next."""
+  pid = client.process.pid
+  time.sleep(wait_for_quiet_window(time.localtime().tm_sec))
+  drawn = len(widget.frames())
+  before = idle_checks.sample(pid)
+  time.sleep(QUIET_SECONDS)
+  after = idle_checks.sample(pid)
+  draws = len(widget.frames()) - drawn
+  wakes = after['main'] - before['main']
+  switches = after['threads'] - before['threads']
+  print(f'INFO clock-window: over {QUIET_SECONDS} s: {draws} draws, '
+        f'{wakes} main wake-ups, {switches} switches of all threads',
+        flush=True)
+  results.check(
+      f'clock-window: it neither draws nor wakes over {QUIET_SECONDS} '
+      'quiet seconds',
+      draws == 0 and wakes == 0 and switches == 0,
+      f'{draws} draws, {wakes} wake-ups, {switches} switches')
+  time.sleep(60 - time.localtime().tm_sec + 3)
+  frames = widget.frames()[drawn:]
+  expected = time.strftime('%H:%M')
+  results.check(
+      'clock-window: at the next minute it draws once, with the new time',
+      len(frames) == 1 and frames[0]['reason'] == 'time'
+      and frames[0]['digits'] == expected,
+      json.dumps([[frame['reason'], frame['digits']] for frame in frames]))
+
+CHECKS = {'clock': clock_checks, 'clock-window': clock_window_checks}

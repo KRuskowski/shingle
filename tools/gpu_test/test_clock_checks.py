@@ -123,5 +123,32 @@ class ClockChecksTest(unittest.TestCase):
                      ['start', 'time'])
     self.assertEqual(len(clock_checks.surfaces(events)), 1)
 
+class WindowModeTest(unittest.TestCase):
+  """The window group's helpers."""
+
+  def test_tiles_side_by_side(self):
+    left = {'x': 0, 'y': 0, 'width': 640, 'height': 720}
+    right = {'x': 640, 'y': 0, 'width': 640, 'height': 720}
+    self.assertTrue(clock_checks.side_by_side(left, right))
+    self.assertTrue(clock_checks.side_by_side(right, left))
+    self.assertFalse(clock_checks.side_by_side(left, dict(right, x=600)))
+    self.assertFalse(clock_checks.side_by_side(left, dict(right, y=10)))
+
+  def test_fitted_layouts(self):
+    frame = {'fit': [0.5, 0.0, 300.0], 'size': [400, 700],
+             'content': [800, 200]}
+    self.assertTrue(clock_checks.fitted_inside(frame))
+    # Too large for its window.
+    self.assertFalse(clock_checks.fitted_inside(
+        dict(frame, fit=[0.6, 0.0, 300.0])))
+    # Smaller than it could be: touches no side.
+    self.assertFalse(clock_checks.fitted_inside(
+        dict(frame, fit=[0.4, 40.0, 300.0])))
+
+  def test_the_background_colour(self):
+    self.assertTrue(clock_checks.purple(51, 0, 51))
+    self.assertFalse(clock_checks.purple(20, 230, 20))
+    self.assertFalse(clock_checks.purple(26, 26, 26))
+
 if __name__ == '__main__':
   unittest.main()

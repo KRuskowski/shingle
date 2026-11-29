@@ -35,7 +35,7 @@ namespaces:
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
                first-frame|straddle|expo|screenshot|power|idle|clock|
-               clock-feeds|
+               clock-window|clock-feeds|
                apps|app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
@@ -165,8 +165,12 @@ headless Wayfire: its place, the equal heights of digits and calendar
 in captures, a window hiding it, a click passing through to a
 background-layer `wl_probe --wallpaper`, no draw or wake-up inside a
 minute, the calendar file's dots and their redraw, and the restart
-after a crash. `--checks clock-feeds` (clock_feed_checks.py) brings up
-the namespace's loopback interface, serves two hand-written feeds
+after a crash. `--checks clock-window` runs `shingle-clock --window`
+beside Shingle's desktop widget: a tiled view beside a `wl_probe`,
+fitted into its tile, redrawn at a new tile size, quiet between
+minutes and closed by IPC. `--checks clock-feeds`
+(clock_feed_checks.py) brings up the namespace's loopback interface,
+serves two hand-written feeds
 shaped like Google's and Outlook's exports from 127.0.0.1 and checks
 the widget's calendar subscriptions: the refusal of a calendars.yaml
 others can read, the coloured dots, the redirect, gzip, the refresh
@@ -258,7 +262,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
                 'power', 'power-keyboard', 'idle', 'focus-across', 'clock',
-                'clock-feeds') + APP_GROUPS
+                'clock-window', 'clock-feeds') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
