@@ -29,7 +29,10 @@ use shingle_launcher::{
   launch::{client_environment, command_line, spawn},
   lucide,
   model::{Button, Effect, Key, Model, Modifiers, Row, Target},
-  power::{self, PowerAction, PowerEffect, PowerMenu, Ran, RealSystem},
+  power::{
+    self, PowerAction, PowerEffect, PowerMenu, Ran, RealSystem,
+    watch::{self, Watch},
+  },
   power_view,
   render::Renderer,
   shm::{ShmBuffer, premultiplied},
@@ -241,6 +244,17 @@ struct State {
   options: Options,
   first_frame: Option<Duration>,
   rescan_started: bool,
+  /// The command a power action spawned, watched for a moment while the
+  /// panel is hidden, with the action and what its trace reports.
+  watch: Option<(PowerAction, Value, Watch)>,
+  /// Whether the panel is hidden: unmapped, without the keyboard.
+  hidden: bool,
+  /// Whether the hidden panel asked to be mapped again and waits for the
+  /// configure that allows its next buffer.
+  remapping: bool,
+  /// Why the last power action failed, which the launcher's exit status
+  /// reports once it closes.
+  failed: Option<String>,
   exit: Option<Exit>,
 }
 
@@ -482,6 +496,7 @@ pub fn run(
   });
   let system = RealSystem {
     wayland: connection.backend().poll_fd().try_clone_to_owned().ok(),
+    watch: None,
   };
   let mut state = State {
     connection,
@@ -528,6 +543,10 @@ pub fn run(
     options,
     first_frame: None,
     rescan_started: false,
+    watch: None,
+    hidden: false,
+    remapping: false,
+    failed: None,
     exit: None,
   };
   // The capture thread may have read the compositor's first events.
@@ -536,15 +555,21 @@ pub fn run(
     event_loop
       .dispatch(None, &mut state)
       .map_err(|error| format!("event loop: {error}"))?;
-    if (state.dirty || state.backdrop_dirty) && state.exit.is_none() {
+    if (state.dirty || state.backdrop_dirty)
+      && state.exit.is_none()
+      && !state.hidden
+    {
       state.draw(&qh);
     }
   }
   state.layer.destroy();
   state.surface.destroy();
   let _ = state.connection.flush();
-  match state.exit {
-    Some(Exit::Failed(message)) => Err(message),
+  match (state.exit, state.failed) {
+    (Some(Exit::Failed(message)), _) => Err(message),
+    // Closed after an action failed: the exit status says so, and the
+    // compositor that started the menu logs the reason.
+    (Some(Exit::Closed), Some(failed)) => Err(failed),
     _ => Ok(()),
   }
 }
@@ -1464,8 +1489,12 @@ impl State {
   }
 
   /// Runs power action `action`; a failure is shown in the status line
-  /// and the instance stays open.
+  /// and the instance stays open. A command it spawned is watched for
+  /// [`watch::WINDOW`] with the panel hidden ([`State::watch_command`]).
   fn run_power(&mut self, action: PowerAction) {
+    if self.watch.is_some() {
+      return;
+    }
     let result = power::execute(
       action,
       &self.options.power,
@@ -1480,24 +1509,112 @@ impl State {
           Ran::Ipc(method) => ("ipc", json!(method)),
           Ran::Terminated(pid) => ("sigterm", json!(pid)),
         };
-        self.trace(json!({
+        let traced = json!({
           "event": "power", "action": action.as_str(), "how": how,
           "ran": what,
-        }));
+        });
+        if let (Ran::Command(_), Some(watch)) = (&ran, self.system.take_watch())
+        {
+          self.watch_command(action, traced, watch);
+          return;
+        }
+        self.trace(traced);
         self.exit.get_or_insert(Exit::Launched);
       }
-      Err(message) => {
-        eprintln!("shingle-launcher: {}: {message}", action.as_str());
-        self.trace(json!({
-          "event": "power", "action": action.as_str(), "error": message,
-        }));
-        match &mut self.power {
-          Some(menu) => menu.status = message,
-          None => self.model.status = message,
-        }
-        self.dirty = true;
+      Err(message) => self.power_failed(action, message),
+    }
+  }
+
+  /// Shows why power action `action` failed in the status line, with the
+  /// panel shown again if it was hidden.
+  fn power_failed(&mut self, action: PowerAction, message: String) {
+    eprintln!("shingle-launcher: {}: {message}", action.as_str());
+    self.trace(json!({
+      "event": "power", "action": action.as_str(), "error": message,
+    }));
+    self.failed = Some(format!("{}: {message}", action.as_str()));
+    match &mut self.power {
+      Some(menu) => menu.status = message,
+      None => self.model.status = message,
+    }
+    self.show_again();
+    self.dirty = true;
+  }
+
+  /// Hides the panel, so that a lock client's screenshot does not show
+  /// it and the keyboard goes back, and polls `watch` every
+  /// [`watch::POLL`]: a command still running when its window ends, or
+  /// one that succeeded, closes the launcher; one that failed shows why.
+  fn watch_command(
+    &mut self,
+    action: PowerAction,
+    traced: Value,
+    watch: Watch,
+  ) {
+    self.hide();
+    self.watch = Some((action, traced, watch));
+    let inserted = self.handle.insert_source(
+      Timer::from_duration(Duration::ZERO),
+      |_, _, state: &mut State| state.poll_watch(),
+    );
+    if inserted.is_err() {
+      self.poll_watch();
+    }
+  }
+
+  fn poll_watch(&mut self) -> TimeoutAction {
+    let Some((_, _, watch)) = &mut self.watch else {
+      return TimeoutAction::Drop;
+    };
+    let outcome = watch.poll(Instant::now(), &mut std::io::stderr());
+    if outcome == watch::Outcome::Running {
+      return TimeoutAction::ToDuration(watch::POLL);
+    }
+    let Some((action, traced, watch)) = self.watch.take() else {
+      return TimeoutAction::Drop;
+    };
+    match outcome {
+      watch::Outcome::Failed(message) => self.power_failed(action, message),
+      _ => {
+        watch.release();
+        self.trace(traced);
+        self.exit.get_or_insert(Exit::Launched);
       }
     }
+    TimeoutAction::Drop
+  }
+
+  /// Unmaps the panel and gives up the keyboard.
+  fn hide(&mut self) {
+    if self.hidden {
+      return;
+    }
+    self.hidden = true;
+    self.layer.set_keyboard_interactivity(
+      zwlr_layer_surface_v1::KeyboardInteractivity::None,
+    );
+    self.surface.attach(None, 0, 0);
+    self.surface.commit();
+    self.frame_pending = false;
+    self.buffers.clear();
+    self.trace(json!({"event": "hidden"}));
+    let _ = self.connection.flush();
+  }
+
+  /// Maps the panel again after [`State::hide`]: the commit without a
+  /// buffer asks for a configure, and the panel stays hidden until it
+  /// arrives, since a buffer before it is a protocol error.
+  fn show_again(&mut self) {
+    if !self.hidden || self.remapping {
+      return;
+    }
+    self.remapping = true;
+    self.layer.set_keyboard_interactivity(
+      zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+    );
+    self.surface.commit();
+    self.trace(json!({"event": "shown"}));
+    let _ = self.connection.flush();
   }
 
   /// Applies what the power menu asks for.
@@ -1761,6 +1878,11 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         state.trace(json!({
           "event": "configure", "width": width, "height": height,
         }));
+        if state.remapping {
+          state.remapping = false;
+          state.hidden = false;
+          state.dirty = true;
+        }
         // A compositor may configure before it knows the output; the
         // surface is drawn once a configure has a size.
         if width > 0 && height > 0 {

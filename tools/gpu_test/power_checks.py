@@ -769,6 +769,15 @@ def _under_wayfire(results, launcher, bench, captures):
   finally:
     wayfire.stop()
 
+# A lock command that fails at once, as shingle-lock did on the
+# workstation without `session-lock` in `[core] plugins`.
+FAILING_LOCK = """#!/bin/sh
+echo "first line of the lock's output" >&2
+echo "shingle-lock: required Wayland global ext_session_lock_manager_v1 \\
+is not advertised" >&2
+exit 3
+"""
+FAILING_MESSAGE = 'ext_session_lock_manager_v1 is not advertised'
 KEYBOARD_PROBE = 'power-keyboard-probe'
 # How soon a key fed through STIPC after the menu closed must reach the
 # probe, in seconds.
@@ -823,9 +832,12 @@ def keys_in_time(delays):
                               for delay in delays)
 
 def power_keyboard_checks(results, binary, wl_probe, captures):
-  """The keyboard after the power menu closes: the window that had it
-  gets it back with an enter and the modifiers of now, and keys typed at
-  once reach it, after Esc and after an action whose command runs."""
+  """The keyboard after the power menu closes, and a lock command that
+  fails at once: the menu shows why and stays open, its exit status
+  reports it, and Shingle logs it with the command's last lines of
+  standard error; after the menu closes, by Esc or by an action whose
+  command runs, the window that had the keyboard gets it back with an
+  enter and the modifiers of now, and keys typed at once reach it."""
   del captures
   launcher = os.environ.get(LAUNCHER_VARIABLE)
   if not launcher or not os.access(launcher, os.X_OK):
@@ -833,6 +845,8 @@ def power_keyboard_checks(results, binary, wl_probe, captures):
                   False, f'{LAUNCHER_VARIABLE}={launcher}')
     return
   bench = Bench(os.path.join('/tmp', 'power-keyboard-bench'))
+  failing = os.path.join(bench.bin, 'failing-lock')
+  write_script(failing, FAILING_LOCK)
   log = os.path.join(bench.directory, 'binding.log')
   config_path = os.path.join('/tmp', 'power-keyboard', 'shingle.yaml')
   # The launcher's trace goes to `log`; its standard error stays
@@ -841,6 +855,7 @@ def power_keyboard_checks(results, binary, wl_probe, captures):
       'binding': 'ctrl+alt+delete',
       'command': f'exec {launcher} --power --trace --config {config_path} '
                  f'>> {log}'}])
+  config['power']['lock'] = {'command': failing}
   shingle = checks.Shingle(binary, 'power-keyboard', config,
                            extra_environment=bench.guards())
   probe = None
@@ -853,7 +868,7 @@ def power_keyboard_checks(results, binary, wl_probe, captures):
     results.check('power-keyboard: the probe has the keyboard focus and '
                   'gets typed keys at once', view is not None and focused
                   and keys_in_time(before), f'{before}')
-    _escaped(results, shingle, probe, log)
+    _failing_lock(results, shingle, probe, log)
     _ran_and_typed(results, shingle, probe, bench, log)
   finally:
     if probe is not None:
@@ -883,10 +898,29 @@ def _closed(log, count):
             and not event.get('error')]
   return len(events) > count
 
-def _escaped(results, shingle, probe, log):
-  """The menu opened with Ctrl+Alt+Delete held and closed with Esc."""
+def _failing_lock(results, shingle, probe, log):
+  """L with a lock command that fails at once, then Esc."""
   opened = _open_menu(shingle, log, 0)
   count = len(probe_events_since(probe, 0))
+  feed_key(shingle, 'KEY_L')
+
+  def reason():
+    found = frames(trace_events(read_text(log)))
+    frame = found[-1] if found else {}
+    return frame if FAILING_MESSAGE in frame.get('hint', '') else None
+  shown = xw.wait_for(reason, timeout=5, interval=0.02)
+  events = trace_events(read_text(log))
+  errors = [event for event in events
+            if event.get('event') == 'power' and event.get('error')]
+  kinds = [event.get('event') for event in events]
+  results.check(
+      'power-keyboard: a lock command that fails at once hides the menu '
+      'while it runs, then shows it again with the command\'s exit status '
+      'and last line of stderr in the hint line',
+      opened and shown is not None and 'status 3' in shown['hint']
+      and errors and 'hidden' in kinds and 'shown' in kinds
+      and not _closed(log, 0),
+      f'{(shown or {}).get("hint")}, errors {errors}')
   feed_key(shingle, 'KEY_ESC')
   closed = xw.wait_for(lambda: _closed(log, 0), timeout=5, interval=0.005)
   back = xw.wait_for(lambda: keyboard_back(probe, count)[0], timeout=2,
@@ -903,6 +937,17 @@ def _escaped(results, shingle, probe, log):
       'power-keyboard: after Esc closes the menu, keys typed at once reach '
       f'the window within {KEY_DEADLINE} s',
       closed and keys_in_time(delays), f'seconds per key {delays}')
+
+  def logged():
+    text = shingle.log_text()
+    return ('shingle-launcher --power' in text and 'status 1' in text
+            and FAILING_MESSAGE in text
+            and "first line of the lock's output" in text)
+  results.check(
+      'power-keyboard: the menu exits with status 1 after the failure, and '
+      'Shingle logs that with the last lines of its standard error, the '
+      'lock command\'s among them',
+      xw.wait_for(logged, timeout=5), checks.tail(shingle.log_text(), 7))
 
 def _ran_and_typed(results, shingle, probe, bench, log):
   """U, whose command runs, closes the menu; keys typed at once reach

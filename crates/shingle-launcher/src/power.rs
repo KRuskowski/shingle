@@ -582,15 +582,25 @@ fn log_out(
 pub struct RealSystem {
   /// The Wayland connection's socket, whose peer is the compositor.
   pub wayland: Option<std::os::fd::OwnedFd>,
+  /// The command spawned last, until the caller takes it to watch it.
+  pub watch: Option<watch::Watch>,
+}
+
+impl RealSystem {
+  /// The command spawned last, to watch for [`watch::WINDOW`].
+  pub fn take_watch(&mut self) -> Option<watch::Watch> {
+    self.watch.take()
+  }
 }
 
 impl System for RealSystem {
   fn spawn(&mut self, line: &str) -> Result<(), String> {
     let environment =
       crate::launch::client_environment(|name| std::env::var_os(name));
-    crate::launch::spawn(line, &environment)
-      .map(|_| ())
-      .map_err(|error| format!("cannot run {line}: {error}"))
+    let spawned = watch::Watch::spawn(line, &environment, Instant::now())
+      .map_err(|error| format!("cannot run {line}: {error}"))?;
+    self.watch = Some(spawned);
+    Ok(())
   }
 
   fn ipc(&mut self, socket: &Path, method: &str) -> Result<Value, String> {
@@ -655,3 +665,4 @@ pub fn ipc_request(socket: &Path, method: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests;
+pub mod watch;
