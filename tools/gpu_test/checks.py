@@ -768,11 +768,12 @@ def all_checks():
   (first_frame_checks.py), views straddling two workspaces
   (straddle_checks.py), Expo's look and float (expo_checks.py),
   shingle-shot (screenshot_checks.py), the power menu
-  (power_checks.py), the idle wake-ups (idle_checks.py) and directional
+  (power_checks.py), the idle wake-ups (idle_checks.py), directional
   focus across outputs with the focus highlight
-  (focus_across_checks.py)."""
+  (focus_across_checks.py) and shingle-clock (clock_checks.py)."""
   import animate_checks
   import app_checks
+  import clock_checks
   import colour_checks
   import decoration_checks
   import drag_icon_checks
@@ -808,7 +809,7 @@ def all_checks():
           **straddle_checks.CHECKS, **expo_checks.CHECKS,
           **screenshot_checks.CHECKS, **power_checks.CHECKS,
           **app_checks.CHECKS, **idle_checks.CHECKS,
-          **focus_across_checks.CHECKS}
+          **focus_across_checks.CHECKS, **clock_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
   """Runs the check `groups` in order; returns 0 when all passed."""

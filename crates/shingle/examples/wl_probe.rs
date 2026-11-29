@@ -15,10 +15,10 @@
 //! wl_probe [APP_ID] [--copy TEXT] [--delay-ms N] [--pattern] [--fifo]
 //!          [--damage] [--animate FRAMES] [--presentation]
 //!          [--size WIDTHxHEIGHT] [--damage-square SIDE]
-//!          [--report-outputs] [--layer OUTPUT] [--fullscreen]
-//!          [--decoration server|client] [--drag TEXT] [--drag-icon]
-//!          [--drop] [--cursor] [--report-buttons] [--subsurface]
-//!          [--popup]
+//!          [--report-outputs] [--layer OUTPUT] [--wallpaper OUTPUT]
+//!          [--fullscreen] [--decoration server|client] [--drag TEXT]
+//!          [--drag-icon] [--drop] [--cursor] [--report-buttons]
+//!          [--subsurface] [--popup]
 //! ```
 //!
 //! With `--subsurface`, the toplevel has a yellow 80x60 subsurface from
@@ -75,7 +75,11 @@
 //! a toplevel: anchored to the top edge of the output named OUTPUT, 30
 //! pixels high with an exclusive zone of 30. It reports each configure
 //! (`layer-configure`, width and height) and, when the compositor closes
-//! it, `layer-closed`, and then exits with status 0.
+//! it, `layer-closed`, and then exits with status 0. `--wallpaper OUTPUT`
+//! maps a layer surface on the background layer instead, anchored to all
+//! four edges and covering the output as a wallpaper client does; with
+//! `--report-buttons` it shows which clicks reach the wallpaper, as the
+//! clock widget's checks use it (docs/design/clock-widget.md).
 //!
 //! With `--pattern` the buffer is not white but four quadrants: red top
 //! left, green top right, blue bottom left and white bottom right, so
@@ -225,6 +229,8 @@ struct Options {
   /// Maps a layer-shell panel on the output of this name instead of a
   /// toplevel.
   layer: Option<String>,
+  /// Maps it as a wallpaper on the background layer instead of a panel.
+  wallpaper: bool,
   /// Asks to be fullscreen once mapped.
   fullscreen: bool,
   /// The decoration mode to ask for: server-side when true.
@@ -308,6 +314,15 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
       "--layer" => {
         options.layer =
           Some(arguments.next().ok_or("--layer needs an output")?.clone());
+      }
+      "--wallpaper" => {
+        options.layer = Some(
+          arguments
+            .next()
+            .ok_or("--wallpaper needs an output")?
+            .clone(),
+        );
+        options.wallpaper = true;
       }
       "--fifo" => options.fifo = true,
       "--fullscreen" => options.fullscreen = true,
@@ -1384,12 +1399,14 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Probe {
   }
 }
 
-/// `--layer OUTPUT`: a panel on the output called OUTPUT, served until the
-/// compositor closes it.
+/// `--layer OUTPUT`: a panel on the output called OUTPUT, or with
+/// `wallpaper` a surface covering it on the background layer, served
+/// until the compositor closes it.
 fn run_layer(
   queue: &mut wayland_client::EventQueue<Probe>,
   probe: &mut Probe,
   output: &str,
+  wallpaper: bool,
 ) -> Result<(), String> {
   let handle = queue.handle();
   let (Some(compositor), Some(shell)) = (&probe.compositor, &probe.layer_shell)
@@ -1407,18 +1424,27 @@ fn run_layer(
   let layer = shell.get_layer_surface(
     &surface,
     Some(target),
-    zwlr_layer_shell_v1::Layer::Top,
+    if wallpaper {
+      zwlr_layer_shell_v1::Layer::Background
+    } else {
+      zwlr_layer_shell_v1::Layer::Top
+    },
     "wl-probe".into(),
     &handle,
     (),
   );
-  layer.set_anchor(
-    zwlr_layer_surface_v1::Anchor::Top
-      | zwlr_layer_surface_v1::Anchor::Left
-      | zwlr_layer_surface_v1::Anchor::Right,
-  );
-  layer.set_size(0, 30);
-  layer.set_exclusive_zone(30);
+  let edges = zwlr_layer_surface_v1::Anchor::Top
+    | zwlr_layer_surface_v1::Anchor::Left
+    | zwlr_layer_surface_v1::Anchor::Right;
+  if wallpaper {
+    layer.set_anchor(edges | zwlr_layer_surface_v1::Anchor::Bottom);
+    layer.set_size(0, 0);
+    layer.set_exclusive_zone(-1);
+  } else {
+    layer.set_anchor(edges);
+    layer.set_size(0, 30);
+    layer.set_exclusive_zone(30);
+  }
   probe.surface = Some(surface.clone());
   surface.commit();
   while !probe.closed {
@@ -1787,7 +1813,7 @@ fn run(options: &Options) -> Result<(), String> {
       .map_err(|error| error.to_string())?;
   }
   if let Some(output) = &options.layer {
-    return run_layer(&mut queue, &mut probe, output);
+    return run_layer(&mut queue, &mut probe, output, options.wallpaper);
   }
   let (Some(compositor), Some(wm_base)) = (&probe.compositor, &probe.wm_base)
   else {
@@ -1950,6 +1976,7 @@ mod tests {
         damage_square: None,
         report_outputs: false,
         layer: None,
+        wallpaper: false,
         fullscreen: false,
         decoration: None,
         drag: None,
@@ -1961,6 +1988,9 @@ mod tests {
         popup: false,
       }
     );
+    let options = parse(&arguments(&["--wallpaper", "HEADLESS-1"])).unwrap();
+    assert_eq!(options.layer.as_deref(), Some("HEADLESS-1"));
+    assert!(options.wallpaper);
     let options = parse(&arguments(&["--subsurface", "--popup"])).unwrap();
     assert!(options.subsurface && options.popup);
     let options = parse(&arguments(&["--drag", "text", "--drop"])).unwrap();

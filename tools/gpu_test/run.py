@@ -34,8 +34,8 @@ namespaces:
                nested-clipboard|screencast|image-copy-capture|
                ext-data-control|launcher|animate|animate-cost|lock|
                rehearsal|
-               first-frame|straddle|expo|screenshot|power|idle|apps|
-               app-NAME ... [--wayfire-ini PATH]
+               first-frame|straddle|expo|screenshot|power|idle|clock|
+               apps|app-NAME ... [--wayfire-ini PATH]
 
 For example, DB-1's import test:
 
@@ -157,6 +157,14 @@ printed in a dry run and fake `systemctl` and `loginctl` first on PATH.
 idle, without and with a static window, over 60 s
 (`SHINGLE_IDLE_SECONDS`): the main thread's wake-ups a second, at most
 2, every thread's context switches and the CPU time.
+`--checks clock` (clock_checks.py) runs shingle-clock (`--clock`, the
+debug build by default) as offscreen Shingle starts it with
+`clock_widget.enabled`, directly at scale 1.5 before midnight and under
+headless Wayfire: its place, the equal heights of digits and calendar
+in captures, a window hiding it, a click passing through to a
+background-layer `wl_probe --wallpaper`, no draw or wake-up inside a
+minute, the calendar file's dots and their redraw, and the restart
+after a crash.
 `--checks apps`
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
@@ -179,7 +187,7 @@ test_app_checks.py, test_animate_checks.py, test_lock_checks.py,
 test_rehearsal_checks.py, test_first_frame_checks.py,
 test_straddle_checks.py, test_expo_checks.py,
 test_screenshot_checks.py, test_power_checks.py,
-test_focus_across_checks.py).
+test_focus_across_checks.py, test_clock_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -227,8 +235,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # launcher_checks.GROUPS, animate_checks.GROUPS, lock_checks.GROUPS,
 # rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
 # straddle_checks.GROUPS, expo_checks.GROUPS,
-# screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS
-# and focus_across_checks.GROUPS, kept here so
+# screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS,
+# focus_across_checks.GROUPS and clock_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -240,7 +248,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
-                'power', 'power-keyboard', 'idle', 'focus-across') + APP_GROUPS
+                'power', 'power-keyboard', 'idle', 'focus-across', 'clock') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
@@ -499,6 +507,8 @@ def main():
                       help='the shingle-lock the lock group runs')
   parser.add_argument('--shot', default='target/release/shingle-shot',
                       help='the shingle-shot the screenshot group runs')
+  parser.add_argument('--clock', default='target/debug/shingle-clock',
+                      help='the shingle-clock the clock group runs')
   parser.add_argument('--captures', metavar='DIR',
                       help='save settled captures here')
   parser.add_argument('--wayfire-ini', metavar='PATH',
@@ -548,6 +558,7 @@ def main():
     environment['SHINGLE_LAUNCHER_BINARY'] = os.path.abspath(options.launcher)
     environment['SHINGLE_LOCK_BINARY'] = os.path.abspath(options.lock)
     environment['SHINGLE_SHOT_BINARY'] = os.path.abspath(options.shot)
+    environment['SHINGLE_CLOCK_BINARY'] = os.path.abspath(options.clock)
     report = os.path.join(work, REHEARSAL_REPORT)
     if options.wayfire_ini:
       environment[REHEARSAL_INI_VARIABLE] = os.path.abspath(
