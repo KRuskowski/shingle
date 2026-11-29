@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Shingle Settings
+GenericName=Window Manager Settings
+Comment=Configure Shingle: tiling, keys, monitors, input and its own programs
+Exec=shingle-wcm
+TryExec=shingle-wcm
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=wayfire;shingle;wcm;keyboard;shortcuts;monitors;display;tiling;
+StartupNotify=false

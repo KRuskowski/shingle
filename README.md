@@ -44,6 +44,16 @@ sudo install -D -m 644 data/shingle.desktop \
 
 Use `/usr/share/wayland-sessions` instead if the display manager does not search `/usr/local/share` (SDDM, for example, only reads `/usr/share/wayland-sessions` by default). To start with a `wayfire.ini`, change `Exec` to `shingle --config /home/USER/.config/wayfire.ini`. The session sets `XDG_CURRENT_DESKTOP` to `Shingle:Wayfire:wlroots` from `DesktopNames`, which Shingle keeps: xdg-desktop-portal then uses `wayfire-portals.conf` when Wayfire is installed, and otherwise the portals that name `wlroots` as their desktop, such as xdg-desktop-portal-wlr. `desktop-file-validate` reports `DesktopNames` as an unknown key, as it does for Wayfire's file; display managers read it. The native backend has run from SDDM on one laptop so far ([docs/status.md](docs/status.md#native-backend-first-runs-on-the-latitude-5450)).
 
+### Settings in the application menu
+
+data/shingle-wcm.desktop puts `shingle-wcm`, Shingle's configuration manager, into application menus and the launcher as "Shingle Settings". Install it like the session file, into an `applications` directory:
+
+```sh
+sudo install -m 755 target/release/shingle-wcm /usr/local/bin/
+sudo install -D -m 644 data/shingle-wcm.desktop \
+  /usr/local/share/applications/shingle-wcm.desktop
+```
+
 ## Configuration
 
 Shingle reads `$XDG_CONFIG_HOME/shingle/shingle.yaml`, or `~/.config/shingle/shingle.yaml` when `XDG_CONFIG_HOME` is unset. [data/shingle.yaml](data/shingle.yaml) lists the available settings and default shortcuts.
