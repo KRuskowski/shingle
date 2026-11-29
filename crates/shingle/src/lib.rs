@@ -3041,6 +3041,17 @@ impl Compositor {
     input::focus_directional(&mut self.state, direction)
   }
 
+  /// The visible geometry of `window` in layout coordinates, on its own
+  /// workspace: its tile, floating, maximized (workarea) or fullscreen
+  /// (output) rectangle, which is its xdg window geometry and so leaves
+  /// out client-side shadows, with its server-side frame if it has one,
+  /// as a Wayfire view's geometry. `None` for a window without a
+  /// toplevel surface.
+  pub fn window_geometry(&self, window: WindowId) -> Option<Rect> {
+    let object = input::object_for_window(&self.state, window)?;
+    shell::window_geometry(&self.state, &object)
+  }
+
   /// Moves the focused window in `direction`, as simple-tile's
   /// `key_move_*` bindings: a tile is dropped past the adjacent tile on
   /// that side and keeps the focus. With `focus.across_outputs` and no

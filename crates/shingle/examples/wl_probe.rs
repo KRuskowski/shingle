@@ -21,6 +21,11 @@
 //!          [--subsurface] [--popup]
 //! ```
 //!
+//! With `--shadow N`, the window is drawn inside an N-pixel margin of
+//! translucent black, as a client-side shadow, and
+//! `xdg_surface.set_window_geometry` names the window without it, as
+//! Firefox and GTK clients with client-side decorations do.
+//!
 //! With `--subsurface`, the toplevel has a yellow 80x60 subsurface from
 //! its first buffer on, 16 pixels in from its bottom left corner, and
 //! with `--popup`, once mapped it opens a magenta 64x48 `xdg_popup` at
@@ -210,6 +215,9 @@ struct Options {
   /// How long each `send` waits before writing.
   delay_ms: u64,
   /// Draws the quadrant pattern instead of white.
+  /// `--shadow N`: a client-side shadow margin of N pixels around the
+  /// window, outside `xdg_surface.set_window_geometry`.
+  shadow: i32,
   pattern: bool,
   /// Commits two buffers behind a FIFO barrier once mapped.
   fifo: bool,
@@ -276,6 +284,33 @@ fn pattern_pixel(x: i32, y: i32, width: i32, height: i32) -> [u8; 4] {
   }
 }
 
+/// The bytes of an ARGB8888 buffer of a `width` by `height` window, white
+/// or the quadrant pattern, inside a `shadow` pixel margin of
+/// translucent black, as a client-side shadow is drawn.
+fn shadowed_bytes(
+  width: i32,
+  height: i32,
+  pattern: bool,
+  shadow: i32,
+) -> Vec<u8> {
+  let (total_width, total_height) = (width + 2 * shadow, height + 2 * shadow);
+  (0..total_height)
+    .flat_map(|y| {
+      (0..total_width).flat_map(move |x| {
+        let (inner_x, inner_y) = (x - shadow, y - shadow);
+        if inner_x < 0 || inner_y < 0 || inner_x >= width || inner_y >= height {
+          // Premultiplied black at a quarter.
+          [0, 0, 0, 0x40]
+        } else if pattern {
+          pattern_pixel(inner_x, inner_y, width, height)
+        } else {
+          [0xff; 4]
+        }
+      })
+    })
+    .collect()
+}
+
 /// The bytes of a `width` by `height` XRGB8888 buffer: white, or the
 /// quadrant pattern.
 fn buffer_bytes(width: i32, height: i32, pattern: bool) -> Vec<u8> {
@@ -292,7 +327,7 @@ fn buffer_bytes(width: i32, height: i32, pattern: bool) -> Vec<u8> {
 /// Parses `wl_probe [APP_ID] [--copy TEXT] [--delay-ms N] [--pattern]
 /// [--fifo] [--damage] [--animate FRAMES] [--presentation]
 /// [--report-outputs] [--layer OUTPUT] [--fullscreen]
-/// [--decoration server|client] [--report-buttons]`.
+/// [--decoration server|client] [--report-buttons] [--shadow N]`.
 fn parse(arguments: &[String]) -> Result<Options, String> {
   let mut options = Options::default();
   let mut arguments = arguments.iter();
@@ -343,6 +378,14 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
       "--cursor" => options.cursor = true,
       "--report-buttons" => options.report_buttons = true,
       "--subsurface" => options.subsurface = true,
+      "--shadow" => {
+        let value = arguments.next().ok_or("--shadow needs a number")?;
+        options.shadow = value
+          .parse()
+          .ok()
+          .filter(|margin| (1..=200).contains(margin))
+          .ok_or_else(|| format!("bad --shadow {value:?}"))?;
+      }
       "--popup" => options.popup = true,
       "--size" => {
         let value = arguments.next().ok_or("--size needs WIDTHxHEIGHT")?;
@@ -433,6 +476,8 @@ struct Probe {
   /// The text the selection offers and how long each send waits.
   copy: Option<(String, u64)>,
   /// Whether buffers show the quadrant pattern.
+  /// The shadow margin around the window geometry, in pixels.
+  shadow: i32,
   pattern: bool,
   surface: Option<wl_surface::WlSurface>,
   /// The size of the pending configure.
@@ -677,6 +722,50 @@ impl Probe {
     Some(shm.create_pool(file.as_fd(), width * height * 4 * count, handle, ()))
   }
 
+  /// [`Probe::draw`] for `--shadow`: the window inside its shadow margin,
+  /// with the window geometry set to the window. The window geometry was
+  /// set before, with the configure's acknowledgement.
+  fn draw_shadowed(
+    &mut self,
+    handle: &QueueHandle<Self>,
+    surface: &wl_surface::WlSurface,
+    width: i32,
+    height: i32,
+  ) {
+    let Some(shm) = self.shm.as_ref() else {
+      return;
+    };
+    let Ok(fd) = rustix::fs::memfd_create(
+      "wl-probe-shadow",
+      rustix::fs::MemfdFlags::CLOEXEC,
+    ) else {
+      report("error", &[("text", "\"memfd_create failed\"".into())]);
+      return;
+    };
+    let fd: OwnedFd = fd;
+    let mut file = std::fs::File::from(fd);
+    let bytes = shadowed_bytes(width, height, self.pattern, self.shadow);
+    let _ = file.write_all(&bytes);
+    let (total_width, total_height) =
+      (width + 2 * self.shadow, height + 2 * self.shadow);
+    let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, handle, ());
+    let buffer = pool.create_buffer(
+      0,
+      total_width,
+      total_height,
+      total_width * 4,
+      wl_shm::Format::Argb8888,
+      handle,
+      Drawn,
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, total_width, total_height);
+    surface.commit();
+    pool.destroy();
+    self.drawn = Some((width, height));
+    self.draws += 1;
+  }
+
   /// A pool of `size` bytes in a memfd sealed against shrinking, and the
   /// file to draw into it through.
   fn sealed_pool(
@@ -707,6 +796,10 @@ impl Probe {
     let Some(surface) = self.surface.clone() else {
       return;
     };
+    if self.shadow > 0 {
+      self.draw_shadowed(handle, &surface, width, height);
+      return;
+    }
     let Some(pool) = self.pool(handle, width, height, 1) else {
       return;
     };
@@ -865,6 +958,14 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Probe {
     let (width, height) = probe.pending;
     let width = if width > 0 { width } else { DEFAULT_SIZE.0 };
     let height = if height > 0 { height } else { DEFAULT_SIZE.1 };
+    if probe.shadow > 0 {
+      xdg_surface.set_window_geometry(
+        probe.shadow,
+        probe.shadow,
+        width,
+        height,
+      );
+    }
     report(
       "configure",
       &[
@@ -1794,6 +1895,7 @@ fn run(options: &Options) -> Result<(), String> {
   let mut probe = Probe {
     copy: options.copy.clone().map(|text| (text, options.delay_ms)),
     pattern: options.pattern,
+    shadow: options.shadow,
     report_outputs: options.report_outputs || options.layer.is_some(),
     wants_presentation: options.presentation,
     drag_text: options.drag.clone(),
@@ -1958,6 +2060,19 @@ mod tests {
   }
 
   #[test]
+  fn a_shadowed_buffer_has_the_window_inside_its_margin() {
+    let bytes = shadowed_bytes(4, 2, true, 3);
+    assert_eq!(bytes.len(), 10 * 8 * 4);
+    let pixel = |x: usize, y: usize| &bytes[(y * 10 + x) * 4..][..4];
+    assert_eq!(pixel(0, 0), [0, 0, 0, 0x40]);
+    assert_eq!(pixel(2, 3), [0, 0, 0, 0x40]);
+    // The window's top-left pixel, red, at (3, 3).
+    assert_eq!(pixel(3, 3), [0, 0, 0xff, 0xff]);
+    assert_eq!(pixel(6, 4), [0xff; 4]);
+    assert_eq!(pixel(7, 4), [0, 0, 0, 0x40]);
+  }
+
+  #[test]
   fn options_parse() {
     assert_eq!(parse(&[]).unwrap(), Options::default());
     assert_eq!(
@@ -1986,11 +2101,15 @@ mod tests {
         report_buttons: false,
         subsurface: false,
         popup: false,
+        shadow: 0,
       }
     );
     let options = parse(&arguments(&["--wallpaper", "HEADLESS-1"])).unwrap();
     assert_eq!(options.layer.as_deref(), Some("HEADLESS-1"));
     assert!(options.wallpaper);
+    assert_eq!(parse(&arguments(&["--shadow", "45"])).unwrap().shadow, 45);
+    assert!(parse(&arguments(&["--shadow", "0"])).is_err());
+    assert!(parse(&arguments(&["--shadow"])).is_err());
     let options = parse(&arguments(&["--subsurface", "--popup"])).unwrap();
     assert!(options.subsurface && options.popup);
     let options = parse(&arguments(&["--drag", "text", "--drop"])).unwrap();

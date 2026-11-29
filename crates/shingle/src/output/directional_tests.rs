@@ -349,3 +349,42 @@ fn a_floating_window_moves_to_its_scaled_place_on_the_next_output() {
   assert!(floating.x >= 1280, "{floating:?}");
   assert_eq!(compositor.focused_window(), Some(window));
 }
+
+#[test]
+fn the_window_geometry_leaves_out_client_side_shadows() {
+  let (mut compositor, path) = two_outputs(Config::default(), None);
+  let mut client = TestClient::connect(&mut compositor, &path);
+  let (toplevel, window) = mapped(&mut compositor, &mut client, "shadowed");
+  let tile = compositor.core().window_layout(window).unwrap().geometry;
+  // A 45-pixel shadow around the tile, as Firefox draws one.
+  toplevel._xdg_surface.set_window_geometry(
+    45,
+    45,
+    tile.width as i32,
+    tile.height as i32,
+  );
+  client.attach_buffer(
+    &mut compositor,
+    &toplevel.surface,
+    tile.width as i32 + 90,
+    tile.height as i32 + 90,
+  );
+  client.roundtrip(&mut compositor);
+  assert_eq!(compositor.window_geometry(window), Some(tile));
+  let drawn = compositor
+    .window_surfaces(window)
+    .into_iter()
+    .find(|snapshot| snapshot.window == Some(window))
+    .expect("the toplevel's surface")
+    .geometry;
+  assert_eq!(
+    drawn,
+    shingle_core::Rect::new(
+      tile.x - 45,
+      tile.y - 45,
+      tile.width + 90,
+      tile.height + 90
+    ),
+    "the surface is drawn with its shadow around the tile"
+  );
+}
