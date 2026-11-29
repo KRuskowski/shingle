@@ -202,6 +202,8 @@ pub(crate) struct Events {
   pub(crate) keyboard: Vec<String>,
   /// The surface of each `wl_keyboard.enter`, in order.
   pub(crate) keyboard_entered: Vec<ObjectId>,
+  /// The depressed modifiers of each `wl_keyboard.modifiers`, in order.
+  pub(crate) keyboard_modifiers: Vec<u32>,
   /// Keymaps received by input-method keyboard grabs, as text.
   pub(crate) grab_keymaps: Vec<String>,
   /// `xdg_toplevel.configure` sizes, with the toplevel they were sent to.
@@ -862,6 +864,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
       }
       wl_keyboard::Event::Leave { .. } => {
         events.keyboard.push("leave".into());
+      }
+      wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+        events.keyboard_modifiers.push(mods_depressed);
       }
       wl_keyboard::Event::Key { key, state, .. } => {
         let pressed =

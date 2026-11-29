@@ -269,6 +269,14 @@ pub(crate) fn reconfigure(state: &mut CompositorState) {
   }
 }
 
+/// Gives the keyboard to the newest mapped layer surface that wants it
+/// exclusively; returns whether there is one. The surface that had the
+/// keyboard gets a `leave` and the layer surface an `enter`, as wlroots'
+/// seat sends them for Wayfire, so that a window learns, when it gets the
+/// keyboard back, which modifiers are held then. Before, the focus moved
+/// without either: the launcher got keys without an `enter`, and a window
+/// that saw Ctrl and Alt pressed for Ctrl+Alt+Delete kept them held after
+/// the power menu closed, taking typed text as shortcuts.
 pub(crate) fn sync_exclusive_focus(state: &mut CompositorState) -> bool {
   let target = state
     .surfaces
@@ -285,7 +293,7 @@ pub(crate) fn sync_exclusive_focus(state: &mut CompositorState) -> bool {
     .map(|(_, object)| object);
   if let Some(target) = target {
     if state.input.keyboard_focus.as_ref() != Some(&target) {
-      state.input.keyboard_focus = Some(target);
+      crate::input::focus_layer(state, target);
     }
     return true;
   }
@@ -600,3 +608,6 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for CompositorState {
     destroy_resource(state, resource);
   }
 }
+
+#[cfg(test)]
+mod tests;

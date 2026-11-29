@@ -88,5 +88,40 @@ class PowerChecksTest(unittest.TestCase):
                        ['systemctl probe', 'loginctl probe'])
     self.assertEqual(power_checks.read_lines('/nonexistent'), [])
 
+class FakeProbe:
+  """A wl_probe's output."""
+
+  def __init__(self, lines):
+    self.lines = lines
+
+  def output(self):
+    return '\n'.join(self.lines)
+
+class KeyboardTest(unittest.TestCase):
+  """What the probe was told about the keyboard."""
+
+  PROBE = FakeProbe([
+      '{"event": "enter"}', '{"event": "modifiers", "depressed": 12}',
+      '{"event": "key", "key": 30, "pressed": true}', 'not json',
+      '{"event": "key", "key": 30, "pressed": false}',
+      '{"event": "enter"}', '{"event": "modifiers", "depressed": 0}'])
+
+  def test_presses(self):
+    self.assertEqual(power_checks.probe_keys(self.PROBE.output()), [30])
+
+  def test_keyboard_back(self):
+    self.assertEqual(power_checks.keyboard_back(self.PROBE, 4), (True, 0))
+    self.assertEqual(power_checks.keyboard_back(self.PROBE, 6), (False, 0))
+    held = FakeProbe(self.PROBE.lines[:3])
+    self.assertEqual(power_checks.keyboard_back(held, 1), (False, 12))
+    self.assertEqual(power_checks.keyboard_back(FakeProbe([]), 0),
+                     (False, None))
+
+  def test_keys_in_time(self):
+    self.assertTrue(power_checks.keys_in_time([0.01, 0.2]))
+    self.assertFalse(power_checks.keys_in_time([0.01, None]))
+    self.assertFalse(power_checks.keys_in_time([0.01, 0.9]))
+    self.assertFalse(power_checks.keys_in_time([]))
+
 if __name__ == '__main__':
   unittest.main()

@@ -123,9 +123,10 @@
 //! transfer (docs/design/xwayland.md, XW-5).
 //!
 //! Events: `configure` (width, height, activated), `enter`, `leave`,
-//! `key` (key, pressed), `copied`, `send` (mime), `sent`, `cancelled`,
-//! `fifo`, `fullscreen`, `release` (buffer), `damage` (step), `animated`
-//! (frames, milliseconds), `presented` (output, seq, msec, latency_us),
+//! `key` (key, pressed), `modifiers` (depressed), `copied`, `send`
+//! (mime), `sent`, `cancelled`, `fifo`, `fullscreen`, `release`
+//! (buffer), `damage` (step), `animated` (frames, milliseconds),
+//! `presented` (output, seq, msec, latency_us),
 //! `discarded`,
 //! `output-enter` and `output-leave` (output),
 //! `preferred-scale` (scale), `buffer-scale` (factor), `layer-configure`
@@ -983,6 +984,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Probe {
     match event {
       wl_keyboard::Event::Enter { .. } => report("enter", &[]),
       wl_keyboard::Event::Leave { .. } => report("leave", &[]),
+      wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+        report("modifiers", &[("depressed", mods_depressed.to_string())])
+      }
       wl_keyboard::Event::Key { key, state, .. } => report(
         "key",
         &[

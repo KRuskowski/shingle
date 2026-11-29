@@ -240,7 +240,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'image-copy-capture', 'ext-data-control',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
-                'power', 'idle', 'focus-across') + APP_GROUPS
+                'power', 'power-keyboard', 'idle', 'focus-across') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.

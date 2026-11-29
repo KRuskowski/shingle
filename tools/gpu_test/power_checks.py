@@ -46,13 +46,14 @@ Captures are kept as PNG files with `--captures`. Signals go through
 import json
 import os
 import subprocess
+import time
 
 import checks
 import launcher_checks
 import wayfire_reference
 
 xw = checks.xw
-GROUPS = ('power',)
+GROUPS = ('power', 'power-keyboard')
 LAUNCHER_VARIABLE = launcher_checks.LAUNCHER_VARIABLE
 LAUNCHER_COMM = launcher_checks.LAUNCHER_COMM
 PROBE = 'power-pattern'
@@ -768,4 +769,159 @@ def _under_wayfire(results, launcher, bench, captures):
   finally:
     wayfire.stop()
 
-CHECKS = {'power': power_checks}
+KEYBOARD_PROBE = 'power-keyboard-probe'
+# How soon a key fed through STIPC after the menu closed must reach the
+# probe, in seconds.
+KEY_DEADLINE = 0.5
+TYPED = ('KEY_A', 'KEY_B', 'KEY_C', 'KEY_D', 'KEY_E')
+EVDEV = {'KEY_A': 30, 'KEY_B': 48, 'KEY_C': 46, 'KEY_D': 32, 'KEY_E': 18}
+
+def probe_keys(output):
+  """The evdev codes of the presses a `wl_probe` reported."""
+  return [event['key'] for event in checks.probe_events(output, 'key')
+          if event.get('pressed')]
+
+def type_into(shingle, probe, keys=TYPED):
+  """Types `keys` one at a time through STIPC right away; returns, for
+  each, the seconds until the probe reported its press, or None."""
+  delays = []
+  for key in keys:
+    before = len(probe_keys(probe.output()))
+    started = time.monotonic()
+    feed_key(shingle, key)
+    arrived = xw.wait_for(
+        lambda: EVDEV[key] in probe_keys(probe.output())[before:],
+        timeout=KEY_DEADLINE * 4, interval=0.005)
+    delays.append(round(time.monotonic() - started, 3) if arrived else None)
+  return delays
+
+def probe_events_since(probe, count):
+  """The probe's JSON events after its first `count`."""
+  events = []
+  for line in probe.output().splitlines():
+    try:
+      event = json.loads(line)
+    except ValueError:
+      continue
+    if isinstance(event, dict) and 'event' in event:
+      events.append(event)
+  return events[count:]
+
+def keyboard_back(probe, count):
+  """(entered, depressed): whether the probe got an `enter` after its
+  first `count` events, and the depressed modifiers it was told last,
+  which it believes held."""
+  events = probe_events_since(probe, 0)
+  entered = any(event['event'] == 'enter' for event in events[count:])
+  modifiers = [event.get('depressed') for event in events
+               if event['event'] == 'modifiers']
+  return entered, (modifiers[-1] if modifiers else None)
+
+def keys_in_time(delays):
+  """Whether every typed key arrived within KEY_DEADLINE."""
+  return bool(delays) and all(delay is not None and delay <= KEY_DEADLINE
+                              for delay in delays)
+
+def power_keyboard_checks(results, binary, wl_probe, captures):
+  """The keyboard after the power menu closes: the window that had it
+  gets it back with an enter and the modifiers of now, and keys typed at
+  once reach it, after Esc and after an action whose command runs."""
+  del captures
+  launcher = os.environ.get(LAUNCHER_VARIABLE)
+  if not launcher or not os.access(launcher, os.X_OK):
+    results.check('power-keyboard: the shingle-launcher binary exists',
+                  False, f'{LAUNCHER_VARIABLE}={launcher}')
+    return
+  bench = Bench(os.path.join('/tmp', 'power-keyboard-bench'))
+  log = os.path.join(bench.directory, 'binding.log')
+  config_path = os.path.join('/tmp', 'power-keyboard', 'shingle.yaml')
+  # The launcher's trace goes to `log`; its standard error stays
+  # Shingle's, as a binding's does.
+  config = power_config(bench, commands=[{
+      'binding': 'ctrl+alt+delete',
+      'command': f'exec {launcher} --power --trace --config {config_path} '
+                 f'>> {log}'}])
+  shingle = checks.Shingle(binary, 'power-keyboard', config,
+                           extra_environment=bench.guards())
+  probe = None
+  try:
+    probe = checks.Client(shingle, [wl_probe, KEYBOARD_PROBE], 'wl_probe')
+    view = xw.wait_for(lambda: shingle.view(KEYBOARD_PROBE), timeout=15)
+    focused = xw.wait_for(
+        lambda: checks.probe_events(probe.output(), 'enter'), timeout=10)
+    before = type_into(shingle, probe, ('KEY_A',))
+    results.check('power-keyboard: the probe has the keyboard focus and '
+                  'gets typed keys at once', view is not None and focused
+                  and keys_in_time(before), f'{before}')
+    _escaped(results, shingle, probe, log)
+    _ran_and_typed(results, shingle, probe, bench, log)
+  finally:
+    if probe is not None:
+      probe.stop()
+    shingle.stop()
+
+def _open_menu(shingle, log, count):
+  """Presses Ctrl+Alt+Delete and holds it, as a person does, until the
+  menu's first frame after `count` frames in `log`; returns that frame.
+  The window saw Ctrl and Alt pressed, and the menu gets their
+  releases."""
+  for key in ('KEY_LEFTCTRL', 'KEY_LEFTALT', 'KEY_DELETE'):
+    shingle.call('stipc/feed_key', {'key': key, 'state': True})
+  frame = xw.wait_for(
+      lambda: frames(trace_events(read_text(log)))[count:] or None,
+      timeout=20, interval=0.02)
+  # A moment for the menu's surface to take the keyboard.
+  time.sleep(0.2)
+  for key in ('KEY_DELETE', 'KEY_LEFTALT', 'KEY_LEFTCTRL'):
+    shingle.call('stipc/feed_key', {'key': key, 'state': False})
+  return frame
+
+def _closed(log, count):
+  """Whether the menu traced its `count + 1`th close or action."""
+  events = [event for event in trace_events(read_text(log))
+            if event.get('event') in ('close', 'power')
+            and not event.get('error')]
+  return len(events) > count
+
+def _escaped(results, shingle, probe, log):
+  """The menu opened with Ctrl+Alt+Delete held and closed with Esc."""
+  opened = _open_menu(shingle, log, 0)
+  count = len(probe_events_since(probe, 0))
+  feed_key(shingle, 'KEY_ESC')
+  closed = xw.wait_for(lambda: _closed(log, 0), timeout=5, interval=0.005)
+  back = xw.wait_for(lambda: keyboard_back(probe, count)[0], timeout=2,
+                     interval=0.005)
+  entered, depressed = keyboard_back(probe, count)
+  results.check(
+      'power-keyboard: when the menu closes the window gets the keyboard '
+      'back with an enter and no modifier held, though it saw Ctrl and Alt '
+      'pressed for Ctrl+Alt+Delete',
+      opened and closed and back and entered and depressed == 0,
+      f'enter {entered}, depressed modifiers {depressed}')
+  delays = type_into(shingle, probe)
+  results.check(
+      'power-keyboard: after Esc closes the menu, keys typed at once reach '
+      f'the window within {KEY_DEADLINE} s',
+      closed and keys_in_time(delays), f'seconds per key {delays}')
+
+def _ran_and_typed(results, shingle, probe, bench, log):
+  """U, whose command runs, closes the menu; keys typed at once reach
+  the window."""
+  opened = _open_menu(shingle, log, len(frames(trace_events(read_text(log)))))
+  count = len(probe_events_since(probe, 0))
+  feed_key(shingle, 'KEY_U')
+  closed = xw.wait_for(lambda: _closed(log, 1), timeout=5, interval=0.005)
+  xw.wait_for(lambda: keyboard_back(probe, count)[0], timeout=2,
+              interval=0.005)
+  entered, depressed = keyboard_back(probe, count)
+  delays = type_into(shingle, probe)
+  results.check(
+      'power-keyboard: after an action whose command runs closes the menu, '
+      'the window gets the keyboard back without modifiers and keys typed '
+      f'at once reach it within {KEY_DEADLINE} s',
+      opened and closed and bench.recorded()[-1:] == ['suspend']
+      and entered and depressed == 0 and keys_in_time(delays),
+      f'enter {entered}, depressed modifiers {depressed}, seconds per key '
+      f'{delays}, records {bench.recorded()}')
+
+CHECKS = {'power': power_checks, 'power-keyboard': power_keyboard_checks}

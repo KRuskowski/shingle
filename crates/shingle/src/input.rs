@@ -392,12 +392,12 @@ impl Dispatch<WlSeat, SeatData> for CompositorState {
         let keyboard = data_init.init(id, KeyboardData);
         send_keymap(state, &keyboard);
         send_repeat(&state.input, &keyboard);
-        state.input.keyboards.insert(keyboard.id(), keyboard);
+        state
+          .input
+          .keyboards
+          .insert(keyboard.id(), keyboard.clone());
         sync_focus(state);
-        // The new keyboard gets an `enter` for the focused surface.
-        state.input.keyboard_entered = None;
-        let focus = state.input.keyboard_focus.take();
-        set_keyboard_focus(state, focus);
+        enter_new_keyboard(state, &keyboard);
       }
       wl_seat::Request::GetTouch { id } => {
         let touch = data_init.init(id, TouchData);
@@ -500,6 +500,12 @@ impl Dispatch<WlTouch, TouchData> for CompositorState {
   ) {
     state.input.touches.remove(&resource.id());
   }
+}
+
+/// Gives the keyboard focus to `target` with the protocol's `leave` and
+/// `enter`, as [`sync_focus`] does, for an exclusive layer surface.
+pub(crate) fn focus_layer(state: &mut CompositorState, target: ObjectId) {
+  set_keyboard_focus(state, Some(target));
 }
 
 pub(crate) fn sync_focus(state: &mut CompositorState) {
@@ -1691,6 +1697,44 @@ pub(crate) fn keyboard_modifiers(
   if input_allowed(state, &target) {
     send_modifiers(state, &target);
   }
+}
+
+/// Sends a new `keyboard` an `enter` for the surface the keyboards
+/// entered, with the held keys and the modifiers, when that surface is its
+/// client's. Only the new keyboard: the client's others entered it
+/// already, and another client's surface is none of its business. Before,
+/// every keyboard of the focused client got a second `enter` whenever any
+/// client asked for a keyboard, as the power menu does.
+fn enter_new_keyboard(state: &mut CompositorState, keyboard: &WlKeyboard) {
+  let Some(target) = state.input.keyboard_entered.clone() else {
+    return;
+  };
+  let Some(surface) = state.surfaces.get(&target) else {
+    return;
+  };
+  if keyboard.client().map(|client| client.id()).as_ref()
+    != Some(&surface.client)
+  {
+    return;
+  }
+  let resource = surface.resource.clone();
+  let keys = state
+    .input
+    .pressed_keys
+    .iter()
+    .flat_map(|key| key.to_ne_bytes())
+    .collect::<Vec<_>>();
+  let serial = state.serial();
+  keyboard.enter(serial, &resource, keys);
+  let modifiers = state.input.modifiers;
+  let serial = state.serial();
+  keyboard.modifiers(
+    serial,
+    modifiers.depressed,
+    modifiers.latched,
+    modifiers.locked,
+    modifiers.group,
+  );
 }
 
 fn set_keyboard_focus(state: &mut CompositorState, target: Option<ObjectId>) {
