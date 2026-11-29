@@ -1297,7 +1297,17 @@ impl CompositorState {
           }
       })
       .collect::<Vec<_>>();
-    surfaces.sort_by_key(|surface| surface.id);
+    // Lower layers first, as `layers` lists them, so that a wallpaper
+    // mapped after a bottom-layer widget stays below it; each layer in
+    // the order its surfaces were made.
+    let rank = |surface: &&Surface| {
+      let layer = match &surface.role {
+        Role::Layer(layer) => layer.current.layer,
+        _ => Layer::Overlay,
+      };
+      layers.iter().position(|listed| *listed == layer)
+    };
+    surfaces.sort_by_key(|surface| (rank(surface), surface.id));
     for surface in surfaces {
       self.append_surface_and_popups(&surface.resource.id(), snapshots);
     }

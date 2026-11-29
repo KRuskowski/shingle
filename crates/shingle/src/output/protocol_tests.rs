@@ -1264,6 +1264,52 @@ fn without_output_limits_a_window_is_drawn_and_entered_where_it_overlaps() {
 }
 
 #[test]
+fn a_wallpaper_mapped_later_stays_below_the_bottom_layer() {
+  let (mut compositor, path) = two_outputs();
+  let mut client = TestClient::connect(&mut compositor, &path);
+  let outputs = bind_outputs(&mut compositor, &mut client);
+  let wl_compositor = client.bind::<WlCompositor>(4);
+  let shell = client.bind::<ZwlrLayerShellV1>(4);
+  // A bottom-layer widget first, then a background-layer wallpaper, as
+  // when the wallpaper client starts after shingle-clock; told apart by
+  // their heights.
+  let mut surfaces = Vec::new();
+  for (layer, height) in [(Layer::Bottom, 20), (Layer::Background, 40)] {
+    let surface = wl_compositor.create_surface(&client.handle, ());
+    let layer_surface = shell.get_layer_surface(
+      &surface,
+      Some(&outputs["HEADLESS-1"]),
+      layer,
+      "test".into(),
+      &client.handle,
+      (),
+    );
+    layer_surface.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    layer_surface.set_size(0, height);
+    surface.commit();
+    client.roundtrip(&mut compositor);
+    let &(_, serial, ..) = client.events.layer_configures.last().unwrap();
+    layer_surface.ack_configure(serial);
+    client.attach_buffer(&mut compositor, &surface, 1280, height as i32);
+    client.roundtrip(&mut compositor);
+    surfaces.push((surface, layer_surface));
+  }
+  let heights = compositor
+    .layer_surfaces_on(&OutputHandle::new("HEADLESS-1"), false)
+    .into_iter()
+    .map(|snapshot| snapshot.geometry.height)
+    .collect::<Vec<_>>();
+  assert_eq!(heights, [40, 20], "the wallpaper below the widget");
+  let drawn = compositor
+    .visible_surfaces_on(&OutputHandle::new("HEADLESS-1"))
+    .into_iter()
+    .map(|snapshot| snapshot.geometry.height)
+    .collect::<Vec<_>>();
+  assert_eq!(drawn, [40, 20]);
+  let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn layer_surfaces_come_below_or_above_the_windows_and_stack_per_output() {
   let (mut compositor, path) = two_outputs();
   let mut client = TestClient::connect(&mut compositor, &path);
