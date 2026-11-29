@@ -83,6 +83,20 @@ pub fn draw(
   scale: f32,
   background: [f32; 4],
 ) -> Option<Pixmap> {
+  draw_with(layout, digits, text_face, colour, colour, scale, background)
+}
+
+/// [`draw`] with the clock's digits, AM or PM and the date above them
+/// in `clock_colour`.
+pub fn draw_with(
+  layout: &Layout,
+  digits: &FontArc,
+  text_face: &FontArc,
+  colour: [f64; 4],
+  clock_colour: [f64; 4],
+  scale: f32,
+  background: [f32; 4],
+) -> Option<Pixmap> {
   let width = (layout.width as f32 * scale).round() as u32;
   let height = (layout.height as f32 * scale).round() as u32;
   let mut pixmap = Pixmap::new(width, height)?;
@@ -150,7 +164,11 @@ pub fn draw(
       Role::Header | Role::Week => DIM,
       _ => 1.0,
     };
-    let colour = faded(colour, strength);
+    let base = match text.role {
+      Role::Digits | Role::Meridiem | Role::Date => clock_colour,
+      _ => colour,
+    };
+    let colour = faded(base, strength);
     let px = text.px * scale;
     let unit = px / font.height_unscaled();
     let baseline = (text.baseline * scale).round();
@@ -322,6 +340,47 @@ mod tests {
     assert!(red > 240 && green > 240 && blue > 240 && alpha > 200);
     let (red, green, blue, alpha) = centre(12);
     assert!(red > 240 && green < 10 && blue < 10 && alpha > 200);
+  }
+
+  #[test]
+  fn the_digits_can_have_a_colour_of_their_own() {
+    let (laid, faces) = sample(false);
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let pixmap = draw_with(
+      &laid,
+      &faces.digits,
+      &faces.text,
+      [1.0; 4],
+      green,
+      1.0,
+      [0.0; 4],
+    )
+    .unwrap();
+    // Count saturated pixels of each colour in the clock's and the
+    // calendar's columns.
+    let count = |columns: std::ops::Range<u32>,
+                 want: fn(u8, u8, u8) -> bool| {
+      let mut found = 0;
+      for y in 0..pixmap.height() {
+        for x in columns.clone() {
+          let pixel = pixmap.pixel(x, y).unwrap().demultiply();
+          if pixel.alpha() > 200
+            && want(pixel.red(), pixel.green(), pixel.blue())
+          {
+            found += 1;
+          }
+        }
+      }
+      found
+    };
+    let is_green = |r: u8, g: u8, b: u8| g > 200 && r < 40 && b < 40;
+    let is_white = |r: u8, g: u8, b: u8| r > 200 && g > 200 && b > 200;
+    let clock = 0..laid.grid_span.0 as u32 - 20;
+    let calendar = laid.grid_span.0 as u32..pixmap.width();
+    assert!(count(clock.clone(), is_green) > 500);
+    assert_eq!(count(clock, is_white), 0);
+    assert!(count(calendar.clone(), is_white) > 200);
+    assert_eq!(count(calendar, is_green), 0);
   }
 
   #[test]

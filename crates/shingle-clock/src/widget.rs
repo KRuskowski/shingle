@@ -283,11 +283,12 @@ impl Widget {
 
   /// The pixels at `scale`, over `background`.
   pub fn draw(&self, scale: f32, background: [f32; 4]) -> Option<Pixmap> {
-    crate::draw::draw(
+    crate::draw::draw_with(
       self.layout.as_ref()?,
       &self.faces.digits,
       &self.faces.text,
       self.config.color,
+      self.config.clock_color.unwrap_or(self.config.color),
       scale,
       background,
     )
@@ -304,7 +305,7 @@ impl Widget {
     scale: f32,
     background: [f64; 4],
   ) -> Option<(Pixmap, Fit)> {
-    let fitted = fit(self.size()?, target);
+    let fitted = fit(self.size()?, target, self.config.padding as f32);
     let width = (target.0 as f32 * scale).round() as u32;
     let height = (target.1 as f32 * scale).round() as u32;
     let mut pixmap = Pixmap::new(width, height)?;
@@ -583,7 +584,9 @@ mod tests {
     let (pixmap, fitted) = widget.draw_window(target, 1.5, background).unwrap();
     assert_eq!(pixmap.width(), (target.0 as f32 * 1.5).round() as u32);
     assert_eq!(pixmap.height(), (target.1 as f32 * 1.5).round() as u32);
-    assert!((fitted.factor - 0.5).abs() < 0.01, "{fitted:?}");
+    // Half as wide as the layout, less the default 12 % on each side.
+    assert!((fitted.factor - 0.5 * 0.76).abs() < 0.01, "{fitted:?}");
+    assert!(fitted.x >= 0.12 * target.0 as f32 - 0.01);
     assert!(fitted.y > height as f32);
     let corner = pixmap.pixel(0, 0).unwrap();
     assert_eq!((corner.red(), corner.alpha()), (17, 255));

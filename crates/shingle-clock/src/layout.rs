@@ -60,11 +60,17 @@ pub struct Fit {
 }
 
 /// Fits a layout of `natural` size into `target`, both logical: as
-/// large as fits whole, centred. A zero target side fits nothing.
-pub fn fit(natural: (u32, u32), target: (u32, u32)) -> Fit {
+/// large as fits whole inside a border of `padding` times the target's
+/// smaller side on each side, centred. A zero target side fits nothing.
+pub fn fit(natural: (u32, u32), target: (u32, u32), padding: f32) -> Fit {
   let (width, height) = (natural.0.max(1) as f32, natural.1.max(1) as f32);
   let (target_width, target_height) = (target.0 as f32, target.1 as f32);
-  let factor = (target_width / width).min(target_height / height).max(0.0);
+  let border = padding.clamp(0.0, 0.5) * target_width.min(target_height);
+  let (inner_width, inner_height) = (
+    (target_width - 2.0 * border).max(0.0),
+    (target_height - 2.0 * border).max(0.0),
+  );
+  let factor = (inner_width / width).min(inner_height / height).max(0.0);
   Fit {
     factor,
     x: (target_width - width * factor) / 2.0,
@@ -425,7 +431,9 @@ pub fn layout_with(
       role: Role::Date,
     });
   }
-  let gap = size * COLUMN_GAP * ratio.clamp(0.5, 1.0);
+  // 0.42 of the calendar's height beside equal digits, a quarter of it
+  // beside the window's smaller clock.
+  let gap = size * COLUMN_GAP * ratio.clamp(0.6, 1.0);
 
   // The calendar.
   let widest = ('0'..='9')
@@ -882,7 +890,7 @@ mod tests {
   fn layouts_fit_into_any_size_keeping_their_aspect() {
     // Natural size in its own window: as it is.
     assert_eq!(
-      fit((777, 171), (777, 171)),
+      fit((777, 171), (777, 171), 0.0),
       Fit {
         factor: 1.0,
         x: 0.0,
@@ -890,21 +898,51 @@ mod tests {
       }
     );
     // A tall tile: as wide as the tile, centred vertically.
-    let tall = fit((800, 200), (400, 1000));
+    let tall = fit((800, 200), (400, 1000), 0.0);
     assert_eq!(tall.factor, 0.5);
     assert_eq!((tall.x, tall.y), (0.0, 450.0));
     // A wide tile: as tall as the tile, centred horizontally.
-    let wide = fit((800, 200), (2000, 400));
+    let wide = fit((800, 200), (2000, 400), 0.0);
     assert_eq!(wide.factor, 2.0);
     assert_eq!((wide.x, wide.y), (200.0, 0.0));
     // The scaled layout never leaves the target.
     for target in [(1, 1), (37, 900), (1920, 1080), (640, 161)] {
-      let fitted = fit((777, 171), target);
+      let fitted = fit((777, 171), target, 0.0);
       assert!(fitted.x >= 0.0 && fitted.y >= 0.0, "{target:?}");
       assert!(fitted.x * 2.0 + 777.0 * fitted.factor <= target.0 as f32 + 0.01);
       assert!(fitted.y * 2.0 + 171.0 * fitted.factor <= target.1 as f32 + 0.01);
     }
-    assert_eq!(fit((777, 171), (0, 500)).factor, 0.0);
+    assert_eq!(fit((777, 171), (0, 500), 0.0).factor, 0.0);
+  }
+
+  #[test]
+  fn padding_leaves_a_border_of_the_smaller_side() {
+    // A 1000x600 window with 0.12 padding: 72 pixels on every side,
+    // the 800x200 layout fitted into the 856x456 inside.
+    let padded = fit((800, 200), (1000, 600), 0.12);
+    assert!((padded.factor - 1.07).abs() < 1e-4, "{padded:?}");
+    assert!((padded.x - 72.0).abs() < 1e-3);
+    assert!((padded.y - (600.0 - 200.0 * 1.07) / 2.0).abs() < 1e-3);
+    // A tall window: the border comes from its width.
+    let tall = fit((800, 200), (400, 1000), 0.1);
+    assert!((tall.x - 40.0).abs() < 1e-3 && (tall.factor - 0.4).abs() < 1e-4);
+    // The layout never reaches into the border, whatever the window.
+    for (target, padding) in [
+      ((1280, 720), 0.12),
+      ((640, 720), 0.4),
+      ((37, 900), 0.2),
+      ((900, 37), 0.0),
+    ] {
+      let fitted = fit((496, 171), target, padding);
+      let border = padding * target.0.min(target.1) as f32;
+      let right = fitted.x + 496.0 * fitted.factor;
+      let bottom = fitted.y + 171.0 * fitted.factor;
+      assert!(fitted.x >= border - 1e-3 && fitted.y >= border - 1e-3);
+      assert!(right <= target.0 as f32 - border + 1e-3, "{target:?}");
+      assert!(bottom <= target.1 as f32 - border + 1e-3, "{target:?}");
+    }
+    // Half the smaller side or more on each side leaves nothing.
+    assert_eq!(fit((496, 171), (600, 600), 0.5).factor, 0.0);
   }
 
   #[test]
