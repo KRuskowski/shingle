@@ -1275,6 +1275,19 @@ fn clock_page(config: &ShingleConfig) -> Vec<Widget> {
       clock.enabled,
     ),
     text_row(
+      "Mode (desktop: under the windows; window: a tiled window)",
+      "clock_mode",
+      clock.mode.as_str().to_owned(),
+    ),
+    text_row(
+      "Window background (R G B A or #RRGGBB)",
+      "clock_background",
+      clock
+        .background
+        .map(|component| component.to_string())
+        .join(" "),
+    ),
+    text_row(
       "Output (empty for the first)",
       "clock_output",
       clock.output.clone(),

@@ -820,6 +820,10 @@ impl Editor {
         };
         let mut clock = self.config.clock_widget.clone();
         clock.enabled = self.checkbox("clock_enabled")?;
+        clock.mode = self.text("clock_mode")?.parse().map_err(parse_error)?;
+        clock.background =
+          shingle_config::parse_color(&self.text("clock_background")?)
+            .map_err(parse_error)?;
         clock.output = self.text("clock_output")?;
         clock.anchor =
           self.text("clock_anchor")?.parse().map_err(parse_error)?;
@@ -1166,9 +1170,13 @@ mod tests {
     type_into(&mut editor, "clock_calendar_file", "/tmp/c.ics");
     type_into(&mut editor, "clock_panel", "frosted");
     type_into(&mut editor, "clock_refresh_minutes", "30");
+    type_into(&mut editor, "clock_mode", "window");
+    type_into(&mut editor, "clock_background", "#222222");
     assert_eq!(editor.sync_page(), Ok(()));
     let clock = &editor.config.clock_widget;
     assert_eq!(clock.refresh_minutes, 30);
+    assert_eq!(clock.mode, shingle_config::ClockMode::Window);
+    assert!((clock.background[0] - 34.0 / 255.0).abs() < 1e-9);
     assert!(clock.enabled);
     assert_eq!(clock.anchor, shingle_config::ClockAnchor::TopRight);
     assert_eq!(clock.margins.top, 40);

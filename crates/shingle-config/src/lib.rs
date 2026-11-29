@@ -44,7 +44,8 @@ mod wayfire_options;
 mod window_rule;
 
 pub use clock_widget::{
-  ClockAnchor, ClockMargins, ClockPanel, ClockWidgetConfig, WeekStart,
+  ClockAnchor, ClockMargins, ClockMode, ClockPanel, ClockWidgetConfig,
+  WeekStart,
 };
 pub use config_watcher::ConfigWatcher;
 pub use easing::{AnimationDuration, Easing};

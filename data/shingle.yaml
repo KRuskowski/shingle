@@ -435,6 +435,9 @@ lock:
 # frosted.
 clock_widget:
   enabled: false
+  # desktop: on the bottom layer under the windows; window: an ordinary
+  # window (app_id shingle-clock) that tiles, on `background`.
+  mode: desktop
   output: ""
   anchor: center
   margins: {top: 0, right: 0, bottom: 0, left: 0}
@@ -452,6 +455,7 @@ clock_widget:
   # Outlook's published ICS link) live in calendars.yaml beside this
   # file, mode 0600, never here; they are fetched this often.
   refresh_minutes: 15
+  background: [0.067, 0.067, 0.067, 1.0]
 
 pointer:
   move_button: super+btn_left

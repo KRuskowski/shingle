@@ -209,6 +209,44 @@ impl std::str::FromStr for ClockPanel {
   }
 }
 
+/// How the widget shows (`clock_widget.mode`).
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockMode {
+  /// On the bottom layer, under the windows, clicks passing through.
+  #[default]
+  Desktop,
+  /// An ordinary window (`xdg_toplevel`, app_id `shingle-clock`) that
+  /// tiles like any other.
+  Window,
+}
+
+impl ClockMode {
+  /// The name the config uses: `desktop` or `window`.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Desktop => "desktop",
+      Self::Window => "window",
+    }
+  }
+}
+
+impl std::str::FromStr for ClockMode {
+  type Err = ConfigError;
+
+  fn from_str(text: &str) -> Result<Self, ConfigError> {
+    match text.trim().to_lowercase().as_str() {
+      "desktop" => Ok(Self::Desktop),
+      "window" => Ok(Self::Window),
+      other => Err(ConfigError::Invalid(format!(
+        "clock_widget.mode must be desktop or window, not {other:?}"
+      ))),
+    }
+  }
+}
+
 /// The widget's distance from the anchored edges, in logical pixels.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize,
@@ -234,6 +272,10 @@ pub struct ClockWidgetConfig {
   /// whenever it is started, so under Wayfire an `[autostart]` line
   /// starts it.
   pub enabled: bool,
+  /// Whether it sits on the desktop under the windows or is a window
+  /// of its own; default `desktop`. `shingle-clock --window` overrides
+  /// it.
+  pub mode: ClockMode,
   /// The output's name, such as `DP-1`; empty (the default) for the
   /// first output. Without that output the widget waits on the first.
   pub output: String,
@@ -277,12 +319,16 @@ pub struct ClockWidgetConfig {
   /// minutes, 1–1440; default 15. The URLs themselves never appear in
   /// this config, which WCM shows and IPC reports.
   pub refresh_minutes: u32,
+  /// The window mode's background, `[r, g, b, a]` in 0–1; default
+  /// `#111111`, opaque.
+  pub background: [f64; 4],
 }
 
 impl Default for ClockWidgetConfig {
   fn default() -> Self {
     Self {
       enabled: false,
+      mode: ClockMode::Desktop,
       output: String::new(),
       anchor: ClockAnchor::Center,
       margins: ClockMargins::default(),
@@ -298,6 +344,7 @@ impl Default for ClockWidgetConfig {
       calendar_file: None,
       panel: ClockPanel::None,
       refresh_minutes: 15,
+      background: [17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 1.0],
     }
   }
 }
@@ -328,6 +375,13 @@ impl ClockWidgetConfig {
       !component.is_finite() || !(0.0..=1.0).contains(component)
     }) {
       return invalid("clock_widget.color components must be between 0 and 1");
+    }
+    if self.background.iter().any(|component| {
+      !component.is_finite() || !(0.0..=1.0).contains(component)
+    }) {
+      return invalid(
+        "clock_widget.background components must be between 0 and 1",
+      );
     }
     if self.font.trim().is_empty() {
       return invalid("clock_widget.font must name a family");
@@ -372,6 +426,8 @@ impl ClockWidgetConfig {
     };
     match key {
       "enabled" => self.enabled = boolean(value)?,
+      "mode" => self.mode = value.parse()?,
+      "background" => self.background = crate::parse_color(value)?,
       "output" => self.output = value.trim().to_owned(),
       "anchor" => self.anchor = value.parse()?,
       "margin_top" => self.margins.top = integer(value)?,
@@ -438,6 +494,15 @@ mod tests {
     assert_eq!(clock.font, "Fira Mono");
     assert_eq!(clock.calendar_file, Some("/tmp/x.ics".into()));
     assert_eq!(clock.refresh_minutes, 15);
+    assert_eq!(clock.mode, ClockMode::Desktop);
+    assert_eq!(clock.background[3], 1.0);
+    let config = ShingleConfig::parse(
+      "clock_widget: {mode: window, background: [0.1, 0.2, 0.3, 1]}",
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert_eq!(config.clock_widget.mode, ClockMode::Window);
+    assert_eq!(config.clock_widget.background, [0.1, 0.2, 0.3, 1.0]);
   }
 
   #[test]
@@ -451,6 +516,8 @@ mod tests {
       "clock_widget: {anchor: middle}",
       "clock_widget: {colour: [1, 1, 1, 1]}",
       "clock_widget: {refresh_minutes: 0}",
+      "clock_widget: {mode: tile}",
+      "clock_widget: {background: [0, 0, 2, 1]}",
       "clock_widget: {refresh_minutes: 1441}",
     ] {
       assert!(
@@ -488,7 +555,7 @@ mod tests {
     let (config, warnings) = ShingleConfig::parse_with_warnings(
       "[shingle-clock]\nenabled = true\nanchor = top-left\nmargin_left = \
        30\ncolor = \\#B5E853FF\nseconds = true\nweek_numbers = yes\n\
-       refresh_minutes = 5\n",
+       refresh_minutes = 5\nmode = window\nbackground = \\#202020\n",
       ConfigFormat::Wayfire,
     )
     .unwrap();
@@ -498,6 +565,8 @@ mod tests {
     assert_eq!(clock.anchor, ClockAnchor::TopLeft);
     assert_eq!(clock.margins.left, 30);
     assert_eq!(clock.refresh_minutes, 5);
+    assert_eq!(clock.mode, ClockMode::Window);
+    assert!((clock.background[0] - 32.0 / 255.0).abs() < 1e-9);
     assert!((clock.color[1] - 232.0 / 255.0).abs() < 1e-9);
     let (config, _) =
       ShingleConfig::parse_with_warnings("[core]\n", ConfigFormat::Wayfire)
