@@ -1,5 +1,13 @@
 mod app;
+mod document;
+mod history;
+mod ipc;
+mod keys;
+mod monitors;
+mod schema;
+mod search;
 mod ui;
+mod value;
 
 use std::path::{Path, PathBuf};
 
@@ -163,6 +171,29 @@ fn print_help() {
          (default: keys)\n\
          --help              Show this help"
   );
+}
+
+/// A new empty directory for one test under the workspace's
+/// `target/tmp`, never a shared `/tmp`.
+#[cfg(test)]
+pub fn test_directory(name: &str) -> PathBuf {
+  use std::sync::atomic::{AtomicU32, Ordering};
+  static NEXT: AtomicU32 = AtomicU32::new(0);
+  let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+  let path = base.join(format!(
+    "shingle-wcm-{name}-{}-{}",
+    std::process::id(),
+    NEXT.fetch_add(1, Ordering::Relaxed)
+  ));
+  let _ = std::fs::remove_dir_all(&path);
+  std::fs::create_dir_all(&base).expect("target/tmp");
+  // Short enough for a Unix socket inside it.
+  let path = base
+    .canonicalize()
+    .expect("target/tmp")
+    .join(path.file_name().expect("a name"));
+  std::fs::create_dir_all(&path).expect("a test directory");
+  path
 }
 
 #[cfg(test)]
