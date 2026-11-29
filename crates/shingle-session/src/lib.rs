@@ -390,6 +390,30 @@ pub fn launch_command(
   process.spawn()
 }
 
+/// [`launch_command`] with the child's standard error on a pipe, which
+/// the caller reads from `Child::stderr`, so that it can tell why a
+/// command failed; standard output is inherited unless `discard_output`
+/// is set. The caller must keep reading the pipe until it closes, or the
+/// child blocks once it is full.
+///
+/// # Errors
+///
+/// Only when `/bin/sh` cannot be spawned.
+pub fn launch_command_capturing(
+  command: &str,
+  environment: &ClientEnvironment,
+  discard_output: bool,
+) -> io::Result<Child> {
+  let mut process = Command::new("/bin/sh");
+  process.arg("-c").arg(command);
+  environment.apply(&mut process);
+  if discard_output {
+    process.stdout(Stdio::null());
+  }
+  process.stderr(Stdio::piped());
+  process.spawn()
+}
+
 /// Runs `program` with `arguments`, without a shell, in `environment`: the
 /// `--spawn` client and the lock client.
 ///
@@ -640,6 +664,26 @@ mod tests {
       "unset|/run/shingle-ipc|wayland-7|unset"
     );
     fs::remove_dir_all(directory).unwrap();
+  }
+
+  #[test]
+  fn a_captured_command_gives_its_standard_error() {
+    use std::io::Read;
+    let mut child = launch_command_capturing(
+      "echo out; echo \"$WAYLAND_DISPLAY failed\" >&2; exit 4",
+      &environment(),
+      true,
+    )
+    .unwrap();
+    let mut text = String::new();
+    child
+      .stderr
+      .take()
+      .expect("standard error is a pipe")
+      .read_to_string(&mut text)
+      .unwrap();
+    assert_eq!(text, "wayland-7 failed\n");
+    assert_eq!(child.wait().unwrap().code(), Some(4));
   }
 
   #[test]

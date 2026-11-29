@@ -1764,6 +1764,26 @@ impl Compositor {
     self.state.children.watch(&self.event_loop.handle());
   }
 
+  /// Takes `child`, which runs the command `line` of a key binding, as
+  /// [`Compositor::adopt_child`] does, and reads its standard error, piped
+  /// by `shingle_session::launch_command_capturing`: passed on to
+  /// Shingle's own standard error when `forward`, and its last lines
+  /// logged with the exit status if the command fails.
+  pub fn adopt_command(
+    &mut self,
+    child: std::process::Child,
+    line: &str,
+    forward: bool,
+  ) {
+    self.state.children.push_command(
+      child,
+      line,
+      forward,
+      &self.event_loop.handle(),
+    );
+    self.state.children.watch(&self.event_loop.handle());
+  }
+
   /// How many children ([`Compositor::adopt_child`], IPC's commands) were
   /// not reaped yet.
   pub fn child_count(&self) -> usize {

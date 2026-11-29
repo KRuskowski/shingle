@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use shingle::{Direction, InputDeviceId};
 use shingle_config::Modifiers as ConfigModifiers;
-use shingle_session::launch_command;
+use shingle_session::launch_command_capturing;
 
 use super::{
   Frontend,
@@ -268,16 +268,7 @@ impl Frontend {
       };
       if should_run {
         if let Some(command) = binding.command {
-          match launch_command(
-            &command,
-            &self.compositor.client_environment(),
-            self.discard_command_output,
-          ) {
-            Ok(child) => self.compositor.adopt_child(child),
-            Err(error) => {
-              eprintln!("shingle: runtime command failed: {error}")
-            }
-          }
+          self.run_binding_command(&command);
         } else {
           self.compositor.trigger_runtime_binding(binding.id);
         }
@@ -295,18 +286,31 @@ impl Frontend {
       return false;
     }
     if command.should_run(pressed, repeat, locked) {
-      match launch_command(
-        &command.command,
-        &self.compositor.client_environment(),
-        self.discard_command_output,
-      ) {
-        Ok(child) => self.compositor.adopt_child(child),
-        Err(error) => {
-          eprintln!("shingle: command launch failed: {error}")
-        }
-      }
+      let line = command.command.clone();
+      self.run_binding_command(&line);
     }
     true
+  }
+
+  /// Runs `line`, the command of a binding, through `/bin/sh` with its
+  /// standard error read by the compositor, which logs the exit status
+  /// and the last lines of it when the command fails
+  /// ([`shingle::Compositor::adopt_command`]).
+  pub(super) fn run_binding_command(&mut self, line: &str) {
+    match launch_command_capturing(
+      line,
+      &self.compositor.client_environment(),
+      self.discard_command_output,
+    ) {
+      Ok(child) => {
+        self
+          .compositor
+          .adopt_command(child, line, !self.discard_command_output)
+      }
+      Err(error) => {
+        eprintln!("shingle: cannot run the command `{line}`: {error}")
+      }
+    }
   }
 
   /// Feeds one key from seat keyboard `device` to the shared keyboard
@@ -399,14 +403,7 @@ impl Frontend {
       .map(|command| command.command.clone())
       .collect::<Vec<_>>();
     for command in commands {
-      match launch_command(
-        &command,
-        &self.compositor.client_environment(),
-        self.discard_command_output,
-      ) {
-        Ok(child) => self.compositor.adopt_child(child),
-        Err(error) => eprintln!("shingle: command launch failed: {error}"),
-      }
+      self.run_binding_command(&command);
     }
   }
 
