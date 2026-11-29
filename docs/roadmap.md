@@ -129,6 +129,8 @@ Since `shingle-colour-and-focus-fixes` every configured colour shows the bytes W
 
 Since `shingle-expo-float` (the operator's request of 2026-11-28) Expo draws its cells as Wayfire does, without the white border Shingle had, each a dimmed `background_color` with the output's wallpaper and panels in it, and, as a Shingle extra on by default, the cells float very slightly in 3D while Expo is open, settling flat with the zooms; `[expo] float_enabled` and `float_intensity` (YAML `expo.float`) turn it off or scale it ([Expo's look and float as built](design/wayfire-gaps.md#expos-look-and-float-as-built)). Open: the operator's look at it on the Latitude 5450.
 
+Since `shingle-focus-across` (the operator's request of 2026-11-29), as Shingle extras on by default, simple-tile's focus keys continue onto the neighbouring output when the active one has no tile that way, the move keys carry a tile across, and a slim outline marks the focused window, pulsing briefly on keyboard focus changes and costing no frames at rest ([status.md](status.md#with-real-clients), [design](design/wayfire-gaps.md#focus-across-outputs-as-built)). Open: the operator's look at it on their own monitors and keyboards.
+
 ## 7. Soak tests and measurements
 
 Add long-running nested and native soak tests. Measure CPU, RSS, frame latency and GPU behaviour before making any resource or stability claims.
