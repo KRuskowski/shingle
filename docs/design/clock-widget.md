@@ -1,6 +1,6 @@
 # Clock widget design
 
-Status: built, 2026-11-29, on branch `shingle-clock-widget`; the Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
+Status: built, 2026-11-29, on branch `shingle-clock-widget`; calendar subscriptions (sections 13 and 14) on branch `shingle-clock-feeds`, the same day. The Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
 
 Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and viewporter protocols; `timerfd_create(2)` (`TFD_TIMER_ABSTIME`, `TFD_TIMER_CANCEL_ON_SET`), `inotify(7)`, `tzset(3)`, `strftime(3)`; RFC 5545 (iCalendar); fontdb 0.15 and ab_glyph, already in the tree for resvg and the lock screen; the launcher's shm and fractional-scale code ([launcher.md](launcher.md)); the operator's minimal look (white outlines and text, as the lock screen and the launcher).
 
@@ -20,6 +20,8 @@ Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and view
 | 10 | Config | A `clock_widget:` section and Wayfire's `[shingle-clock]`; off by default, in the sample config too |
 | 11 | Start and restart | Shingle starts it with the session when enabled, restarts it after a crash at most once a minute, and follows reloads; one instance per display |
 | 12 | Testing | Unit tests for dates, layout, iCalendar, timers and the supervisor, and the GPU harness group `clock` |
+| 13 | Subscriptions | Google's and Outlook's ICS links in `calendars.yaml` (mode 0600, never in the main config), fetched over HTTPS on a thread of their own every `refresh_minutes`, cached for offline, dots in each subscription's colour |
+| 14 | Two-way sync | Planned, not built: the widget reads only local files; sync tools (vdirsyncer for Google and CalDAV, a small Microsoft Graph helper with device-code OAuth and the keyring) write a vdir it reads and its click mode writes |
 
 ## 1. Process
 
@@ -92,14 +94,14 @@ The widget sleeps in `poll(2)` on three descriptors: the Wayland connection, a `
 
 ### Decision
 
-The widget reads `clock_widget.calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`, and marks each day of the shown month that an event covers with a dot (crates/shingle-clock/src/ics.rs). The reader follows what calendar programs write for ordinary events: folded lines and escapes; `VEVENT`s and their `DTSTART`, `DTEND`, `DURATION`, `SUMMARY`, `RRULE` and `EXDATE`, skipping `VALARM`s; all-day events (`VALUE=DATE`, end exclusive), UTC times moved to local dates, and times with `TZID` or no zone taken as local wall-clock time; and `RRULE` with `FREQ` `DAILY`, `WEEKLY` (with a plain `BYDAY` list), `MONTHLY` or `YEARLY` and `INTERVAL`, `COUNT` and `UNTIL`, so birthdays and weekly meetings show. A rule with other parts marks its first day only and is logged; so are events it cannot read.
+The widget reads `clock_widget.calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`, and marks each day of the shown month that an event covers with a dot (crates/shingle-clock/src/ics.rs). The reader follows what calendar programs write for ordinary events: folded lines and escapes; `VEVENT`s and their `DTSTART`, `DTEND`, `DURATION`, `RRULE` and `EXDATE`, skipping `VALARM`s; all-day events (`VALUE=DATE`, end exclusive), UTC times moved to local dates, and times without a zone taken as local wall-clock time; and `RRULE` with `FREQ` `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY` and `INTERVAL`, `COUNT` and `UNTIL`, so birthdays and weekly meetings show. A rule with other parts marks its first day only and is logged; so are events it cannot read. Since the subscriptions (section 13) it follows the rest of what Google's and Outlook's exports hold: `TZID`s, `RECURRENCE-ID`, `RDATE`, `STATUS:CANCELLED` and the full `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`.
 
 The file's directory is created and watched with inotify for writes, renames into it (as editors and sync tools save) and removals of the file; a change reads the file again and redraws when the dots changed.
 
 ### Rejected alternatives
 
 - **An iCalendar crate.** The ones in the registry parse everything RFC 5545 allows and still leave recurrence to the caller; a dot per day needs a few hundred lines.
-- **Time zones by `TZID`.** It needs the zone database's rules; an event in another zone that crosses midnight in local time is the only case it changes, and only by a day.
+- **Time zones by `TZID`.** Rejected at first: it needs the zone database's rules, and an event in another zone that crosses midnight in local time is the only case it changes, and only by a day. Reversed for the subscriptions (section 13): every timed event of Google's and Outlook's exports carries a `TZID`, Outlook's in Windows names, and meetings with other continents are exactly the ones that cross midnight.
 
 ## 9. Editing events
 
@@ -136,6 +138,71 @@ Unit tests: dates (leap years, weekdays, ISO weeks, every month's grid for every
 
 The GPU harness group `clock` (tools/gpu_test/clock_checks.py) runs the widget in offscreen Shingle and headless Wayfire; see [status.md](../status.md#clock-widget-1) for its results.
 
+## 13. Subscriptions
+
+The operator asked (2026-11-29) for their Google Calendar and Outlook 365 events in the widget "if at all possible". Both services publish a calendar read-only as an iCalendar file at a secret URL, without OAuth: Google as a calendar's "Secret address in iCal format" (Settings, Integrate calendar), Outlook on the web as Settings, Calendar, Shared calendars, Publish a calendar, ICS link. The widget subscribes to such URLs (crates/shingle-clock/src/feeds.rs and its modules). Either service can turn the feature off: a Google Workspace admin can hide secret addresses, and an organisation can forbid publishing in Exchange Online; then only section 14 helps.
+
+### The subscriptions file
+
+`$XDG_CONFIG_HOME/shingle/calendars.yaml` (crates/shingle-clock/src/feeds/subscriptions.rs):
+
+```yaml
+- name: Personal
+  url: https://calendar.google.com/calendar/ical/.../private-.../basic.ics
+  color: "#4285F4"
+- name: Work
+  url: https://outlook.office365.com/owa/calendar/.../reachcalendar.ics
+  color: [0.0, 0.47, 0.84, 1.0]
+- name: Holidays
+  url: webcal://example.org/holidays.ics
+  enabled: false
+```
+
+A list of `name`, `url`, `color` (optional: `#RRGGBB[AA]`, Wayfire's notation, or `[r, g, b]` or `[r, g, b, a]` in 0 to 1; without it the dots take the text colour, white by default) and `enabled` (optional, true). A mapping with the list under `subscriptions:` reads the same, which leaves room for more keys later. `https://`, `webcal://` and `webcals://` URLs are fetched (webcal as https); `http://` is refused, except to 127.0.0.1, `::1` or `localhost` with `--allow-loopback-http`, which only tests pass. A bad entry is skipped with a line naming it; a broken file says at which line, never what it holds.
+
+The URLs are secrets: anyone with one reads the calendar. So the file is its own, apart from shingle.yaml, which WCM shows (and its screenshots), IPC reports (`wayfire/get-config-option`) and the operator may share. The widget opens it and checks the opened file: it must be a regular file owned by the user with no permission bits for group or others (0600 or 0400). Otherwise it is not read, and the log says why and how to fix it, `run chmod 600 PATH` (or `chown`), without its contents. No URL is ever logged, traced or shown: messages carry the subscription's name and its URL redacted to scheme and host (`https://calendar.google.com/…`), library and server errors are described from their kind and scrubbed of the URLs involved, warnings of the parser name lines rather than event titles, and the cache's files are named by a hash. `Subscription`'s `Debug` redacts too.
+
+### Fetching
+
+A thread of its own (crates/shingle-clock/src/feeds/worker.rs) does everything that can wait: it reads the file, loads the caches, fetches and parses, and hands each new set of calendars to the drawing thread through a channel and a socket that the drawing thread's `poll(2)` watches, so a slow server never delays a minute's frame. It sleeps in `poll(2)` on a real-time timerfd armed for the next fetch with `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET` and an inotify watch on the file's directory. Fetches come:
+
+- right after start, for every subscription (the cached copies show before that, at once);
+- every `clock_widget.refresh_minutes` (default 15, 1 to 1440) after the last success;
+- after a resume from suspend and after the clock is set: the kernel cancels `CANCEL_ON_SET` timers on both (timerfd_resume), the read returns `ECANCELED`, and every subscription is due at once;
+- when the file is written, renamed into place or `chmod`ed (inotify `CLOSE_WRITE`, `MOVED_TO`, `ATTRIB`): new subscriptions are fetched at once, dropped ones disappear;
+- after a failure, with exponential back-off (crates/shingle-clock/src/feeds/schedule.rs): 1, 2, 4 minutes and so on, up to the longer of the refresh interval and an hour, and never sooner than a `Retry-After` (capped at a day). A resume makes a backed-off subscription due at once, which is what a laptop that wakes without a network yet needs: the first try fails, the next a minute later succeeds.
+
+The HTTP client is ureq 3 with rustls, ring and webpki's root certificates, and gzip (crates/shingle-clock/src/feeds/fetch.rs): pure Rust but ring's assembly, no OpenSSL, and the proxy of `HTTPS_PROXY`/`NO_PROXY` applies except to the loopback interface. Each request is a `GET` with `If-None-Match` and `If-Modified-Since` from the cached copy, so an unchanged calendar costs a `304`; a 60 s timeout for the whole request (15 s to connect); a 32 MiB cap on the decompressed body. Redirects are followed by the widget, not by ureq, at most five, each `Location` resolved and checked as the subscription's own URL is, so that no redirect can lead to plain http. A `200` whose body does not start with `BEGIN:VCALENDAR` is an error and keeps the cached copy: a revoked Outlook link answers with a sign-in page. Statuses 401, 403, 404 and 410 say the link may have been revoked or reset.
+
+### The cache
+
+`$XDG_CACHE_HOME/shingle/calendars/` (crates/shingle-clock/src/feeds/cache.rs), mode 0700, holds two files per subscription named by the first 32 hex digits of the SHA-256 of its URL: `<hash>.ics`, the calendar as served (so that a better parser applies to old copies), and `<hash>.json`, its `ETag`, `Last-Modified` and fetch time. Both are mode 0600 and written through a temporary file and a rename. The widget reads them at start, before any fetch, and they stay when the network is down. A subscription taken out of the file loses its files at the next reload; a refused file removes nothing, since the operator is likely just fixing its mode.
+
+### Real exports
+
+Google's export: `X-WR-TIMEZONE`, a `VTIMEZONE` for each zone used with `X-LIC-LOCATION`, `TZID=Europe/Berlin` times, `RRULE`s with `UNTIL` in UTC, `EXDATE;TZID=...`, overrides as further `VEVENT`s with the same `UID` and a `RECURRENCE-ID`, cancelled occurrences as overrides with `STATUS:CANCELLED`, all-day `VALUE=DATE` events, long folded `DESCRIPTION`s and `ATTENDEE`s, `VALARM`s. Outlook's: `TZID:W. Europe Standard Time` and other Windows names (quoted at times), a `VTIMEZONE` per zone with rules from 1601, "Customized Time Zone" for zones it cannot name, `BYDAY=2TU` or `BYDAY=TU;BYSETPOS=2`, `UID`s folded over two lines, `SUMMARY;LANGUAGE=...`, cancelled meetings with `STATUS:CANCELLED`. The reader (section 8, crates/shingle-clock/src/ics.rs) resolves a `TZID` through the system's zoneinfo by IANA name, by Windows name through CLDR's windowsZones table (crates/shingle-clock/src/ics/zone.rs), by the last parts of a path such as `/mozilla.org/.../Europe/Berlin`, and by `X-LIC-LOCATION`; else it follows the `VTIMEZONE`'s `STANDARD` and `DAYLIGHT` rules itself; else it takes the time as local and warns once per zone. jiff reads the zoneinfo (pure Rust, the system's tzdata, no bundled copy). Each occurrence is expanded in its own zone's wall time and moved to local days when the dots are counted, so a 19:00 New York meeting marks the next day in Berlin, before and after either side's change of summer time. Recurrence (crates/shingle-clock/src/ics/rrule.rs) follows `BYDAY` with ordinals, `BYMONTHDAY` (negative from the end), `BYMONTH`, `BYSETPOS` and `WKST` besides `INTERVAL`, `COUNT` and `UNTIL`; `BYWEEKNO`, `BYYEARDAY`, `BYHOUR` and the like and hourly frequencies still mark the first day only. Only the shown month, with a margin of the event's length and two days, is expanded, and a rule without `COUNT` starts at the window rather than at its first period, so Outlook's 1601 time zone rules and ten years of events cost little; the month's dots are kept until the month or a calendar changes. Hand-written fixtures shaped like both exports (crates/shingle-clock/testdata/google.ics, outlook.ics) check the days; no real calendar was used.
+
+### Display
+
+Days with events get the same dot as before (section 5); a subscription's `color` colours its dots. One dot per day: when several calendars have an event on a day, the first in order gives the colour, the calendar file first, then the subscriptions in the file's order. `--trace` reports each drawn dot with its day, place and colour, and the fetch thread's results (`subscriptions` and `feed` lines with the redacted host, the event count, the outcome and the next wait). `--screenshot` shows the cached subscriptions without fetching. No other UI yet.
+
+### Found while building
+
+- The design's own rejection of `TZID`s (section 8) did not survive real exports; see there.
+- A `200` with an HTML body is what a revoked Outlook link returns, so the body is checked before it may replace the cache.
+- The same ETag for different content is not possible in practice but was in a test fake; the worker compares the parsed calendar before it redraws, so a server that changes ETags without changing events costs no frame.
+
+## 14. Two-way sync
+
+### Plan, not built
+
+The subscriptions are read-only; the click mode of section 9 would add and change events. Writing back needs the services' own APIs or CalDAV, with authentication. Two ways:
+
+1. **OAuth in Shingle.** A helper (`shingle-calendar`, say) talks to the Google Calendar API and Microsoft Graph. It signs in with the OAuth 2.0 device authorization grant, which suits a desktop driven over SSH: it shows a short code and a URL, the operator signs in on any device, and no browser redirect to localhost is needed. Refresh tokens go into the user's keyring through the Secret Service API (GNOME Keyring or KWallet over D-Bus), never into a file. It syncs into a local vdir (one `.ics` per event, as vdirsyncer writes) with sync tokens (Google's `syncToken`, Graph's delta queries), and pushes local changes back with ETags for conflicts. Costs: an OAuth client of Shingle's own for each service; Google's calendar scopes are "sensitive", so an unverified app is limited to its test users and its refresh tokens expire after 7 days while it is in testing; Microsoft work tenants often require an admin's consent for `Calendars.ReadWrite`. And two APIs to follow as they change.
+2. **vdirsyncer (or another CalDAV sync) into a local directory.** The widget reads a directory of `.ics` files with the parser it has, and the click mode writes new or changed `.ics` files into it; vdirsyncer, khal's companion, syncs the directory both ways. Google offers CalDAV, which vdirsyncer reaches with its own OAuth flow (`google_calendar` storage; the operator registers the client). Microsoft 365 offers no CalDAV: DavMail, a local gateway, offers CalDAV to Exchange Online with OAuth, and vdirsyncer syncs through it. Shingle stores no tokens and speaks no service API.
+
+**Recommendation:** make the widget read a vdir directory (`$XDG_DATA_HOME/shingle/calendars/NAME/*.ics`, watched with inotify) as the next step, and write to it from the click mode; leave the network to vdirsyncer, with DavMail for Microsoft 365. It is little code in Shingle, keeps every secret out of the widget, works with khal and other tools on the same files, and needs no OAuth client of Shingle's own. Only if DavMail does not work for the operator's tenant would a Graph helper (option 1, Microsoft only) be built, writing the same vdir layout so that the widget does not change. The ICS subscriptions stay for read-only calendars (holidays, shared team calendars).
+
 ## Decisions
 
 1. `shingle-clock` is a client of its own, drawn with tiny-skia and ab_glyph into `wl_shm`.
@@ -150,7 +217,17 @@ The GPU harness group `clock` (tools/gpu_test/clock_checks.py) runs the widget i
 10. `clock_widget:` and `[shingle-clock]`, off by default and in the sample config; the coordinator enables it for the operator.
 11. Started by Shingle when enabled, restarted after a crash at most once a minute, following reloads; one instance per display.
 12. Unit tests and the GPU harness group `clock`.
+13. Calendar subscriptions by ICS URL in `$XDG_CONFIG_HOME/shingle/calendars.yaml` (`name`, `url`, `color`, `enabled`), read only as a regular file of the user's with mode 0600 or stricter, with the chmod advice otherwise; URLs never logged, traced or shown, only their scheme and host; never in the main config, WCM or IPC.
+14. `TZID`s through the system's zoneinfo by IANA, Windows (CLDR's table) and path names, else the file's `VTIMEZONE` rules, else local time with a warning; jiff reads the zoneinfo.
+15. Recurrence with `BYDAY` ordinals, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`; overrides by `RECURRENCE-ID`, `RDATE`, `STATUS:CANCELLED`; only the shown month and a margin expanded.
+16. ureq with rustls and webpki's roots, gzip, conditional requests, redirects followed and checked by the widget, a 60 s timeout and a 32 MiB cap; plain http only to the loopback interface with a test flag.
+17. A fetch thread: right after start, every `refresh_minutes` (15), after a resume or a set clock (`TFD_TIMER_CANCEL_ON_SET`) and on file changes; back-off from a minute, doubling, to the longer of the interval and an hour.
+18. A cache per subscription in `$XDG_CACHE_HOME/shingle/calendars/`, named by the URL's SHA-256, mode 0600 in a 0700 directory, used at start and offline and removed with its subscription.
+19. One dot per day, coloured by the first calendar with an event on it: the calendar file in the text colour, then the subscriptions in their order with their `color`.
+20. Two-way sync later through a vdir the widget reads and writes, synced by vdirsyncer (Google's CalDAV, Microsoft 365 through DavMail); a Microsoft Graph helper with device-code OAuth and the Secret Service keyring only if that fails.
 
 ## As built
 
 As described above. Additions: `--at TIME` runs the clock from a given local time, for tests and screenshots; `--trace` prints one JSON line per surface and frame (what is shown, the size, scale, buffer and the ink rows of the digits and the grid); `--screenshot PATH [--scale F]` draws the widget to a PNG without Wayland. `wl_probe --wallpaper OUTPUT` (crates/shingle/examples/wl_probe.rs) maps a background-layer surface over an output, which the harness uses to see clicks pass through the widget.
+
+Subscriptions as built (`shingle-clock-feeds`): as section 13 describes. Additions: `--allow-loopback-http` for tests; `--trace` prints `subscriptions` and `feed` lines and each drawn dot with its colour. The first reload of the subscriptions file and the cache runs before the fetch thread starts, so that the cached dots are in the first frame; with it on the thread they came a frame later, which the GPU harness group `clock-feeds` (tools/gpu_test/clock_feed_checks.py) caught. Testing adds unit tests of the recurrence rules (RFC 5545's examples among them), the zones (VTIMEZONE rules against zoneinfo, gaps and folds, every Windows name present in the system's zoneinfo), both export fixtures, overrides, cancellations, a ten-year file, the subscriptions file (formats, refusals by mode, owner and type, redaction and scrubbing), the cache (modes, hashed names, pruning), the fetcher (validators, 304, redirects and their checks, errors without URLs, a real ureq request to a server on 127.0.0.1), the back-off, the fetch thread's state with a fake transport and clock, the coloured dots and the drawn colours.

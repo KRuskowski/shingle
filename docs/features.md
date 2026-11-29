@@ -267,9 +267,18 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 
 - **Look.** Fira Mono Bold digits (any monospace font without Fira Mono), `HH:MM` or with `seconds` `HH:MM:SS`, 24 hours or `twelve_hour` with AM or PM; the date in `date_format`; the month with its title, weekday names from `week_start` and optional ISO `week_numbers`; today with a faint fill. White by default, or any `color`; no panel, or `panel: frosted` for a faint dark one. Sharp at fractional scales.
 - **Place.** `anchor` (`center`, an edge or a corner) and `margins` on the `output` named, by default centred on the first output; `size` is the digits' height in logical pixels.
-- **Events.** Days with events in an iCalendar file (`calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`) get a dot; all-day, timed and simply recurring events count, and saving the file updates the dots at once. Editing events from the desktop is designed but not built.
+- **Events.** Days with events in an iCalendar file (`calendar_file`, by default `$XDG_DATA_HOME/shingle/calendar.ics`) get a dot; all-day, timed and recurring events count, in any time zone, with moved and cancelled occurrences, and saving the file updates the dots at once. Editing events from the desktop is designed but not built.
+- **Google and Outlook calendars.** List read-only calendar links in `~/.config/shingle/calendars.yaml` (`chmod 600` it; the widget refuses it otherwise): Google's "Secret address in iCal format" and Outlook's published ICS link, or any `https://` or `webcal://` feed, each with a `name` and an optional dot `color`. They are fetched at start, every `refresh_minutes` (15), after a resume and when the file changes, kept for offline use, and their days get dots in their colours. The links are secrets and never appear in logs, the main config or WCM.
+
+  ```yaml
+  - name: Personal
+    url: https://calendar.google.com/calendar/ical/.../basic.ics
+    color: "#4285F4"
+  - name: Work
+    url: https://outlook.office365.com/owa/calendar/.../calendar.ics
+  ```
 - **Cost.** It draws once a minute (once a second with `seconds`) and when the calendar file changes, and does not run at all in between.
-- **Config.** The `clock_widget:` section, `[shingle-clock]` in a wayfire.ini, or WCM's Clock widget page; a reload restarts the widget with the new options.
+- **Config.** The `clock_widget:` section, `[shingle-clock]` in a wayfire.ini, or WCM's Clock widget page; a reload restarts the widget with the new options. The subscriptions' URLs stay in calendars.yaml.
 
 ## Lock screen
 
