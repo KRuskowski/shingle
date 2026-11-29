@@ -575,6 +575,18 @@ impl Editor {
           self.checkbox("focus_across_outputs")?;
         self.config.focus.highlight.enabled =
           self.checkbox("focus_highlight")?;
+        self.config.focus.highlight.style = self
+          .text("focus_highlight_style")?
+          .parse()
+          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
+        self.config.focus.highlight.pop_scale =
+          self.number("focus_highlight_pop_scale")?;
+        self.config.focus.highlight.pop_tilt =
+          self.number("focus_highlight_pop_tilt")?;
+        self.config.focus.highlight.glow =
+          self.number("focus_highlight_glow")?;
+        self.config.focus.highlight.duration =
+          self.number("focus_highlight_duration")?;
         self.config.focus.highlight.rest_alpha =
           self.number("focus_highlight_rest_alpha")?;
         self.config.focus.highlight.pulse_alpha =
@@ -1023,6 +1035,11 @@ mod tests {
     type_into(&mut editor, "focus_highlight_pulse_ms", "300");
     type_into(&mut editor, "focus_highlight_width", "1");
     type_into(&mut editor, "focus_highlight_color", "1 0.5 0 1");
+    type_into(&mut editor, "focus_highlight_style", "outline");
+    type_into(&mut editor, "focus_highlight_pop_scale", "0.02");
+    type_into(&mut editor, "focus_highlight_pop_tilt", "1");
+    type_into(&mut editor, "focus_highlight_glow", "3");
+    type_into(&mut editor, "focus_highlight_duration", "450");
     assert_eq!(editor.sync_page(), Ok(()));
     let focus = &editor.config.focus;
     assert!(!focus.across_outputs);
@@ -1032,6 +1049,22 @@ mod tests {
     assert_eq!(focus.highlight.pulse_ms, 300);
     assert_eq!(focus.highlight.width, 1);
     assert_eq!(focus.highlight.color, [1.0, 0.5, 0.0, 1.0]);
+    assert_eq!(
+      focus.highlight.style,
+      shingle_config::FocusHighlightStyle::Outline
+    );
+    assert_eq!(focus.highlight.pop_scale, 0.02);
+    assert_eq!(focus.highlight.pop_tilt, 1.0);
+    assert_eq!(focus.highlight.glow, 3);
+    assert_eq!(focus.highlight.duration, 450);
+    type_into(&mut editor, "focus_highlight_style", "spin");
+    assert!(
+      editor
+        .sync_page()
+        .unwrap_err()
+        .contains("focus.highlight.style")
+    );
+    type_into(&mut editor, "focus_highlight_style", "pop");
     type_into(&mut editor, "focus_highlight_width", "0");
     assert!(
       editor

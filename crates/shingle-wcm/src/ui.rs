@@ -600,6 +600,31 @@ pub fn build(model: &UiModel<'_>) -> Widget {
         config.focus.highlight.enabled,
       ),
       text_row(
+        "Focus highlight style (pop or outline)",
+        "focus_highlight_style",
+        config.focus.highlight.style.as_str().into(),
+      ),
+      text_row(
+        "Focus pop growth (fraction)",
+        "focus_highlight_pop_scale",
+        config.focus.highlight.pop_scale.to_string(),
+      ),
+      text_row(
+        "Focus pop tilt (degrees)",
+        "focus_highlight_pop_tilt",
+        config.focus.highlight.pop_tilt.to_string(),
+      ),
+      text_row(
+        "Focus pop glow width",
+        "focus_highlight_glow",
+        config.focus.highlight.glow.to_string(),
+      ),
+      text_row(
+        "Focus pop length (ms)",
+        "focus_highlight_duration",
+        config.focus.highlight.duration.to_string(),
+      ),
+      text_row(
         "Focus outline opacity at rest",
         "focus_highlight_rest_alpha",
         config.focus.highlight.rest_alpha.to_string(),
