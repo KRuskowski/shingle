@@ -554,7 +554,7 @@ impl Fit {
   }
 
   /// A layout point in the canvas.
-  pub fn to_canvas(&self, x: i32, y: i32) -> (f32, f32) {
+  pub fn to_canvas(self, x: i32, y: i32) -> (f32, f32) {
     (
       x as f32 * self.scale + self.offset.0,
       y as f32 * self.scale + self.offset.1,
@@ -562,7 +562,7 @@ impl Fit {
   }
 
   /// A canvas point in the layout.
-  pub fn to_layout(&self, x: f32, y: f32) -> (i32, i32) {
+  pub fn to_layout(self, x: f32, y: f32) -> (i32, i32) {
     (
       ((x - self.offset.0) / self.scale).round() as i32,
       ((y - self.offset.1) / self.scale).round() as i32,
@@ -777,21 +777,23 @@ mod tests {
         height: 720
       }
     );
-    let mut config = ShingleConfig::default();
-    config.outputs = vec![
-      OutputConfig {
-        mode: OutputMode::Explicit {
-          width: 1920,
-          height: 1080,
-          refresh_mhz: 0,
+    let config = ShingleConfig {
+      outputs: vec![
+        OutputConfig {
+          mode: OutputMode::Explicit {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 0,
+          },
+          ..OutputConfig::named("A")
         },
-        ..OutputConfig::named("A")
-      },
-      OutputConfig {
-        position: OutputPosition::Fixed { x: 0, y: 0 },
-        ..OutputConfig::named("B")
-      },
-    ];
+        OutputConfig {
+          position: OutputPosition::Fixed { x: 0, y: 0 },
+          ..OutputConfig::named("B")
+        },
+      ],
+      ..ShingleConfig::default()
+    };
     let monitors = from_config(&config);
     // B is fixed at 0; A, automatic, goes after it.
     assert_eq!((monitors[0].x, monitors[1].x), (1280, 0));

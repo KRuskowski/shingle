@@ -1906,11 +1906,6 @@ pub const SECTIONS: &[Section] = &[
   },
 ];
 
-/// The sections of `page`, in order.
-pub fn sections(page: Page) -> impl Iterator<Item = &'static Section> {
-  SECTIONS.iter().filter(move |section| section.page == page)
-}
-
 /// The setting with `key` and its section.
 pub fn find(key: &str) -> Option<(&'static Section, &'static Setting)> {
   SECTIONS.iter().find_map(|section| {

@@ -12,6 +12,11 @@ gloomy-core.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 shingle-config = { path = "../shingle-config" }
+# Desktop entries for the command picker, found as the launcher finds
+# them.
+shingle-launcher = { path = "../shingle-launcher" }
+# Gloomy's wgpu, for the device its icon textures are made on.
+wgpu = "0.20"
 winit = "0.29"
 
 [lints]

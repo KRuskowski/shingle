@@ -3551,7 +3551,11 @@ dependencies = [
  "anyhow",
  "gloomy-app",
  "gloomy-core",
+ "serde_json",
+ "serde_yaml",
  "shingle-config",
+ "shingle-launcher",
+ "wgpu 0.20.1",
  "winit 0.29.15",
 ]
 

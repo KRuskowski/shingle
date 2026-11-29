@@ -267,7 +267,7 @@ fn binding_at(tree: &Value, key: &str) -> Option<Binding> {
 pub fn inventory(config: &ShingleConfig) -> Vec<Entry> {
   let tree = value::tree(config);
   let mut entries = Vec::new();
-  let mut push =
+  let push =
     |id: String, area: Area, action: String, entries: &mut Vec<Entry>| {
       if let Some(binding) = binding_at(&tree, &id) {
         entries.push(Entry {

@@ -60,13 +60,11 @@ pub fn parse_yaml(text: &str) -> Result<(ShingleConfig, Mapping), String> {
       let known = known_sections();
       let mut unknown = Mapping::new();
       for key in map.keys().cloned().collect::<Vec<_>>() {
-        if !key
+        let known_name = key
           .as_str()
-          .is_some_and(|name| known.iter().any(|k| k == name))
-        {
-          if let Some(section) = map.remove(&key) {
-            unknown.insert(key, section);
-          }
+          .is_some_and(|name| known.iter().any(|k| k == name));
+        if !known_name && let Some(section) = map.remove(&key) {
+          unknown.insert(key, section);
         }
       }
       if unknown.is_empty() {

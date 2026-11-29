@@ -1,1272 +1,1456 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, str::FromStr};
+//! WCM's state and what input does to it, without a window: the window
+//! ([`crate::window`]), the screenshots and the tests all drive it the
+//! same way (docs/design/wcm.md, "Live apply").
+//!
+//! Every change is checked as Shingle checks its file
+//! ([`crate::value`]), written at once ([`Document::save`]) and undoable
+//! ([`History`]); an invalid value stays in its field with the reason
+//! and is never written. After a write WCM asks Shingle over IPC
+//! whether it reloaded the file, and says so in the status line.
 
-use anyhow::Result;
-use gloomy_app::GloomyApp;
-use gloomy_core::{
-  InteractionState, Vec2, Widget, compute_layout,
-  key_chord::{CaptureResult, KeyCapture},
-  render_ui,
-  ui::{find_widget_mut, handle_interactions, handle_keyboard_event, hit_test},
+use std::{
+  collections::BTreeMap,
+  path::PathBuf,
+  time::{Duration, Instant},
 };
-use shingle_config::{Binding, ShingleConfig};
-use winit::{
-  event::{ElementState, KeyEvent, MouseScrollDelta},
-  keyboard::ModifiersState,
+
+use serde_json::json;
+use serde_yaml::Value;
+use shingle_config::{Binding, Modifier, ShingleConfig};
+
+use crate::{
+  document::Document,
+  history::History,
+  hit::{Area, Layout},
+  ipc::Ipc,
+  keys,
+  monitors::{self, Fit, Monitor, Source, Trial},
+  schema::{self, Editor, Page},
+  search::{self, Target},
+  text_edit::{Edit, TextEdit},
+  value,
 };
 
-use crate::ui::{self, Page, UiModel};
+/// How long a jumped-to row stays highlighted.
+const FLASH: Duration = Duration::from_millis(1600);
+/// How often Shingle is asked whether it reloaded.
+const POLL: Duration = Duration::from_millis(150);
+/// How long WCM waits for Shingle to reload a write.
+const RELOAD_WAIT: Duration = Duration::from_secs(3);
+/// How close, in layout pixels, a dragged output snaps.
+const SNAP: i32 = 48;
+/// The margin around the outputs on the Monitors canvas.
+pub const CANVAS_MARGIN: f32 = 28.0;
+/// The title of the window, which the key recorder's inhibition matches.
+pub const TITLE: &str = "Shingle Settings";
+/// The option the key recorder adds its window to.
+const INHIBIT: &str = "shortcuts-inhibit/inhibit_by_default";
 
-pub fn run(
-  config: ShingleConfig,
-  source: PathBuf,
-  destination: PathBuf,
-) -> Result<()> {
-  let editor = Rc::new(RefCell::new(Editor::new(config, source, destination)));
-  let cursor_editor = editor.clone();
-  let mouse_editor = editor.clone();
-  let keyboard_editor = editor.clone();
-  let modifiers_editor = editor.clone();
-  let scroll_editor = editor.clone();
-  let draw_editor = editor;
-
-  GloomyApp::new()
-    .with_title("Shingle Configuration Manager")
-    .with_size(1100, 850)
-    .on_cursor_move(move |window, x, y| {
-      cursor_editor
-        .borrow_mut()
-        .interaction
-        .update_mouse(Vec2::new(x, y));
-      window.window.request_redraw();
-    })
-    .on_mouse_input(move |window, state, _button| {
-      mouse_editor.borrow_mut().mouse_input(state);
-      window.window.request_redraw();
-    })
-    .on_keyboard_input(move |window, event| {
-      keyboard_editor.borrow_mut().keyboard_input(event);
-      window.window.request_redraw();
-    })
-    .on_modifiers_changed(move |_window, modifiers| {
-      modifiers_editor.borrow_mut().modifiers = modifiers.state();
-    })
-    .on_scroll(move |window, delta, _phase| {
-      scroll_editor.borrow_mut().scroll(delta);
-      window.window.request_redraw();
-    })
-    .on_draw(move |window, context| {
-      let mut editor = draw_editor.borrow_mut();
-      let size = window.renderer.size();
-      if let Widget::Container { bounds, .. } = &mut editor.ui {
-        bounds.width = size.x;
-        bounds.height = size.y;
-      }
-      compute_layout(&mut editor.ui, 0.0, 0.0, size.x, size.y);
-      let interaction = editor.interaction.clone();
-      if handle_interactions(&mut editor.ui, &interaction, Vec2::ZERO) {
-        editor.dirty = true;
-        if let Err(error) = editor.sync_page() {
-          editor.status = error;
-        }
-        editor.interaction.set_clicked(None);
-        editor.rebuild();
-        compute_layout(&mut editor.ui, 0.0, 0.0, size.x, size.y);
-      }
-      if let Some(hit) = hit_test(
-        &editor.ui,
-        editor.interaction.mouse_pos,
-        Some(&editor.interaction),
-      ) {
-        editor.interaction.hovered_action = Some(hit.action);
-      } else {
-        editor.interaction.hovered_action = None;
-      }
-      render_ui(
-        &editor.ui,
-        &mut window.renderer,
-        context.device,
-        context.queue,
-        Some(&editor.interaction),
-        None,
-      );
-      editor.interaction.set_clicked(None);
-    })
-    .run()
+/// A key as WCM handles it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Named {
+  /// Esc.
+  Escape,
+  /// Enter.
+  Enter,
+  /// Tab.
+  Tab,
+  /// Backspace.
+  Backspace,
+  /// Delete.
+  Delete,
+  /// Left arrow.
+  Left,
+  /// Right arrow.
+  Right,
+  /// Up arrow.
+  Up,
+  /// Down arrow.
+  Down,
+  /// Home.
+  Home,
+  /// End.
+  End,
+  /// Page up.
+  PageUp,
+  /// Page down.
+  PageDown,
+  /// Anything else; its text, if any, is in [`KeyInput::text`].
+  Other,
 }
 
-struct Editor {
-  config: ShingleConfig,
-  source: PathBuf,
-  destination: PathBuf,
-  page: Page,
-  ui: Widget,
-  interaction: InteractionState,
-  modifiers: ModifiersState,
-  capture: KeyCapture,
-  capture_action: Option<String>,
-  status: String,
-  dirty: bool,
+/// One key press or release.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyInput {
+  /// The evdev code, for the recorder.
+  pub code: Option<u32>,
+  /// What it is.
+  pub named: Named,
+  /// The text it types, if any.
+  pub text: Option<String>,
+  /// Pressed rather than released.
+  pub pressed: bool,
 }
 
-impl Editor {
-  fn new(config: ShingleConfig, source: PathBuf, destination: PathBuf) -> Self {
-    let mut editor = Self {
-      config,
-      source,
-      destination,
-      page: Page::General,
-      ui: Widget::container(),
-      interaction: InteractionState::default(),
-      modifiers: ModifiersState::empty(),
-      capture: KeyCapture::default(),
-      capture_action: None,
-      status: "Ready".to_owned(),
-      dirty: false,
+/// What Shingle made of the last write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reload {
+  /// Asking.
+  Waiting,
+  /// Reloaded it.
+  Applied,
+  /// Refused it with this reason.
+  Failed(String),
+  /// Did not reload within the wait: auto reload is off, or it reads
+  /// another file.
+  NotSeen,
+  /// No IPC: WCM read the file back as Shingle would.
+  Checked(Option<String>),
+}
+
+/// The status line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+  /// Nothing happened yet; says where changes go.
+  Ready,
+  /// A change was written.
+  Saved(Reload),
+  /// Something failed.
+  Error(String),
+  /// Something worth a line.
+  Note(String),
+}
+
+/// A drag in progress.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drag {
+  /// A slider's knob.
+  Slider {
+    /// The setting.
+    key: String,
+    /// Its editor.
+    editor: Editor,
+    /// The track in window coordinates.
+    track: Area,
+  },
+  /// An output on the Monitors canvas.
+  Monitor {
+    /// Which.
+    index: usize,
+    /// The pointer's distance from its corner, in canvas pixels.
+    grab: (f32, f32),
+    /// The canvas mapping when the drag started.
+    fit: Fit,
+    /// The canvas in window coordinates.
+    canvas: Area,
+  },
+}
+
+/// The Monitors page's state.
+#[derive(Clone, Debug)]
+pub struct Monitors {
+  /// The outputs as they are.
+  pub live: Vec<Monitor>,
+  /// The outputs as the user arranged them, not applied yet.
+  pub staged: Vec<Monitor>,
+  /// Where `live` came from.
+  pub source: Source,
+  /// The output whose settings are shown.
+  pub selected: usize,
+  /// An applied layout waiting for "Keep".
+  pub trial: Option<Trial>,
+}
+
+impl Monitors {
+  /// Whether the arrangement differs from the outputs as they are.
+  pub fn changed(&self) -> bool {
+    self.staged != self.live
+  }
+}
+
+/// A desktop application for the command picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppEntry {
+  /// Its name.
+  pub name: String,
+  /// The command that starts it.
+  pub command: String,
+}
+
+/// The command picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picker {
+  /// The command it sets.
+  pub command: usize,
+  /// What was typed to filter.
+  pub query: TextEdit,
+  /// The highlighted application among the matches.
+  pub selected: usize,
+}
+
+/// Waiting for Shingle to reload a write.
+#[derive(Clone, Debug)]
+struct Awaiting {
+  since: Instant,
+  base: u64,
+  polled: Option<Instant>,
+}
+
+/// Everything WCM shows and edits.
+pub struct App {
+  /// The configuration as edited.
+  pub config: ShingleConfig,
+  /// The file.
+  pub document: Document,
+  /// Undo and redo.
+  pub history: History,
+  /// The page shown.
+  pub page: Page,
+  /// The search field.
+  pub search: TextEdit,
+  /// The highlighted search result.
+  pub search_selected: usize,
+  /// The field with the keyboard: `search`, `picker` or `field:KEY`.
+  pub focus: Option<String>,
+  /// The buffer of the focused setting field.
+  pub edit: TextEdit,
+  /// Why the last value typed into a setting was refused, by key.
+  pub errors: BTreeMap<String, String>,
+  /// Refused text kept in its field, by key.
+  pub pending: BTreeMap<String, String>,
+  /// The target under the pointer.
+  pub hover: Option<String>,
+  /// The target the pointer went down on.
+  pub pressed: Option<String>,
+  /// A drag in progress.
+  pub drag: Option<Drag>,
+  /// The setting whose list of choices is open.
+  pub expanded: Option<String>,
+  /// The status line.
+  pub status: Status,
+  /// Shingle's IPC, if it can be reached.
+  pub ipc: Option<Ipc>,
+  /// The file Shingle reads, as it says over IPC.
+  pub shingle_file: Option<PathBuf>,
+  /// The Monitors page.
+  pub monitors: Monitors,
+  /// The binding being recorded.
+  pub recording: Option<String>,
+  /// The held modifiers.
+  pub modifiers: Vec<Modifier>,
+  /// The command picker, when open.
+  pub picker: Option<Picker>,
+  /// The desktop applications, read when the picker first opens.
+  pub apps: Option<Vec<AppEntry>>,
+  /// A row highlighted after a jump, and since when.
+  pub flash: Option<(String, Instant)>,
+  /// How far the content is scrolled.
+  pub scroll: f32,
+  /// A row to scroll to once it is laid out.
+  pub scroll_to: Option<String>,
+  /// The last layout.
+  pub layout: Layout,
+  /// What search searches.
+  pub index: Vec<search::Item>,
+  /// Print JSON lines of what happens, for the GPU harness.
+  pub trace: bool,
+  awaiting: Option<Awaiting>,
+  known_generation: u64,
+  recorder_restore: Option<String>,
+  last_status: String,
+}
+
+/// The editor of `key`: the schema's, or what list items need.
+pub fn editor_for(key: &str) -> Editor {
+  if let Some((_, setting)) = schema::find(key) {
+    return setting.editor;
+  }
+  if key.starts_with("pointer.") || key.ends_with(".binding") {
+    return Editor::Binding;
+  }
+  Editor::Text("")
+}
+
+/// The label of setting `key`, or the key.
+fn label_of(key: &str) -> String {
+  schema::find(key).map_or_else(|| key.to_owned(), |(_, s)| s.label.into())
+}
+
+impl App {
+  /// WCM on `document` holding `config`, asking Shingle at `ipc`.
+  pub fn new(
+    document: Document,
+    config: ShingleConfig,
+    ipc: Option<Ipc>,
+  ) -> Self {
+    let monitors = Monitors {
+      live: Vec::new(),
+      staged: Vec::new(),
+      source: Source::Config,
+      selected: 0,
+      trial: None,
     };
-    editor.rebuild();
-    editor
-  }
-
-  fn rebuild(&mut self) {
-    self.ui = ui::build(&UiModel {
-      config: &self.config,
-      source: &self.source,
-      destination: &self.destination,
-      page: self.page,
-      capture_action: self.capture_action.as_deref(),
-      status: &self.status,
-      dirty: self.dirty,
-    });
-  }
-
-  fn mouse_input(&mut self, state: ElementState) {
-    let hit = hit_test(
-      &self.ui,
-      self.interaction.mouse_pos,
-      Some(&self.interaction),
-    )
-    .map(|hit| hit.action);
-    if state == ElementState::Pressed {
-      self.interaction.set_pressed(true);
-      self.interaction.set_active(hit.clone());
-      self.interaction.set_clicked(hit.clone());
-      self.interaction.focused_id = hit.filter(|action| {
-        matches!(
-          find_widget_mut(&mut self.ui, action),
-          Some(Widget::TextInput { .. })
-        )
-      });
-      return;
+    let mut app = Self {
+      config,
+      document,
+      history: History::default(),
+      page: Page::General,
+      search: TextEdit::default(),
+      search_selected: 0,
+      focus: None,
+      edit: TextEdit::default(),
+      errors: BTreeMap::new(),
+      pending: BTreeMap::new(),
+      hover: None,
+      pressed: None,
+      drag: None,
+      expanded: None,
+      status: Status::Ready,
+      ipc,
+      shingle_file: None,
+      monitors,
+      recording: None,
+      modifiers: Vec::new(),
+      picker: None,
+      apps: None,
+      flash: None,
+      scroll: 0.0,
+      scroll_to: None,
+      layout: Layout::default(),
+      index: Vec::new(),
+      trace: false,
+      awaiting: None,
+      known_generation: 0,
+      recorder_restore: None,
+      last_status: String::new(),
+    };
+    if let Some(ipc) = &app.ipc
+      && let Ok(status) = ipc.config_status()
+    {
+      app.known_generation = status.generation;
+      app.shingle_file = status.path;
     }
-    let active = self.interaction.active_action.take();
-    self.interaction.set_pressed(false);
-    self.interaction.set_clicked(None);
-    if active.is_some() && active == hit {
-      self.handle_action(active.as_deref().unwrap_or_default());
-    }
+    app.reindex();
+    app.load_outputs();
+    app
   }
 
-  fn keyboard_input(&mut self, event: KeyEvent) {
-    if self.capture.is_waiting() {
-      let (result, chord) = self.capture.capture(
-        &event.logical_key,
-        self.modifiers,
-        event.state == ElementState::Pressed,
-      );
-      match result {
-        CaptureResult::Cancelled => {
-          self.capture_action = None;
-          self.status = "Shortcut capture cancelled".to_owned();
-          self.rebuild();
+  /// Search's items: settings, pages and the bindings.
+  fn reindex(&mut self) {
+    let bindings =
+      keys::inventory(&self.config)
+        .into_iter()
+        .map(|entry| search::Item {
+          target: Target::Binding(entry.id.clone()),
+          page: Page::Keys,
+          title: entry.action.clone(),
+          path: format!("Keys › {}", entry.area.title()),
+          key: format!("{} {}", keys::describe(&entry.binding), entry.id),
+          help: String::from(entry.binding.clone()),
+        });
+    self.index = search::index(bindings);
+  }
+
+  /// Reads the outputs: from Shingle with their modes, from Wayfire's
+  /// IPC, or from the config.
+  pub fn load_outputs(&mut self) {
+    let (live, source) = match &self.ipc {
+      Some(ipc) => match ipc.call("shingle/list-outputs", json!(null)) {
+        Ok(reply) => (monitors::from_shingle(&reply), Source::Shingle),
+        Err(_) => match ipc.call("window-rules/list-outputs", json!(null)) {
+          Ok(reply) => (monitors::from_wayfire(&reply), Source::Wayfire),
+          Err(_) => (monitors::from_config(&self.config), Source::Config),
+        },
+      },
+      None => (monitors::from_config(&self.config), Source::Config),
+    };
+    self.set_outputs(live, source);
+  }
+
+  /// Shows `live` as the outputs as they are, dropping the arrangement.
+  pub fn set_outputs(&mut self, live: Vec<Monitor>, source: Source) {
+    self.monitors.staged = live.clone();
+    self.monitors.live = live;
+    self.monitors.source = source;
+    self.monitors.selected = self
+      .monitors
+      .selected
+      .min(self.monitors.live.len().saturating_sub(1));
+  }
+
+  /// The search results for the current query.
+  pub fn results(&self) -> Vec<&search::Item> {
+    search::search(&self.index, &self.search.text)
+  }
+
+  /// The text the status line shows.
+  pub fn status_text(&self) -> String {
+    let destination = self.document.destination.display();
+    match &self.status {
+      Status::Ready if self.document.imported() => format!(
+        "Imported {}; changes are saved to {destination}",
+        self.document.source.display()
+      ),
+      Status::Ready => format!("Changes are saved to {destination} at once"),
+      Status::Saved(reload) => match reload {
+        Reload::Waiting => "Saved".to_owned(),
+        Reload::Applied => "Saved · Shingle reloaded it".to_owned(),
+        Reload::Failed(error) => {
+          format!("Saved · Shingle refused it: {error}")
         }
-        CaptureResult::Captured => {
-          if let Some(chord) = chord {
-            self.capture_binding(chord.to_string());
+        Reload::NotSeen => match &self.shingle_file {
+          Some(path) if !self.writes_shingles_file() => {
+            format!("Saved · Shingle reads {}, not this file", path.display())
           }
-        }
-        CaptureResult::Ignored => {}
-      }
-      return;
-    }
-    if handle_keyboard_event(&mut self.ui, &mut self.interaction, &event) {
-      self.dirty = true;
-      if let Err(error) = self.sync_page() {
-        self.status = error;
-      }
+          _ if !self.config.behavior.auto_reload => {
+            "Saved · auto reload is off; Shingle reads it on reload".into()
+          }
+          _ => "Saved · Shingle has not reloaded it yet".to_owned(),
+        },
+        Reload::Checked(None) => "Saved".to_owned(),
+        Reload::Checked(Some(error)) => format!("Saved, but: {error}"),
+      },
+      Status::Error(error) => error.clone(),
+      Status::Note(note) => note.clone(),
     }
   }
 
-  fn capture_binding(&mut self, text: String) {
-    match Binding::try_from(text) {
-      Ok(binding) => {
-        let action = self.capture_action.take().unwrap_or_default();
-        set_binding(&mut self.config, &action, binding.clone());
-        self.status = format!("{} = {}", action, String::from(binding));
-        self.dirty = true;
+  /// Whether Shingle reads the file WCM writes, as far as known.
+  pub fn writes_shingles_file(&self) -> bool {
+    let canonical = |path: &PathBuf| {
+      std::path::absolute(path).unwrap_or_else(|_| path.clone())
+    };
+    self.shingle_file.as_ref().is_none_or(|path| {
+      canonical(path) == canonical(&self.document.destination)
+    })
+  }
+
+  /// Prints a JSON line for the harness.
+  fn emit(&self, event: serde_json::Value) {
+    if self.trace {
+      println!("{event}");
+    }
+  }
+
+  /// Applies `new` as the configuration: recorded for undo under
+  /// `label` (merging into the last change of `merge`), and written at
+  /// once unless a drag is still going.
+  pub fn apply(
+    &mut self,
+    new: ShingleConfig,
+    label: &str,
+    merge: Option<&str>,
+  ) {
+    if value::tree(&new) == value::tree(&self.config) {
+      return;
+    }
+    let old = std::mem::replace(&mut self.config, new);
+    self.history.record(&old, label, merge);
+    self.reindex();
+    if self.drag.is_none() {
+      self.save();
+    }
+  }
+
+  /// Writes the configuration and starts asking Shingle about it.
+  pub fn save(&mut self) {
+    match self.document.save(&self.config) {
+      Ok(()) => {
+        self.emit(json!({
+          "event": "saved",
+          "path": self.document.destination.display().to_string(),
+        }));
+        if self.ipc.is_some() {
+          self.awaiting = Some(Awaiting {
+            since: Instant::now(),
+            base: self.known_generation,
+            polled: None,
+          });
+          self.status = Status::Saved(Reload::Waiting);
+        } else {
+          self.status =
+            Status::Saved(Reload::Checked(self.document.check_written()));
+        }
+      }
+      Err(error) => self.status = Status::Error(error),
+    }
+  }
+
+  /// Sets setting `key` from typed `text`; on refusal the text and the
+  /// reason stay with the field. Returns whether it was taken.
+  pub fn set_text(&mut self, key: &str, text: &str) -> bool {
+    match value::set_text(&self.config, key, editor_for(key), text) {
+      Ok(new) => {
+        self.errors.remove(key);
+        self.pending.remove(key);
+        self.apply(new, &label_of(key), None);
+        true
       }
       Err(error) => {
-        self.status = format!("{error}; include at least one modifier");
-        self.capture.begin();
+        self.emit(json!({"event": "invalid", "key": key, "error": error}));
+        self.errors.insert(key.to_owned(), error);
+        self.pending.insert(key.to_owned(), text.to_owned());
+        false
       }
     }
-    self.rebuild();
   }
 
-  fn handle_action(&mut self, action: &str) {
-    match action {
-      "save" => self.save(),
-      "reload" => self.reload(),
-      "defaults" => {
-        self.config = ShingleConfig::default();
-        self.capture.cancel();
-        self.capture_action = None;
-        self.dirty = true;
-        self.status = "Defaults loaded; Save YAML to apply them".to_owned();
-        self.rebuild();
+  /// Sets `key` to `value` as a whole YAML value.
+  pub fn set_value(&mut self, key: &str, value: Value, label: &str) -> bool {
+    match value::set(&self.config, key, value) {
+      Ok(new) => {
+        self.errors.remove(key);
+        self.apply(new, label, None);
+        true
+      }
+      Err(error) => {
+        self.errors.insert(key.to_owned(), error.clone());
+        self.status = Status::Error(error);
+        false
+      }
+    }
+  }
+
+  /// What a field of `key` shows when it is not being edited.
+  pub fn shown_text(&self, key: &str) -> String {
+    if let Some(pending) = self.pending.get(key) {
+      return pending.clone();
+    }
+    let current = value::read(&self.config, key).unwrap_or(Value::Null);
+    value::text(&current, editor_for(key))
+  }
+
+  /// Gives field `key` the keyboard, committing any other first.
+  pub fn focus_field(&mut self, key: &str) {
+    let id = format!("field:{key}");
+    if self.focus.as_deref() == Some(id.as_str()) {
+      return;
+    }
+    self.commit_focus();
+    self.edit = TextEdit::new(&self.shown_text(key));
+    self.focus = Some(id);
+    self.emit(json!({"event": "focus", "field": key}));
+  }
+
+  /// Commits the focused setting field and lets go of the keyboard.
+  pub fn commit_focus(&mut self) {
+    let Some(focus) = self.focus.take() else {
+      return;
+    };
+    let Some(key) = focus.strip_prefix("field:") else {
+      if focus == "picker" {
+        self.picker = None;
+      }
+      return;
+    };
+    let text = std::mem::take(&mut self.edit).text;
+    let unchanged =
+      text == self.shown_text(key) && !self.pending.contains_key(key);
+    if !unchanged {
+      self.set_text(key, &text);
+    }
+  }
+
+  /// Lets go of the keyboard without committing.
+  pub fn cancel_focus(&mut self) {
+    if let Some(key) = self
+      .focus
+      .take()
+      .and_then(|focus| focus.strip_prefix("field:").map(str::to_owned))
+    {
+      self.pending.remove(&key);
+      self.errors.remove(&key);
+    }
+    self.edit = TextEdit::default();
+  }
+
+  /// Shows `page`.
+  pub fn show_page(&mut self, page: Page) {
+    self.commit_focus();
+    self.stop_recording(None);
+    if self.page != page {
+      self.scroll = 0.0;
+    }
+    self.page = page;
+    self.expanded = None;
+    if page == Page::Monitors && self.monitors.trial.is_none() {
+      self.load_outputs();
+    }
+    self.emit(json!({"event": "page", "page": page.name()}));
+  }
+
+  /// Goes to a search result.
+  pub fn jump(&mut self, target: &Target) {
+    self.search = TextEdit::default();
+    self.search_selected = 0;
+    self.focus = None;
+    match target {
+      Target::Page(page) => self.show_page(*page),
+      Target::Setting(key) => {
+        if let Some((section, setting)) = schema::find(key) {
+          self.show_page(section.page);
+          self.scroll_to = Some(key.clone());
+          self.flash = Some((key.clone(), Instant::now()));
+          if !matches!(
+            setting.editor,
+            Editor::Switch | Editor::Choice(_) | Editor::Binding
+          ) {
+            self.focus_field(key);
+          }
+        }
+      }
+      Target::Binding(id) => {
+        self.show_page(Page::Keys);
+        self.scroll_to = Some(id.clone());
+        self.flash = Some((id.clone(), Instant::now()));
+      }
+    }
+  }
+
+  /// Undoes the last change.
+  pub fn undo(&mut self) {
+    self.commit_focus();
+    if let Some((config, label)) = self.history.undo(&self.config) {
+      self.config = config;
+      self.errors.clear();
+      self.pending.clear();
+      self.reindex();
+      self.save();
+      self.note_after_save(format!("Undid: {label}"));
+    }
+  }
+
+  /// Redoes the last undone change.
+  pub fn redo(&mut self) {
+    self.commit_focus();
+    if let Some((config, label)) = self.history.redo(&self.config) {
+      self.config = config;
+      self.reindex();
+      self.save();
+      self.note_after_save(format!("Redid: {label}"));
+    }
+  }
+
+  fn note_after_save(&mut self, note: String) {
+    if !matches!(self.status, Status::Error(_)) {
+      self.status = Status::Note(note);
+    }
+  }
+
+  /// Reads the file again, dropping what was not written; undoable.
+  pub fn revert_to_file(&mut self) {
+    self.cancel_focus();
+    match self.document.reread() {
+      Ok(config) => {
+        let old = std::mem::replace(&mut self.config, config);
+        if value::tree(&old) != value::tree(&self.config) {
+          self.history.record(&old, "Revert to file", None);
+        }
+        self.errors.clear();
+        self.pending.clear();
+        self.reindex();
+        self.status = Status::Note(format!(
+          "Read {} again",
+          self.document.destination.display()
+        ));
+      }
+      Err(error) => self.status = Status::Error(error),
+    }
+  }
+
+  /// Resets the settings of section `index` of [`schema::SECTIONS`],
+  /// easing curves included.
+  pub fn reset_section(&mut self, index: usize) {
+    let Some(section) = schema::SECTIONS.get(index) else {
+      return;
+    };
+    let defaults = value::tree(&ShingleConfig::default());
+    let mut config = self.config.clone();
+    for setting in section.settings {
+      let mut keys = vec![setting.key];
+      if let Editor::Duration {
+        easing: Some(easing),
+        ..
+      } = setting.editor
+      {
+        keys.push(easing);
+      }
+      for key in keys {
+        let default =
+          value::get(&defaults, key).cloned().unwrap_or(Value::Null);
+        if let Ok(changed) = value::set(&config, key, default) {
+          config = changed;
+        }
+        self.errors.remove(key);
+        self.pending.remove(key);
+      }
+    }
+    self.apply(config, &format!("Reset {}", section.title), None);
+    self.note_after_save(format!("{} is back to the defaults", section.title));
+  }
+
+  /// What a click on target `action` does.
+  pub fn activate(&mut self, action: &str) {
+    let (verb, argument) = action.split_once(':').unwrap_or((action, ""));
+    match verb {
+      "page" => {
+        if let Some(page) = Page::named(argument) {
+          self.search = TextEdit::default();
+          self.show_page(page);
+        }
+      }
+      "search" => {
+        self.commit_focus();
+        self.focus = Some("search".into());
+      }
+      "result" => {
+        let target = argument.parse::<usize>().ok().and_then(|index| {
+          self.results().get(index).map(|item| item.target.clone())
+        });
+        if let Some(target) = target {
+          self.jump(&target);
+        }
+      }
+      "clear-search" => {
+        self.search = TextEdit::default();
+        self.focus = None;
+      }
+      "undo" => self.undo(),
+      "redo" => self.redo(),
+      "revert" => self.revert_to_file(),
+      "reset" => {
+        if let Ok(index) = argument.parse() {
+          self.commit_focus();
+          self.reset_section(index);
+        }
+      }
+      "field" => self.focus_field(argument),
+      "toggle" => {
+        self.commit_focus();
+        let current = value::read(&self.config, argument)
+          .and_then(|value| value.as_bool())
+          .unwrap_or(false);
+        self.set_value(argument, Value::Bool(!current), &label_of(argument));
+      }
+      "choice" | "swatch" | "easing" => {
+        self.commit_focus();
+        if let Some((key, chosen)) = argument.split_once('=') {
+          self.expanded = None;
+          self.set_text(key, chosen);
+        }
+      }
+      "select" => {
+        self.commit_focus();
+        self.expanded = (self.expanded.as_deref() != Some(argument))
+          .then(|| argument.to_owned());
+      }
+      "optional" => {
+        self.commit_focus();
+        let current =
+          value::read(&self.config, argument).unwrap_or(Value::Null);
+        let next = if current.is_null() {
+          Value::Number(300.into())
+        } else {
+          Value::Null
+        };
+        self.set_value(argument, next, &label_of(argument));
+      }
+      "record" => self.start_recording(argument),
+      "unbind" => {
+        self.commit_focus();
+        self.set_value(argument, Value::String("none".into()), "Unbind");
+      }
+      "add-command" => self.add_command(),
+      "remove-command" => {
+        self.remove_item("commands", argument, "Remove command")
+      }
+      "add-autostart" => {
+        self.push_item("autostart", Value::String(String::new()))
+      }
+      "remove-autostart" => {
+        self.remove_item("autostart", argument, "Remove autostart command")
+      }
+      "add-rule" => self.push_item(
+        "window_rules",
+        Value::String(
+          "on created if app_id is \"example\" then maximize".into(),
+        ),
+      ),
+      "remove-rule" => {
+        self.remove_item("window_rules", argument, "Remove rule")
+      }
+      "pick" => {
+        if let Ok(command) = argument.parse() {
+          self.open_picker(command);
+        }
+      }
+      "app" => {
+        if let Ok(index) = argument.parse::<usize>() {
+          self.choose_app(index);
+        }
+      }
+      "close-picker" => {
+        self.picker = None;
+        self.focus = None;
+      }
+      "monitor" => {
+        if let Ok(index) = argument.parse() {
+          self.monitors.selected = index;
+        }
+      }
+      "mode" | "scale" | "transform" | "vrr" | "enable" => {
+        self.change_monitor(verb, argument)
+      }
+      "apply-monitors" => self.apply_monitors(Instant::now()),
+      "discard-monitors" => {
+        self.monitors.staged = self.monitors.live.clone();
+      }
+      "keep" => self.keep_monitors(),
+      "revert-monitors" => self.revert_monitors(),
+      "reload-outputs" => self.load_outputs(),
+      _ => {}
+    }
+  }
+
+  fn push_item(&mut self, list: &str, item: Value) {
+    self.commit_focus();
+    let mut tree = value::tree(&self.config);
+    let Some(Value::Sequence(items)) = top_level(&mut tree, list) else {
+      return;
+    };
+    let index = items.len();
+    items.push(item);
+    match value::from_tree(tree, &self.config) {
+      Ok(new) => {
+        self.apply(new, "Add", None);
+        let key = match list {
+          "commands" => format!("{list}.{index}.command"),
+          _ => format!("{list}.{index}"),
+        };
+        self.focus_field(&key);
+      }
+      Err(error) => self.status = Status::Error(error),
+    }
+  }
+
+  fn remove_item(&mut self, list: &str, index: &str, label: &str) {
+    self.cancel_focus();
+    let Ok(index) = index.parse::<usize>() else {
+      return;
+    };
+    let mut tree = value::tree(&self.config);
+    if let Some(Value::Sequence(items)) = top_level(&mut tree, list)
+      && index < items.len()
+    {
+      items.remove(index);
+    }
+    match value::from_tree(tree, &self.config) {
+      Ok(new) => {
+        let prefix = format!("{list}.");
+        self.errors.retain(|key, _| !key.starts_with(&prefix));
+        self.pending.retain(|key, _| !key.starts_with(&prefix));
+        self.apply(new, label, None);
+      }
+      Err(error) => self.status = Status::Error(error),
+    }
+  }
+
+  fn add_command(&mut self) {
+    // A free chord, so that the new row is no conflict.
+    let used = keys::inventory(&self.config);
+    let binding = (1..=12)
+      .map(|number| format!("super+ctrl+f{number}"))
+      .find(|text| {
+        let chord = Binding::try_from(text.clone())
+          .ok()
+          .and_then(|binding| keys::chord(&binding));
+        !used
+          .iter()
+          .any(|entry| keys::chord(&entry.binding) == chord)
+      })
+      .unwrap_or_else(|| "none".into());
+    let item = serde_yaml::to_value(json!({
+      "binding": binding,
+      "command": "",
+      "repeatable": false,
+      "on_release": false,
+      "always": false,
+    }))
+    .unwrap_or(Value::Null);
+    self.push_item("commands", item);
+  }
+
+  /// Opens the picker that sets command `command` to an application's.
+  pub fn open_picker(&mut self, command: usize) {
+    self.commit_focus();
+    if self.apps.is_none() {
+      self.apps = Some(desktop_apps());
+    }
+    self.picker = Some(Picker {
+      command,
+      query: TextEdit::default(),
+      selected: 0,
+    });
+    self.focus = Some("picker".into());
+  }
+
+  /// The applications matching the picker's query.
+  pub fn picked(&self) -> Vec<&AppEntry> {
+    let query = self
+      .picker
+      .as_ref()
+      .map(|picker| picker.query.text.to_lowercase())
+      .unwrap_or_default();
+    self
+      .apps
+      .iter()
+      .flatten()
+      .filter(|app| {
+        query.split_whitespace().all(|word| {
+          app.name.to_lowercase().contains(word)
+            || app.command.to_lowercase().contains(word)
+        })
+      })
+      .collect()
+  }
+
+  fn choose_app(&mut self, index: usize) {
+    let command = self.picked().get(index).map(|app| app.command.clone());
+    let Some(picker) = self.picker.take() else {
+      return;
+    };
+    self.focus = None;
+    if let Some(command) = command {
+      self.set_text(&format!("commands.{}.command", picker.command), &command);
+    }
+  }
+
+  /// Starts recording binding `id`: the next chord pressed in the window
+  /// becomes it. Shingle is asked to pass every chord to the window
+  /// meanwhile, its own bindings too.
+  pub fn start_recording(&mut self, id: &str) {
+    self.commit_focus();
+    self.recording = Some(id.to_owned());
+    self.emit(json!({"event": "recording", "id": id}));
+    let Some(ipc) = &self.ipc else {
+      return;
+    };
+    let previous = ipc
+      .call("wayfire/get-config-option", json!({"option": INHIBIT}))
+      .ok()
+      .and_then(|reply| reply.get("value")?.as_str().map(str::to_owned));
+    let Some(previous) = previous else {
+      return;
+    };
+    let mine = format!("title is \"{TITLE}\"");
+    let combined = match previous.trim() {
+      "" | "none" => mine,
+      _ => format!("({previous}) | {mine}"),
+    };
+    if ipc
+      .call("wayfire/set-config-options", json!({INHIBIT: combined}))
+      .is_ok()
+    {
+      self.recorder_restore = Some(previous);
+    }
+  }
+
+  /// Ends recording, setting the binding to `binding` when given.
+  pub fn stop_recording(&mut self, binding: Option<Binding>) {
+    let Some(id) = self.recording.take() else {
+      return;
+    };
+    if let (Some(ipc), Some(previous)) =
+      (&self.ipc, self.recorder_restore.take())
+    {
+      let _ =
+        ipc.call("wayfire/set-config-options", json!({INHIBIT: previous}));
+    }
+    if let Some(binding) = binding {
+      let text = String::from(binding.clone());
+      if self.set_value(&id, Value::String(text), "Binding") {
+        let entries = keys::inventory(&self.config);
+        let others = keys::conflicts_of(&entries, &id);
+        let note = match others.first() {
+          Some(other) => format!(
+            "{} is also bound to: {}",
+            keys::describe(&binding),
+            other.action
+          ),
+          None => format!("Bound to {}", keys::describe(&binding)),
+        };
+        self.note_after_save(note);
+      }
+    }
+    self.emit(json!({"event": "recorded", "id": id}));
+  }
+
+  fn change_monitor(&mut self, verb: &str, argument: &str) {
+    // Segmented controls name their choice `=VALUE`.
+    let argument = argument.trim_start_matches('=');
+    let index = self.monitors.selected;
+    let Some(monitor) = self.monitors.staged.get_mut(index) else {
+      return;
+    };
+    match verb {
+      "mode" => {
+        if let Some(mode) = argument
+          .parse::<usize>()
+          .ok()
+          .and_then(|index| monitor.modes.get(index))
+        {
+          monitor.mode = *mode;
+        }
+        self.expanded = None;
+      }
+      "scale" => {
+        if let Ok(scale) = argument.parse::<f64>()
+          && scale > 0.0
+        {
+          monitor.scale = scale;
+        }
+      }
+      "transform" => monitor.transform = argument.to_owned(),
+      "vrr" => monitor.vrr = !monitor.vrr,
+      "enable" => monitor.enabled = !monitor.enabled,
+      _ => {}
+    }
+  }
+
+  /// Writes the arranged outputs and starts the keep-or-revert trial.
+  pub fn apply_monitors(&mut self, now: Instant) {
+    let previous = self.config.clone();
+    let new =
+      monitors::write(&self.config, &self.monitors.staged, &self.monitors.live);
+    if let Err(error) = new.validate() {
+      self.status = Status::Error(value::clean(&error.to_string()));
+      return;
+    }
+    self.apply(new, "Monitors", None);
+    self.monitors.trial = Some(Trial::new(previous, now));
+    self.emit(json!({"event": "trial"}));
+  }
+
+  /// Keeps an applied layout.
+  pub fn keep_monitors(&mut self) {
+    if self.monitors.trial.take().is_some() {
+      self.load_outputs();
+      self.status = Status::Note("Kept the new layout".into());
+    }
+  }
+
+  /// Puts the outputs back as they were before the trial.
+  pub fn revert_monitors(&mut self) {
+    if let Some(trial) = self.monitors.trial.take() {
+      self.apply(trial.previous, "Revert monitors", None);
+      self.monitors.staged = self.monitors.live.clone();
+      self.note_after_save("Put the outputs back".into());
+    }
+  }
+
+  /// Time passing: asks Shingle about the last write, reverts a trial
+  /// that ran out and ends a highlight.
+  pub fn tick(&mut self, now: Instant) {
+    let due = self.awaiting.as_ref().is_some_and(|awaiting| {
+      awaiting
+        .polled
+        .is_none_or(|polled| now.duration_since(polled) >= POLL)
+    });
+    if due && let Some(awaiting) = self.awaiting.clone() {
+      self.poll_reload(awaiting, now);
+    }
+    if self
+      .monitors
+      .trial
+      .as_ref()
+      .is_some_and(|trial| now >= trial.deadline)
+    {
+      self.revert_monitors();
+    }
+    if self
+      .flash
+      .as_ref()
+      .is_some_and(|(_, since)| now.duration_since(*since) > FLASH)
+    {
+      self.flash = None;
+    }
+    let text = self.status_text();
+    if text != self.last_status {
+      self.emit(json!({"event": "status", "text": text}));
+      self.last_status = text;
+    }
+  }
+
+  fn poll_reload(&mut self, awaiting: Awaiting, now: Instant) {
+    let status = self.ipc.as_ref().map(Ipc::config_status);
+    match status {
+      Some(Ok(status)) if status.generation > awaiting.base => {
+        self.known_generation = status.generation;
+        if status.path.is_some() {
+          self.shingle_file = status.path;
+        }
+        self.awaiting = None;
+        self.status = Status::Saved(match status.error {
+          Some(error) => Reload::Failed(error),
+          None => Reload::Applied,
+        });
+        if self.monitors.trial.is_some() {
+          let staged = self.monitors.staged.clone();
+          self.load_outputs();
+          self.monitors.staged = staged;
+        }
+      }
+      Some(Ok(_)) if now.duration_since(awaiting.since) < RELOAD_WAIT => {
+        self.awaiting = Some(Awaiting {
+          polled: Some(now),
+          ..awaiting
+        });
+      }
+      Some(Ok(_)) => {
+        self.awaiting = None;
+        self.status = Status::Saved(Reload::NotSeen);
       }
       _ => {
-        if let Some(page) = action.strip_prefix("page:") {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          self.page = match page {
-            "general" => Page::General,
-            "tiling" => Page::Tiling,
-            "keys" => Page::Keybindings,
-            "commands" => Page::Commands,
-            "rules" => Page::WindowRules,
-            "input" => Page::Input,
-            "idle" => Page::IdleSession,
-            "launcher" => Page::Launcher,
-            "screenshot" => Page::Screenshot,
-            "power" => Page::Power,
-            "clock" => Page::Clock,
-            _ => return,
-          };
-          self.capture.cancel();
-          self.capture_action = None;
-          self.rebuild();
-        } else if let Some(action) = action.strip_prefix("capture:") {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          self.capture.begin();
-          self.capture_action = Some(action.to_owned());
-          self.status = "Waiting for a shortcut".to_owned();
-          self.rebuild();
-        } else if action == "command_add" {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          self.config.commands.push(shingle_config::CommandBinding {
-            binding: Binding::new(
-              "n",
-              vec![
-                shingle_config::Modifier::Super,
-                shingle_config::Modifier::Control,
-              ],
-            ),
-            command: String::new(),
-            repeatable: false,
-            on_release: false,
-            always: false,
-          });
-          self.dirty = true;
-          self.rebuild();
-        } else if let Some(index) = action.strip_prefix("command_remove:") {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          if let Ok(index) = index.parse::<usize>()
-            && index < self.config.commands.len()
-          {
-            self.config.commands.remove(index);
-            self.dirty = true;
-          }
-          self.rebuild();
-        } else if action == "autostart_add" {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          self.config.autostart.push(String::new());
-          self.dirty = true;
-          self.rebuild();
-        } else if let Some(index) = action.strip_prefix("autostart_remove:") {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          if let Ok(index) = index.parse::<usize>()
-            && index < self.config.autostart.len()
-          {
-            self.config.autostart.remove(index);
-            self.dirty = true;
-          }
-          self.rebuild();
-        } else if action == "rule_add" {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          self.config.window_rules.push(
-            "on created if app_id is \"application\" then maximize"
-              .to_owned()
-              .try_into()
-              .expect("the built-in rule template is valid"),
-          );
-          self.dirty = true;
-          self.rebuild();
-        } else if let Some(index) = action.strip_prefix("rule_remove:") {
-          if let Err(error) = self.sync_page() {
-            self.status = error;
-            self.rebuild();
-            return;
-          }
-          if let Ok(index) = index.parse::<usize>()
-            && index < self.config.window_rules.len()
-          {
-            self.config.window_rules.remove(index);
-            self.dirty = true;
-          }
-          self.rebuild();
-        }
+        self.awaiting = None;
+        self.status =
+          Status::Saved(Reload::Checked(self.document.check_written()));
       }
     }
   }
 
-  fn save(&mut self) {
-    match self.sync_page().and_then(|()| {
-      self
-        .config
-        .save_yaml(&self.destination)
-        .map_err(|error| error.to_string())
-    }) {
-      Ok(()) => {
-        self.dirty = false;
-        self.status = format!("Saved {}", self.destination.display());
-      }
-      Err(error) => self.status = error,
+  /// A new layout: scrolls to a row waiting for it. Returns whether the
+  /// scroll changed.
+  pub fn laid_out(&mut self, layout: Layout) -> bool {
+    self.layout = layout;
+    let before = self.scroll;
+    if let Some(key) = self.scroll_to.take()
+      && let Some((_, area)) =
+        self.layout.rows.iter().find(|(row, _)| *row == key)
+    {
+      self.scroll = area.y - 24.0;
     }
-    self.rebuild();
+    self.scroll = self.scroll.clamp(0.0, self.layout.max_scroll());
+    self.scroll != before
   }
 
-  fn reload(&mut self) {
-    match ShingleConfig::load_with_warnings(Some(&self.source)) {
-      Ok((config, warnings)) => {
-        self.config = config;
-        self.capture.cancel();
-        self.capture_action = None;
-        self.dirty = false;
-        self.status = format!("Loaded {}", self.source.display());
-        if !warnings.is_empty() {
-          self.status += &format!(
-            " with {} warnings; run shingle-wcm --check to list them",
-            warnings.len()
-          );
-        }
+  /// The pointer moved to (`x`, `y`).
+  pub fn pointer_moved(&mut self, x: f32, y: f32) {
+    self.hover = self.layout.hit(x, y).map(|hit| hit.action.clone());
+    match self.drag.clone() {
+      Some(Drag::Slider { key, editor, track }) => {
+        self.slide(&key, editor, &track, x);
       }
-      Err(error) => self.status = error.to_string(),
-    }
-    self.rebuild();
-  }
-
-  fn scroll(&mut self, delta: MouseScrollDelta) {
-    let y = match delta {
-      MouseScrollDelta::LineDelta(_, y) => y * 40.0,
-      MouseScrollDelta::PixelDelta(position) => position.y as f32,
-    };
-    self.interaction.handle_scroll("content", Vec2::new(0.0, y));
-    let max_scroll = match find_widget_mut(&mut self.ui, "content") {
-      Some(Widget::Container {
-        bounds,
-        padding,
-        children,
-        ..
+      Some(Drag::Monitor {
+        index,
+        grab,
+        fit,
+        canvas,
       }) => {
-        children
-          .iter()
-          .map(|child| {
-            let bounds = child.bounds();
-            bounds.y + bounds.height
-          })
-          .fold(0.0_f32, f32::max)
-          + *padding
-          - bounds.height
-      }
-      _ => 0.0,
-    }
-    .max(0.0);
-    if let Some(offset) = self.interaction.scroll_offsets.get_mut("content") {
-      *offset = Vec2::new(0.0, offset.y.clamp(0.0, max_scroll));
-    }
-  }
-
-  fn sync_page(&mut self) -> std::result::Result<(), String> {
-    match self.page {
-      Page::General => {
-        self.config.output.width = self.number("output_width")?;
-        self.config.output.height = self.number("output_height")?;
-        self.config.output.x = self.number("output_x")?;
-        self.config.output.y = self.number("output_y")?;
-        self.config.output.scale = self.number("output_scale")?;
-        self.config.output.transform = self.text("output_transform")?;
-        self.config.background_color =
-          shingle_config::parse_color(&self.text("background_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.behavior.auto_reload = self.checkbox("auto_reload")?;
-        self.config.behavior.config_reload_delay =
-          self.number("config_reload_delay")?;
-        self.config.behavior.all_dialogs_modal =
-          self.checkbox("all_dialogs_modal")?;
-        self.config.behavior.discard_command_output =
-          self.checkbox("discard_command_output")?;
-        self.config.behavior.keep_last_toplevel_activated =
-          self.checkbox("keep_last_toplevel_activated")?;
-        self.config.behavior.max_buffer_size =
-          self.number("max_buffer_size")?;
-        self.config.behavior.preferred_decoration_mode =
-          self.text("preferred_decoration_mode")?;
-        self.config.behavior.force_preferred_decoration_mode =
-          self.checkbox("force_preferred_decoration_mode")?;
-        self.config.behavior.focus_main_surface_instead_of_popup =
-          self.checkbox("focus_main_surface_instead_of_popup")?;
-        self.config.behavior.disable_primary_selection =
-          self.checkbox("disable_primary_selection")?;
-        self.config.xwayland.mode = self
-          .text("xwayland_mode")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        self.config.xwayland.startup_script =
-          self.text("xwayland_startup_script")?;
-        self.config.security_context.privileged_protocols =
-          self.text("security_privileged_protocols")?;
-        self.config.placement.mode = self.text("placement_mode")?;
-        self.config.zoom.modifier = self.text("zoom_modifier")?;
-        self.config.zoom.speed = self.number("zoom_speed")?;
-        self.config.zoom.smoothing_ms = self.number("zoom_smoothing_ms")?;
-        self.config.zoom.interpolation = self.text("zoom_interpolation")?;
-        self.config.alpha.modifier = self.text("alpha_modifier")?;
-        self.config.alpha.min_value = self.number("alpha_min_value")?;
-        self.config.fast_switcher.inactive_alpha =
-          self.number("fast_switcher_inactive_alpha")?;
-        self.config.scale.duration_ms = self.number("scale_duration_ms")?;
-        self.config.scale.include_minimized =
-          self.checkbox("scale_include_minimized")?;
-        self.config.scale.close_on_new_view =
-          self.checkbox("scale_close_on_new_view")?;
-        self.config.scale.minimized_alpha =
-          self.number("scale_minimized_alpha")?;
-        self.config.scale.title_overlay = self.text("scale_title_overlay")?;
-        self.config.scale.title_font_size =
-          self.number("scale_title_font_size")?;
-        self.config.scale.title_position = self.text("scale_title_position")?;
-        self.config.scale.title_bg_color =
-          shingle_config::parse_color(&self.text("scale_title_bg_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.scale.title_text_color =
-          shingle_config::parse_color(&self.text("scale_title_text_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.scale_title_filter.font_size =
-          self.number("scale_filter_font_size")?;
-        self.config.scale_title_filter.case_sensitive =
-          self.checkbox("scale_filter_case_sensitive")?;
-        self.config.scale_title_filter.overlay =
-          self.checkbox("scale_filter_overlay")?;
-        self.config.scale_title_filter.bg_color =
-          shingle_config::parse_color(&self.text("scale_filter_bg_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.scale_title_filter.text_color =
-          shingle_config::parse_color(&self.text("scale_filter_text_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.scale.middle_click_close =
-          self.checkbox("scale_middle_click_close")?;
-        self.config.expo.background =
-          shingle_config::parse_color(&self.text("expo_background")?)
-            .map_err(|error| error.to_string())?;
-        self.config.expo.duration_ms = self.number("expo_duration_ms")?;
-        self.config.expo.transition_length_ms =
-          self.number("expo_transition_length_ms")?;
-        self.config.expo.offset = self.number("expo_offset")?;
-        self.config.expo.keyboard_interaction =
-          self.checkbox("expo_keyboard_interaction")?;
-        self.config.expo.inactive_brightness =
-          self.number("expo_inactive_brightness")?;
-        self.config.expo.float.enabled = self.checkbox("expo_float_enabled")?;
-        self.config.expo.float.intensity =
-          self.number("expo_float_intensity")?;
-        self.config.expo.workspace_bindings = self
-          .text("expo_workspace_bindings")?
-          .split(',')
-          .filter(|entry| !entry.trim().is_empty())
-          .map(|entry| {
-            let (workspace, binding) =
-              entry.trim().split_once('=').ok_or_else(|| {
-                "Expo bindings need workspace=binding".to_owned()
-              })?;
-            Ok(shingle_config::ExpoWorkspaceBinding {
-              workspace: workspace
-                .trim()
-                .parse()
-                .map_err(|_| "invalid Expo workspace number".to_owned())?,
-              binding: parse_binding(binding.trim())?,
-            })
-          })
-          .collect::<Result<Vec<_>, String>>()?;
-        self.config.animate.enabled_for = self
-          .text("animation_enabled_for")?
-          .try_into()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        self.config.animate.open_animation = self.text("open_animation")?;
-        self.config.animate.close_animation = self.text("close_animation")?;
-        self.config.animate.minimize_animation =
-          self.text("minimize_animation")?;
-        self.config.animate.duration_ms =
-          self.number("open_animation_duration")?;
-        self.config.effects.invert_preserve_hue =
-          self.checkbox("invert_preserve_hue")?;
-        self.config.effects.wrot_reset_radius =
-          self.number("wrot_reset_radius")?;
-        self.config.focus.buttons = self
-          .text("focus_buttons")?
-          .split(',')
-          .filter(|value| !value.trim().is_empty())
-          .map(|value| parse_binding(value.trim()))
-          .collect::<Result<Vec<_>, _>>()?;
-        self.config.focus.button_with_modifiers =
-          self.checkbox("focus_button_with_modifiers")?;
-        self.config.focus.buttons_passthrough =
-          self.checkbox("focus_buttons_passthrough")?;
-        self.config.activation.check_surface =
-          self.checkbox("activation_check_surface")?;
-        self.config.activation.only_last_request =
-          self.checkbox("activation_only_last_request")?;
-        self.config.activation.timeout_seconds =
-          self.number("activation_timeout")?;
-        self.config.workspaces.width = self.number("workspace_width")?;
-        self.config.workspaces.height = self.number("workspace_height")?;
-        self.config.workspaces.wraparound =
-          self.text("workspace_wraparound")?;
-        self.config.vswitch.duration_ms = self.number("vswitch_duration_ms")?;
-        self.config.vswitch.gap = self.number("vswitch_gap")?;
-        self.config.vswitch.background =
-          shingle_config::parse_color(&self.text("vswitch_background")?)
-            .map_err(|error| error.to_string())?;
-      }
-      Page::Tiling => {
-        self.config.tiling.tile_by_default = self
-          .text("tile_by_default")?
-          .try_into()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        self.config.tiling.keep_fullscreen_on_adjacent =
-          self.checkbox("keep_fullscreen_on_adjacent")?;
-        self.config.focus.across_outputs =
-          self.checkbox("focus_across_outputs")?;
-        self.config.focus.highlight.enabled =
-          self.checkbox("focus_highlight")?;
-        self.config.focus.highlight.style = self
-          .text("focus_highlight_style")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        self.config.focus.highlight.pop_scale =
-          self.number("focus_highlight_pop_scale")?;
-        self.config.focus.highlight.pop_tilt =
-          self.number("focus_highlight_pop_tilt")?;
-        self.config.focus.highlight.glow =
-          self.number("focus_highlight_glow")?;
-        self.config.focus.highlight.duration =
-          self.number("focus_highlight_duration")?;
-        self.config.focus.highlight.rest_alpha =
-          self.number("focus_highlight_rest_alpha")?;
-        self.config.focus.highlight.pulse_alpha =
-          self.number("focus_highlight_pulse_alpha")?;
-        self.config.focus.highlight.pulse_ms =
-          self.number("focus_highlight_pulse_ms")?;
-        self.config.focus.highlight.width =
-          self.number("focus_highlight_width")?;
-        self.config.focus.highlight.color =
-          shingle_config::parse_color(&self.text("focus_highlight_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.tiling.minimum_extent = self.number("minimum_extent")?;
-        self.config.grid.enable_snap = self.checkbox("enable_snap")?;
-        self.config.grid.snap_threshold = self.number("snap_threshold")?;
-        self.config.grid.quarter_snap_threshold =
-          self.number("quarter_snap_threshold")?;
-        self.config.grid.enable_snap_off = self.checkbox("enable_snap_off")?;
-        self.config.grid.snap_off_threshold =
-          self.number("snap_off_threshold")?;
-        self.config.grid.workspace_switch_after =
-          self.number("workspace_switch_after")?;
-        self.config.grid.join_views = self.checkbox("join_views")?;
-        self.config.extra_gestures.move_fingers =
-          self.number("gesture_move_fingers")?;
-        self.config.extra_gestures.move_delay =
-          self.number("gesture_move_delay")?;
-        self.config.extra_gestures.close_fingers =
-          self.number("gesture_close_fingers")?;
-        self.config.tiling.gaps.top = self.number("gap_top")?;
-        self.config.tiling.gaps.right = self.number("gap_right")?;
-        self.config.tiling.gaps.bottom = self.number("gap_bottom")?;
-        self.config.tiling.gaps.left = self.number("gap_left")?;
-        self.config.tiling.gaps.inner = self.number("gap_inner")?;
-        self.config.tiling.animation_duration =
-          self.number("animation_duration")?;
-        self.config.tiling.preview_base_color =
-          shingle_config::parse_color(&self.text("preview_base_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.tiling.preview_border_color =
-          shingle_config::parse_color(&self.text("preview_border_color")?)
-            .map_err(|error| error.to_string())?;
-        self.config.tiling.preview_border_width =
-          self.number("preview_border_width")?;
-        self.config.resize.min_width = self.number("resize_min_width")?;
-        self.config.resize.min_height = self.number("resize_min_height")?;
-        self.config.resize.corner_threshold =
-          self.number("resize_corner_threshold")?;
-      }
-      Page::Keybindings => {
-        self.config.pointer.move_button =
-          parse_binding(&self.text("pointer_move")?)?;
-        self.config.pointer.resize_button =
-          parse_binding(&self.text("pointer_resize")?)?;
-        self.config.pointer.resize_preserve_aspect_button =
-          parse_binding(&self.text("pointer_resize_preserve_aspect")?)?;
-        self.config.pointer.wrot_activate =
-          parse_binding(&self.text("pointer_wrot_activate")?)?;
-        self.config.shortcuts.inhibit_by_default = self
-          .text("shortcuts_inhibit_by_default")?
-          .try_into()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        self.config.shortcuts.ignore_views = self
-          .text("shortcuts_ignore_views")?
-          .try_into()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-      }
-      Page::Commands => {
-        for index in 0..self.config.commands.len() {
-          self.config.commands[index].binding =
-            parse_binding(&self.text(&format!("command_binding_{index}"))?)?;
-          self.config.commands[index].command =
-            self.text(&format!("command_value_{index}"))?;
-          self.config.commands[index].repeatable =
-            self.checkbox(&format!("command_repeatable_{index}"))?;
-          self.config.commands[index].on_release =
-            self.checkbox(&format!("command_on_release_{index}"))?;
-          self.config.commands[index].always =
-            self.checkbox(&format!("command_always_{index}"))?;
-        }
-        for index in 0..self.config.autostart.len() {
-          self.config.autostart[index] =
-            self.text(&format!("autostart_value_{index}"))?;
+        let (layout_x, layout_y) =
+          fit.to_layout(x - canvas.x - grab.0, y - canvas.y - grab.1);
+        let (snapped_x, snapped_y) = monitors::snap(
+          &self.monitors.staged,
+          index,
+          layout_x,
+          layout_y,
+          SNAP,
+        );
+        if let Some(monitor) = self.monitors.staged.get_mut(index) {
+          monitor.x = snapped_x;
+          monitor.y = snapped_y;
         }
       }
-      Page::WindowRules => {
-        let mut rules = Vec::with_capacity(self.config.window_rules.len());
-        for index in 0..self.config.window_rules.len() {
-          rules.push(
-            self
-              .text(&format!("rule_value_{index}"))?
-              .try_into()
-              .map_err(|error: shingle_config::ConfigError| {
-                error.to_string()
-              })?,
-          );
-        }
-        self.config.window_rules = rules;
-      }
-      Page::Input => {
-        self.config.input.rules = self.text("input_rules")?;
-        self.config.input.xkb_file = self.text("input_xkb_file")?;
-        self.config.input.model = self.text("input_model")?;
-        self.config.input.layout = self.text("input_layout")?;
-        self.config.input.variant = self.text("input_variant")?;
-        self.config.input.options = self.text("input_options")?;
-        self.config.input.repeat_rate = self.number("input_repeat_rate")?;
-        self.config.input.repeat_delay = self.number("input_repeat_delay")?;
-        self.config.input.numlock_default =
-          self.checkbox("input_numlock_default")?;
-        self.config.input.capslock_default =
-          self.checkbox("input_capslock_default")?;
-        self.config.input.mouse_scroll_speed =
-          self.number("input_mouse_scroll_speed")?;
-        self.config.input.mouse_natural_scroll =
-          self.checkbox("input_mouse_natural_scroll")?;
-        self.config.input.left_handed_mode =
-          self.checkbox("input_left_handed_mode")?;
-        self.config.input.middle_emulation =
-          self.checkbox("input_middle_emulation")?;
-        self.config.input.cursor_theme = self.text("input_cursor_theme")?;
-        self.config.input.cursor_size = self.number("input_cursor_size")?;
-        self.config.input.enable_text_input_v3 =
-          self.checkbox("enable_text_input_v3")?;
-        self.config.input.enable_text_input_v1 =
-          self.checkbox("enable_text_input_v1")?;
-      }
-      Page::IdleSession => {
-        self.config.idle.idle_seconds = self.optional_number("idle_seconds")?;
-        self.config.idle.dpms_seconds = self.optional_number("dpms_seconds")?;
-        self.config.idle.lock_seconds = self.optional_number("lock_seconds")?;
-        self.config.idle.disable_on_fullscreen =
-          self.checkbox("disable_on_fullscreen")?;
-        self.config.idle.disable_initially =
-          self.checkbox("disable_initially")?;
-        self.config.session.restore = self.checkbox("restore_session")?;
-        let path = self.text("session_path")?;
-        self.config.session.path =
-          (!path.is_empty()).then_some(PathBuf::from(path));
-      }
-      Page::Launcher => {
-        let mut colors = self.config.launcher.colors.clone();
-        let width = self.number("launcher_width")?;
-        let height = self.number("launcher_height")?;
-        let font_size = self.number("launcher_font_size")?;
-        let icon_theme = self.text("launcher_icon_theme")?;
-        let renderer = self
-          .text("launcher_renderer")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        let terminal = self.text("launcher_terminal")?;
-        let style = self
-          .text("launcher_style")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        let blur = self.checkbox("launcher_blur")?;
-        for (id, _, _) in ui::launcher_colors(&colors.clone()) {
-          let value = shingle_config::parse_color(
-            &self.text(&format!("launcher_color_{id}"))?,
-          )
-          .map_err(|error| error.to_string())?;
-          *launcher_color(&mut colors, id) = value;
-        }
-        let launcher = &mut self.config.launcher;
-        launcher.width = width;
-        launcher.height = height;
-        launcher.font_size = font_size;
-        launcher.icon_theme = icon_theme;
-        launcher.renderer = renderer;
-        launcher.terminal = terminal;
-        launcher.style = style;
-        launcher.blur = blur;
-        launcher.colors = colors;
-      }
-      Page::Screenshot => {
-        let directory = self.text("screenshot_directory")?;
-        let action = self
-          .text("screenshot_action")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        let tool = self
-          .text("screenshot_tool")?
-          .parse()
-          .map_err(|error: shingle_config::ConfigError| error.to_string())?;
-        let width = self.number("screenshot_width")?;
-        let dim = self.number("screenshot_dim")?;
-        let colors = self
-          .text("screenshot_colors")?
-          .split(';')
-          .map(str::trim)
-          .filter(|colour| !colour.is_empty())
-          .map(|colour| {
-            shingle_config::parse_color(colour)
-              .map_err(|error| error.to_string())
-          })
-          .collect::<std::result::Result<Vec<_>, _>>()?;
-        let screenshot = &mut self.config.screenshot;
-        screenshot.directory = directory;
-        screenshot.action = action;
-        screenshot.tool = tool;
-        screenshot.width = width;
-        screenshot.dim = dim;
-        screenshot.colors = colors;
-      }
-      Page::Power => {
-        let confirm_seconds = self.number("power_confirm_seconds")?;
-        let mut power = self.config.power.clone();
-        power.confirm_seconds = confirm_seconds;
-        for action in shingle_config::PowerAction::ALL {
-          let name = action.as_str();
-          let settings = power.action_mut(action);
-          settings.label = self.text(&format!("power_{name}_label"))?;
-          settings.command = self.text(&format!("power_{name}_command"))?;
-          settings.hidden = self.checkbox(&format!("power_{name}_hidden"))?;
-        }
-        self.config.power = power;
-      }
-      Page::Clock => {
-        let parse_error =
-          |error: shingle_config::ConfigError| error.to_string();
-        let margins: Vec<i32> = self
-          .text("clock_margins")?
-          .split_whitespace()
-          .map(|margin| {
-            margin
-              .parse()
-              .map_err(|error| format!("invalid margin {margin:?}: {error}"))
-          })
-          .collect::<std::result::Result<_, _>>()?;
-        let [top, right, bottom, left] = margins[..] else {
-          return Err("clock_widget.margins takes four numbers".into());
-        };
-        let mut clock = self.config.clock_widget.clone();
-        clock.enabled = self.checkbox("clock_enabled")?;
-        clock.mode = self.text("clock_mode")?.parse().map_err(parse_error)?;
-        clock.background =
-          shingle_config::parse_color(&self.text("clock_background")?)
-            .map_err(parse_error)?;
-        clock.output = self.text("clock_output")?;
-        clock.anchor =
-          self.text("clock_anchor")?.parse().map_err(parse_error)?;
-        clock.margins = shingle_config::ClockMargins {
-          top,
-          right,
-          bottom,
-          left,
-        };
-        clock.size = self.number("clock_size")?;
-        let scale = self.text("clock_clock_scale")?;
-        clock.clock_scale = if scale.is_empty() {
-          None
-        } else {
-          Some(scale.parse().map_err(|_| {
-            format!("clock_widget.clock_scale: not a number: {scale:?}")
-          })?)
-        };
-        clock.show_date = self.checkbox("clock_show_date")?;
-        clock.font = self.text("clock_font")?;
-        clock.weight = self.number("clock_weight")?;
-        clock.color = shingle_config::parse_color(&self.text("clock_color")?)
-          .map_err(parse_error)?;
-        clock.twelve_hour = self.checkbox("clock_twelve_hour")?;
-        clock.seconds = self.checkbox("clock_seconds")?;
-        clock.date_format = self.text("clock_date_format")?;
-        clock.week_start = self
-          .text("clock_week_start")?
-          .parse()
-          .map_err(parse_error)?;
-        clock.week_numbers = self.checkbox("clock_week_numbers")?;
-        let calendar = self.text("clock_calendar_file")?;
-        clock.calendar_file =
-          (!calendar.is_empty()).then_some(PathBuf::from(calendar));
-        clock.panel = self.text("clock_panel")?.parse().map_err(parse_error)?;
-        clock.refresh_minutes = self.number("clock_refresh_minutes")?;
-        self.config.clock_widget = clock;
-      }
-    }
-    self.config.validate().map_err(|error| error.to_string())
-  }
-
-  fn text(&mut self, id: &str) -> std::result::Result<String, String> {
-    match find_widget_mut(&mut self.ui, id) {
-      Some(Widget::TextInput { value, .. }) => Ok(value.trim().to_owned()),
-      _ => Err(format!("configuration field {id} is unavailable")),
+      None => {}
     }
   }
 
-  fn checkbox(&mut self, id: &str) -> std::result::Result<bool, String> {
-    match find_widget_mut(&mut self.ui, id) {
-      Some(Widget::Checkbox { checked, .. }) => Ok(*checked),
-      _ => Err(format!("configuration field {id} is unavailable")),
+  fn slide(&mut self, key: &str, editor: Editor, track: &Area, x: f32) {
+    let (min, max, step) = match editor {
+      Editor::Slider { min, max, step, .. } => (min, max, step),
+      Editor::Duration { max, .. } => {
+        (0.0, max, if max > 2000.0 { 50.0 } else { 10.0 })
+      }
+      Editor::OptionalSeconds { max } => (0.0, max, 10.0),
+      _ => return,
+    };
+    let fraction = ((x - track.x) / track.width.max(1.0)).clamp(0.0, 1.0);
+    let raw = min + f64::from(fraction) * (max - min);
+    let stepped = ((raw - min) / step).round() * step + min;
+    let shown = value::format_number(stepped.clamp(min, max));
+    if let Ok(new) = value::set_text(&self.config, key, editor, &shown) {
+      self.errors.remove(key);
+      self.pending.remove(key);
+      self.apply(new, &label_of(key), Some(key));
     }
   }
 
-  fn number<T>(&mut self, id: &str) -> std::result::Result<T, String>
-  where
-    T: FromStr,
-    T::Err: std::fmt::Display,
-  {
-    self
-      .text(id)?
-      .parse()
-      .map_err(|error| format!("invalid value for {id}: {error}"))
+  /// A button went down at (`x`, `y`).
+  pub fn pointer_pressed(&mut self, x: f32, y: f32) {
+    let hit = self.layout.hit(x, y).cloned();
+    self.pressed = hit.as_ref().map(|hit| hit.action.clone());
+    let Some(hit) = hit else {
+      self.commit_focus();
+      self.expanded = None;
+      return;
+    };
+    match self.focus.clone() {
+      Some(focus) if focus == "search" => {
+        if hit.action != "search" && !hit.action.starts_with("result:") {
+          self.focus = None;
+        }
+      }
+      Some(focus) if focus.starts_with("field:") && focus != hit.action => {
+        self.commit_focus();
+      }
+      _ => {}
+    }
+    if let Some(key) = hit.action.strip_prefix("slider:") {
+      let key = key.to_owned();
+      let editor = editor_for(&key);
+      self.drag = Some(Drag::Slider {
+        key: key.clone(),
+        editor,
+        track: hit.area,
+      });
+      self.slide(&key, editor, &hit.area, x);
+    } else if let Some(index) = hit.action.strip_prefix("monitor:")
+      && let Ok(index) = index.parse::<usize>()
+    {
+      self.monitors.selected = index;
+      let canvas = self.layout.find("canvas").map(|hit| hit.area);
+      if let (Some(canvas), Some(monitor)) =
+        (canvas, self.monitors.staged.get(index))
+      {
+        let fit = Fit::new(
+          &self.monitors.staged,
+          canvas.width,
+          canvas.height,
+          CANVAS_MARGIN,
+        );
+        let (corner_x, corner_y) = fit.to_canvas(monitor.x, monitor.y);
+        self.drag = Some(Drag::Monitor {
+          index,
+          grab: (x - canvas.x - corner_x, y - canvas.y - corner_y),
+          fit,
+          canvas,
+        });
+      }
+    }
   }
 
-  fn optional_number<T>(
-    &mut self,
-    id: &str,
-  ) -> std::result::Result<Option<T>, String>
-  where
-    T: FromStr,
-    T::Err: std::fmt::Display,
-  {
-    let text = self.text(id)?;
-    if text.is_empty() {
-      Ok(None)
-    } else {
-      text
-        .parse()
-        .map(Some)
-        .map_err(|error| format!("invalid value for {id}: {error}"))
+  /// The button came up at (`x`, `y`).
+  pub fn pointer_released(&mut self, x: f32, y: f32) {
+    let pressed = self.pressed.take();
+    if let Some(drag) = self.drag.take() {
+      if matches!(drag, Drag::Slider { .. }) {
+        self.history.seal();
+        self.save();
+      }
+      return;
+    }
+    let hit = self.layout.hit(x, y).map(|hit| hit.action.clone());
+    if let (Some(pressed), Some(hit)) = (pressed, hit)
+      && pressed == hit
+    {
+      self.activate(&hit);
+    }
+  }
+
+  /// The wheel scrolled the content by `dy` pixels; up is positive.
+  pub fn scrolled(&mut self, dy: f32) {
+    self.scroll = (self.scroll - dy).clamp(0.0, self.layout.max_scroll());
+  }
+
+  /// A key went down or up.
+  pub fn key(&mut self, input: &KeyInput) {
+    if !input.pressed {
+      return;
+    }
+    let control = self.modifiers.contains(&Modifier::Control);
+    if self.recording.is_some() {
+      self.recording_key(input);
+      return;
+    }
+    if self.monitors.trial.is_some() {
+      match input.named {
+        Named::Enter => self.keep_monitors(),
+        Named::Escape => self.revert_monitors(),
+        _ => {}
+      }
+      return;
+    }
+    if self.picker.is_some() {
+      self.picker_key(input);
+      return;
+    }
+    match self.focus.clone().as_deref() {
+      Some("search") => self.search_key(input, control),
+      Some(field) if field.starts_with("field:") => match input.named {
+        Named::Escape => self.cancel_focus(),
+        Named::Enter | Named::Tab => self.commit_focus(),
+        _ => {
+          if let Some(edit) = edit_of(input, control) {
+            self.edit.apply(edit);
+          }
+        }
+      },
+      _ => self.global_key(input, control),
+    }
+  }
+
+  fn recording_key(&mut self, input: &KeyInput) {
+    match input.named {
+      Named::Escape => {
+        self.stop_recording(None);
+        self.status = Status::Note("Recording cancelled".into());
+      }
+      Named::Backspace if self.modifiers.is_empty() => {
+        self.stop_recording(Some(Binding::disabled()));
+      }
+      _ => {
+        if let Some(binding) = input
+          .code
+          .and_then(|code| keys::recorded(code, &self.modifiers))
+        {
+          self.stop_recording(Some(binding));
+        }
+      }
+    }
+  }
+
+  fn search_key(&mut self, input: &KeyInput, control: bool) {
+    let count = self.results().len();
+    match input.named {
+      Named::Escape => {
+        self.search = TextEdit::default();
+        self.focus = None;
+      }
+      Named::Enter => {
+        let target = self
+          .results()
+          .get(self.search_selected)
+          .map(|item| item.target.clone());
+        if let Some(target) = target {
+          self.jump(&target);
+        }
+      }
+      Named::Down if count > 0 => {
+        self.search_selected = (self.search_selected + 1).min(count - 1);
+      }
+      Named::Up => {
+        self.search_selected = self.search_selected.saturating_sub(1)
+      }
+      _ => {
+        if let Some(edit) = edit_of(input, control)
+          && self.search.apply(edit)
+        {
+          self.search_selected = 0;
+          self.scroll = 0.0;
+        }
+      }
+    }
+  }
+
+  fn picker_key(&mut self, input: &KeyInput) {
+    let count = self.picked().len();
+    let Some(picker) = &mut self.picker else {
+      return;
+    };
+    match input.named {
+      Named::Escape => {
+        self.picker = None;
+        self.focus = None;
+      }
+      Named::Enter => {
+        let selected = picker.selected;
+        self.choose_app(selected);
+      }
+      Named::Down if count > 0 => {
+        picker.selected = (picker.selected + 1).min(count - 1)
+      }
+      Named::Up => picker.selected = picker.selected.saturating_sub(1),
+      _ => {
+        if let Some(edit) = edit_of(input, false)
+          && picker.query.apply(edit)
+        {
+          picker.selected = 0;
+        }
+      }
+    }
+  }
+
+  fn global_key(&mut self, input: &KeyInput, control: bool) {
+    let shift = self.modifiers.contains(&Modifier::Shift);
+    let letter = input.text.as_deref().map(str::to_lowercase);
+    match (control, letter.as_deref(), input.named) {
+      (true, Some("f"), _) => self.focus = Some("search".into()),
+      (true, Some("z"), _) if shift => self.redo(),
+      (true, Some("z"), _) => self.undo(),
+      (true, Some("y"), _) => self.redo(),
+      (_, _, Named::Escape) => self.expanded = None,
+      (_, _, Named::PageDown) => {
+        self.scrolled(-self.layout.viewport.height * 0.8)
+      }
+      (_, _, Named::PageUp) => self.scrolled(self.layout.viewport.height * 0.8),
+      (_, _, Named::Down) => self.scrolled(-48.0),
+      (_, _, Named::Up) => self.scrolled(48.0),
+      (false, Some(text), Named::Other)
+        if !text.trim().is_empty()
+          && !self.modifiers.contains(&Modifier::Super)
+          && !self.modifiers.contains(&Modifier::Alt) =>
+      {
+        // Typing anywhere searches; `/` only opens the field.
+        self.focus = Some("search".into());
+        if text != "/" {
+          let typed = input.text.clone().unwrap_or_default();
+          self.search.apply(Edit::Insert(typed));
+        }
+      }
+      _ => {}
     }
   }
 }
 
-/// The colour of `colors` that the Launcher page's field `id` edits.
-fn launcher_color<'a>(
-  colors: &'a mut shingle_config::LauncherColors,
-  id: &str,
-) -> &'a mut [f64; 4] {
-  match id {
-    "backdrop" => &mut colors.backdrop,
-    "panel" => &mut colors.panel,
-    "field" => &mut colors.field,
-    "text" => &mut colors.text,
-    "dim_text" => &mut colors.dim_text,
-    "accent" => &mut colors.accent,
-    _ => &mut colors.selection,
+/// The top-level list `key` of `tree`, for changing it.
+fn top_level<'a>(tree: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+  match tree {
+    Value::Mapping(map) => map.get_mut(key),
+    _ => None,
   }
 }
 
-fn parse_binding(text: &str) -> std::result::Result<Binding, String> {
-  Binding::try_from(text.to_owned()).map_err(|error| error.to_string())
+/// What a key does in a text field.
+fn edit_of(input: &KeyInput, control: bool) -> Option<Edit> {
+  Some(match input.named {
+    Named::Backspace if control => Edit::DeleteWord,
+    Named::Backspace => Edit::Backspace,
+    Named::Delete => Edit::Delete,
+    Named::Left => Edit::Left,
+    Named::Right => Edit::Right,
+    Named::Home => Edit::Home,
+    Named::End => Edit::End,
+    _ if control => match input.text.as_deref() {
+      Some("a" | "A") => Edit::SelectAll,
+      _ => return None,
+    },
+    _ => Edit::Insert(input.text.clone()?),
+  })
 }
 
-fn set_binding(config: &mut ShingleConfig, action: &str, binding: Binding) {
-  let keys = &mut config.keybindings;
-  if let Some(index) = action.strip_prefix("close_alternative:") {
-    keys.close_alternatives[index.parse::<usize>().unwrap()] = binding;
-    return;
-  }
-  if let Some(index) = action.strip_prefix("workspace_switch:") {
-    keys.workspace_switch[index.parse::<usize>().unwrap()] = binding;
-    return;
-  }
-  if let Some(index) = action.strip_prefix("workspace_move:") {
-    keys.workspace_move[index.parse::<usize>().unwrap()] = binding;
-    return;
-  }
-  match action {
-    "workspace_next" => keys.workspace_next = binding,
-    "workspace_previous" => keys.workspace_previous = binding,
-    "workspace_up" => keys.workspace_up = binding,
-    "workspace_down" => keys.workspace_down = binding,
-    "workspace_move_next" => keys.workspace_move_next = binding,
-    "workspace_move_up" => keys.workspace_move_up = binding,
-    "workspace_move_down" => keys.workspace_move_down = binding,
-    "workspace_move_previous" => keys.workspace_move_previous = binding,
-    "workspace_send_next" => keys.workspace_send_next = binding,
-    "workspace_send_previous" => keys.workspace_send_previous = binding,
-    "workspace_send_up" => keys.workspace_send_up = binding,
-    "workspace_send_down" => keys.workspace_send_down = binding,
-    "workspace_last" => keys.workspace_last = binding,
-    "workspace_move_last" => keys.workspace_move_last = binding,
-    "workspace_send_last" => keys.workspace_send_last = binding,
-    "focus_left" => keys.focus_left = binding,
-    "focus_right" => keys.focus_right = binding,
-    "focus_up" => keys.focus_up = binding,
-    "focus_down" => keys.focus_down = binding,
-    "focus_next" => keys.focus_next = binding,
-    "focus_previous" => keys.focus_previous = binding,
-    "toggle_fullscreen" => keys.toggle_fullscreen = binding,
-    "toggle_sticky" => keys.toggle_sticky = binding,
-    "scale_toggle" => keys.scale_toggle = binding,
-    "scale_toggle_all" => keys.scale_toggle_all = binding,
-    "expo_toggle" => keys.expo_toggle = binding,
-    "expo_toggle" => keys.expo_toggle = binding,
-    "fast_switcher_next" => keys.fast_switcher_next = binding,
-    "fast_switcher_previous" => keys.fast_switcher_previous = binding,
-    "invert_toggle" => keys.invert_toggle = binding,
-    "wrot_reset_one" => keys.wrot_reset_one = binding,
-    "wrot_reset" => keys.wrot_reset = binding,
-    "always_on_top" => keys.always_on_top = binding,
-    "always_on_bottom" => keys.always_on_bottom = binding,
-    "minimize" => keys.minimize = binding,
-    "bring_to_front" => keys.bring_to_front = binding,
-    "send_to_back" => keys.send_to_back = binding,
-    "show_desktop" => keys.show_desktop = binding,
-    "toggle_maximized" => keys.toggle_maximized = binding,
-    "toggle_tiling" => keys.toggle_tiling = binding,
-    "move_left" => keys.move_left = binding,
-    "move_right" => keys.move_right = binding,
-    "move_up" => keys.move_up = binding,
-    "move_down" => keys.move_down = binding,
-    "resize_left" => keys.resize_left = binding,
-    "resize_right" => keys.resize_right = binding,
-    "resize_up" => keys.resize_up = binding,
-    "resize_down" => keys.resize_down = binding,
-    "idle_toggle" => keys.idle_toggle = binding,
-    "break_grab" => keys.break_grab = binding,
-    "lock" => keys.lock = binding,
-    "close" => keys.close = binding,
-    "reload" => keys.reload = binding,
-    "quit" => keys.quit = binding,
-    "toggle_menu" => keys.toggle_menu = binding,
-    "grid_slot_top_left" => keys.grid_slot_top_left = vec![binding],
-    "grid_slot_top" => keys.grid_slot_top = vec![binding],
-    "grid_slot_top_right" => keys.grid_slot_top_right = vec![binding],
-    "grid_slot_left" => keys.grid_slot_left = vec![binding],
-    "grid_slot_center" => keys.grid_slot_center = vec![binding],
-    "grid_slot_right" => keys.grid_slot_right = vec![binding],
-    "grid_slot_bottom_left" => keys.grid_slot_bottom_left = vec![binding],
-    "grid_slot_bottom" => keys.grid_slot_bottom = vec![binding],
-    "grid_slot_bottom_right" => keys.grid_slot_bottom_right = vec![binding],
-    "grid_restore" => keys.grid_restore = vec![binding],
-    _ => {}
-  }
+/// The desktop applications, as the launcher finds them.
+fn desktop_apps() -> Vec<AppEntry> {
+  use shingle_launcher::index::{EntryKind, SearchPaths, scan};
+  let paths = SearchPaths::from_env(|name| std::env::var_os(name));
+  scan(&paths)
+    .entries
+    .into_iter()
+    .filter(|entry| entry.kind == EntryKind::Application)
+    .map(|entry| AppEntry {
+      name: entry.name,
+      command: entry.command,
+    })
+    .collect()
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  /// Sets the text input `id` of the editor's page to `value`.
-  fn type_into(editor: &mut Editor, id: &str, value: &str) {
-    match find_widget_mut(&mut editor.ui, id) {
-      Some(Widget::TextInput { value: field, .. }) => *field = value.into(),
-      _ => panic!("no text input {id}"),
-    }
-  }
-
-  #[test]
-  fn the_tiling_page_edits_focus_across_outputs_and_the_highlight() {
-    let mut editor = Editor::new(
-      ShingleConfig::default(),
-      "in.yaml".into(),
-      "out.yaml".into(),
-    );
-    editor.handle_action("page:tiling");
-    assert_eq!(editor.page, Page::Tiling);
-    for id in ["focus_across_outputs", "focus_highlight"] {
-      match find_widget_mut(&mut editor.ui, id) {
-        Some(Widget::Checkbox { checked, .. }) => {
-          assert!(*checked, "{id} is on by default");
-          *checked = false;
-        }
-        _ => panic!("no checkbox {id}"),
-      }
-    }
-    type_into(&mut editor, "focus_highlight_rest_alpha", "0.2");
-    type_into(&mut editor, "focus_highlight_pulse_alpha", "0.8");
-    type_into(&mut editor, "focus_highlight_pulse_ms", "300");
-    type_into(&mut editor, "focus_highlight_width", "1");
-    type_into(&mut editor, "focus_highlight_color", "1 0.5 0 1");
-    type_into(&mut editor, "focus_highlight_style", "outline");
-    type_into(&mut editor, "focus_highlight_pop_scale", "0.02");
-    type_into(&mut editor, "focus_highlight_pop_tilt", "1");
-    type_into(&mut editor, "focus_highlight_glow", "3");
-    type_into(&mut editor, "focus_highlight_duration", "450");
-    assert_eq!(editor.sync_page(), Ok(()));
-    let focus = &editor.config.focus;
-    assert!(!focus.across_outputs);
-    assert!(!focus.highlight.enabled);
-    assert_eq!(focus.highlight.rest_alpha, 0.2);
-    assert_eq!(focus.highlight.pulse_alpha, 0.8);
-    assert_eq!(focus.highlight.pulse_ms, 300);
-    assert_eq!(focus.highlight.width, 1);
-    assert_eq!(focus.highlight.color, [1.0, 0.5, 0.0, 1.0]);
-    assert_eq!(
-      focus.highlight.style,
-      shingle_config::FocusHighlightStyle::Outline
-    );
-    assert_eq!(focus.highlight.pop_scale, 0.02);
-    assert_eq!(focus.highlight.pop_tilt, 1.0);
-    assert_eq!(focus.highlight.glow, 3);
-    assert_eq!(focus.highlight.duration, 450);
-    type_into(&mut editor, "focus_highlight_style", "spin");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("focus.highlight.style")
-    );
-    type_into(&mut editor, "focus_highlight_style", "pop");
-    type_into(&mut editor, "focus_highlight_width", "0");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("focus.highlight.width")
-    );
-  }
-
-  #[test]
-  fn the_power_page_edits_the_power_section() {
-    let mut editor = Editor::new(
-      ShingleConfig::default(),
-      "in.yaml".into(),
-      "out.yaml".into(),
-    );
-    editor.handle_action("page:power");
-    assert_eq!(editor.page, Page::Power);
-    type_into(&mut editor, "power_confirm_seconds", "6");
-    type_into(&mut editor, "power_restart_label", " Reboot ");
-    type_into(&mut editor, "power_lock_command", "swaylock -f");
-    match find_widget_mut(&mut editor.ui, "power_suspend_hidden") {
-      Some(Widget::Checkbox { checked, .. }) => *checked = true,
-      _ => panic!("no hidden checkbox"),
-    }
-    assert_eq!(editor.sync_page(), Ok(()));
-    let power = &editor.config.power;
-    assert_eq!(power.confirm_seconds, 6.0);
-    assert_eq!(power.restart.label, "Reboot");
-    assert_eq!(power.lock.command, "swaylock -f");
-    assert!(power.suspend.hidden);
-    assert!(!power.shutdown.hidden);
-    type_into(&mut editor, "power_confirm_seconds", "0");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("power.confirm_seconds")
-    );
-  }
-
-  #[test]
-  fn the_screenshot_page_edits_the_screenshot_section() {
-    let mut editor = Editor::new(
-      ShingleConfig::default(),
-      "in.yaml".into(),
-      "out.yaml".into(),
-    );
-    editor.handle_action("page:screenshot");
-    assert_eq!(editor.page, Page::Screenshot);
-    type_into(&mut editor, "screenshot_directory", " ~/Shots ");
-    type_into(&mut editor, "screenshot_action", "save");
-    type_into(&mut editor, "screenshot_tool", "pen");
-    type_into(&mut editor, "screenshot_width", "6");
-    type_into(&mut editor, "screenshot_dim", "0.3");
-    type_into(&mut editor, "screenshot_colors", "#ff0000; 0 0 1 1;");
-    assert_eq!(editor.sync_page(), Ok(()));
-    let screenshot = &editor.config.screenshot;
-    assert_eq!(screenshot.directory, "~/Shots");
-    assert_eq!(screenshot.action, shingle_config::ScreenshotAction::Save);
-    assert_eq!(screenshot.tool, shingle_config::ScreenshotTool::Pen);
-    assert_eq!(screenshot.width, 6.0);
-    assert_eq!(screenshot.dim, 0.3);
-    assert_eq!(
-      screenshot.colors,
-      [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]
-    );
-    type_into(&mut editor, "screenshot_tool", "lasso");
-    assert!(editor.sync_page().is_err());
-    type_into(&mut editor, "screenshot_tool", "box");
-    type_into(&mut editor, "screenshot_colors", "");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("screenshot.colors")
-    );
-  }
-
-  #[test]
-  fn the_clock_page_edits_the_clock_widget_section() {
-    let mut editor = Editor::new(
-      ShingleConfig::default(),
-      "in.yaml".into(),
-      "out.yaml".into(),
-    );
-    editor.handle_action("page:clock");
-    assert_eq!(editor.page, Page::Clock);
-    match find_widget_mut(&mut editor.ui, "clock_enabled") {
-      Some(Widget::Checkbox { checked, .. }) => *checked = true,
-      _ => panic!("no enabled checkbox"),
-    }
-    type_into(&mut editor, "clock_anchor", "top-right");
-    type_into(&mut editor, "clock_margins", "40 60 0 0");
-    type_into(&mut editor, "clock_size", "96");
-    type_into(&mut editor, "clock_color", "#B5E853");
-    type_into(&mut editor, "clock_week_start", "sunday");
-    type_into(&mut editor, "clock_calendar_file", "/tmp/c.ics");
-    type_into(&mut editor, "clock_panel", "frosted");
-    type_into(&mut editor, "clock_refresh_minutes", "30");
-    type_into(&mut editor, "clock_mode", "window");
-    type_into(&mut editor, "clock_clock_scale", "0.3");
-    type_into(&mut editor, "clock_background", "#222222");
-    assert_eq!(editor.sync_page(), Ok(()));
-    let clock = &editor.config.clock_widget;
-    assert_eq!(clock.refresh_minutes, 30);
-    assert_eq!(clock.mode, shingle_config::ClockMode::Window);
-    assert_eq!(clock.clock_scale, Some(0.3));
-    assert!(!clock.show_date);
-    assert!((clock.background[0] - 34.0 / 255.0).abs() < 1e-9);
-    assert!(clock.enabled);
-    assert_eq!(clock.anchor, shingle_config::ClockAnchor::TopRight);
-    assert_eq!(clock.margins.top, 40);
-    assert_eq!(clock.margins.right, 60);
-    assert_eq!(clock.size, 96.0);
-    assert_eq!(clock.color[3], 1.0);
-    assert_eq!(clock.week_start, shingle_config::WeekStart::Sunday);
-    assert_eq!(clock.calendar_file, Some("/tmp/c.ics".into()));
-    assert_eq!(clock.panel, shingle_config::ClockPanel::Frosted);
-    assert_eq!(clock.font, "Fira Mono");
-    type_into(&mut editor, "clock_calendar_file", "");
-    assert_eq!(editor.sync_page(), Ok(()));
-    assert_eq!(editor.config.clock_widget.calendar_file, None);
-    type_into(&mut editor, "clock_margins", "1 2 3");
-    assert!(editor.sync_page().unwrap_err().contains("four numbers"));
-    type_into(&mut editor, "clock_margins", "0 0 0 0");
-    type_into(&mut editor, "clock_size", "5");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("clock_widget.size")
-    );
-    type_into(&mut editor, "clock_size", "120");
-    type_into(&mut editor, "clock_anchor", "middle");
-    assert!(
-      editor
-        .sync_page()
-        .unwrap_err()
-        .contains("clock_widget.anchor")
-    );
-  }
-
-  #[test]
-  fn the_launcher_page_edits_the_launcher_section() {
-    let mut editor = Editor::new(
-      ShingleConfig::default(),
-      "in.yaml".into(),
-      "out.yaml".into(),
-    );
-    editor.handle_action("page:launcher");
-    assert_eq!(editor.page, Page::Launcher);
-    type_into(&mut editor, "launcher_width", "1000");
-    type_into(&mut editor, "launcher_font_size", "18.5");
-    type_into(&mut editor, "launcher_icon_theme", " Papirus ");
-    type_into(&mut editor, "launcher_renderer", "software");
-    type_into(&mut editor, "launcher_terminal", "foot");
-    type_into(&mut editor, "launcher_style", " classic ");
-    match find_widget_mut(&mut editor.ui, "launcher_blur") {
-      Some(Widget::Checkbox { checked, .. }) => *checked = false,
-      _ => panic!("no blur checkbox"),
-    }
-    type_into(&mut editor, "launcher_color_accent", "#ff8000");
-    type_into(&mut editor, "launcher_color_panel", "0.1 0.2 0.3 1");
-    assert_eq!(editor.sync_page(), Ok(()));
-    let launcher = &editor.config.launcher;
-    assert_eq!(launcher.width, 1000);
-    assert_eq!(launcher.font_size, 18.5);
-    assert_eq!(launcher.icon_theme, "Papirus");
-    assert_eq!(
-      launcher.renderer,
-      shingle_config::LauncherRenderer::Software
-    );
-    assert_eq!(launcher.terminal, "foot");
-    assert_eq!(launcher.style, shingle_config::LauncherStyle::Classic);
-    assert!(!launcher.blur);
-    assert_eq!(launcher.colors.accent[0], 1.0);
-    assert_eq!(launcher.colors.panel, [0.1, 0.2, 0.3, 1.0]);
-    assert_eq!(launcher.colors.text, [0.92, 0.93, 0.95, 1.0]);
-    // Bad values are refused with the config's own checks.
-    type_into(&mut editor, "launcher_renderer", "gpu");
-    assert!(editor.sync_page().is_err());
-    type_into(&mut editor, "launcher_renderer", "auto");
-    type_into(&mut editor, "launcher_style", "fancy");
-    assert!(editor.sync_page().unwrap_err().contains("launcher.style"));
-    type_into(&mut editor, "launcher_style", "minimal");
-    type_into(&mut editor, "launcher_width", "10");
-    assert!(editor.sync_page().unwrap_err().contains("launcher.width"));
-  }
-}
+mod tests;
