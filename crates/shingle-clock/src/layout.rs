@@ -12,12 +12,19 @@
 //! further apart, so that the grid's height never changes. The date sits
 //! small above the digits, as in tclock, and the month's title on the
 //! same line above the calendar.
+//!
+//! With a clock ratio other than 1 (`clock_widget.clock_scale`, and the
+//! window mode's default 0.4) `size` is the calendar's height and the
+//! digits are that ratio of it, centred on the calendar. In the window
+//! mode the title has arrows on either side, and the calendar can be a
+//! year of twelve small months instead of one month; [`Layout::targets`]
+//! says where a click does what.
 
 use std::collections::BTreeMap;
 
 use ab_glyph::{Font, FontArc};
 
-use crate::civil::MonthGrid;
+use crate::civil::{MonthGrid, days_in_month};
 
 /// The line pitch of a six-week month, in text heights.
 const PITCH: f32 = 1.75;
@@ -74,6 +81,52 @@ pub enum Face {
   Text,
 }
 
+/// What a click on a part of the layout does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+  /// The arrow left of the title: the month or year before.
+  Previous,
+  /// The arrow right of the title: the month or year after.
+  Next,
+  /// The title: the year view.
+  Header,
+  /// A small month of the year view: that month.
+  Month(u32),
+}
+
+/// One small month of the year view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MiniMonth {
+  /// Its name, short.
+  pub name: String,
+  /// Its days.
+  pub grid: MonthGrid,
+  /// Its days with events and their colours.
+  pub events: BTreeMap<u32, Option<[f64; 4]>>,
+  /// Whether it is today's month.
+  pub current: bool,
+}
+
+/// The year view's months.
+#[derive(Clone, Debug, PartialEq)]
+pub struct YearContent {
+  /// The twelve months, January first.
+  pub months: Vec<MiniMonth>,
+}
+
+/// How the layout is sized and what it has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+  /// The calendar's height, and the digits' with a ratio of 1.
+  pub size: f32,
+  /// The digits' height over the calendar's.
+  pub clock_ratio: f32,
+  /// Whether a frosted panel is drawn.
+  pub panel: bool,
+  /// Whether the title has arrows and the layout targets for clicks.
+  pub arrows: bool,
+}
+
 /// What a text is, which sets its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -91,6 +144,8 @@ pub enum Role {
   Day,
   /// An ISO week number.
   Week,
+  /// An arrow beside the title.
+  Arrow,
 }
 
 /// A line of text.
@@ -141,7 +196,7 @@ pub struct Rect {
 }
 
 /// What the widget shows now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Content {
   /// The digits, such as `10:40`.
   pub digits: String,
@@ -162,6 +217,8 @@ pub struct Content {
   pub events: BTreeMap<u32, Option<[f64; 4]>>,
   /// Whether week numbers are shown.
   pub week_numbers: bool,
+  /// The year view, shown instead of `grid`; `title` is then the year.
+  pub year: Option<YearContent>,
 }
 
 /// The widget laid out.
@@ -185,6 +242,26 @@ pub struct Layout {
   pub grid_ink: (f32, f32),
   /// The calendar's left and right edges.
   pub grid_span: (f32, f32),
+  /// Marked months of the year view, drawn as today is.
+  pub highlights: Vec<Rect>,
+  /// Where clicks do something, with arrows.
+  pub targets: Vec<(Target, Rect)>,
+}
+
+impl Layout {
+  /// The target at (`x`, `y`), if any.
+  pub fn target_at(&self, x: f32, y: f32) -> Option<Target> {
+    self
+      .targets
+      .iter()
+      .find(|(_, rect)| {
+        x >= rect.x
+          && x < rect.x + rect.width
+          && y >= rect.y
+          && y < rect.y + rect.height
+      })
+      .map(|(target, _)| *target)
+  }
 }
 
 /// The ink above (positive) and below (negative) the baseline of the
@@ -235,8 +312,8 @@ fn digits_scale(font: &FontArc, height: f32) -> (f32, f32) {
   (height / cap, cap)
 }
 
-/// Lays out `content` with digits `size` logical pixels tall, on a
-/// frosted panel with `panel`.
+/// Lays out `content` with digits `size` logical pixels tall and the
+/// calendar as tall, on a frosted panel with `panel`.
 pub fn layout(
   content: &Content,
   digits_face: &FontArc,
@@ -244,8 +321,42 @@ pub fn layout(
   size: f32,
   panel: bool,
 ) -> Layout {
-  let (digits_px, digits_top) = digits_scale(digits_face, size);
+  layout_with(
+    content,
+    digits_face,
+    text_face,
+    &Options {
+      size,
+      clock_ratio: 1.0,
+      panel,
+      arrows: false,
+    },
+  )
+}
+
+/// An arrow glyph of `face`, or its ASCII stand-in.
+fn arrow(face: &FontArc, fancy: char, plain: char) -> String {
+  let c = if face.glyph_id(fancy).0 != 0 {
+    fancy
+  } else {
+    plain
+  };
+  c.to_string()
+}
+
+/// Lays out `content` as `options` say.
+pub fn layout_with(
+  content: &Content,
+  digits_face: &FontArc,
+  text_face: &FontArc,
+  options: &Options,
+) -> Layout {
+  let size = options.size;
+  let ratio = options.clock_ratio.clamp(0.05, 4.0);
+  let digits_size = size * ratio;
+  let (digits_px, digits_top) = digits_scale(digits_face, digits_size);
   let (date_px, date_top) = digits_scale(text_face, size * DATE_HEIGHT);
+  let (meridiem_px, _) = digits_scale(text_face, digits_size * DATE_HEIGHT);
   let date_shown = !content.date.is_empty() || !content.title.is_empty();
   let cal_top = cap_height(text_face);
   // The grid ends at the last week's baseline, as the digits end at
@@ -256,7 +367,12 @@ pub fn layout(
   let lines = content.grid.weeks.len() + 1;
   let pitch = (size - (cal_top - cal_bottom) * cal_px) / (lines - 1) as f32;
   let cal_ascent = cal_top * cal_px;
-  let padding = size * if panel { PANEL_PADDING } else { BARE_PADDING };
+  let padding = size
+    * if options.panel {
+      PANEL_PADDING
+    } else {
+      BARE_PADDING
+    };
   // Dots below the last week reach this far under the grid.
   let dot_radius = 0.11 * cal_ascent;
   let dot_drop = 0.42 * cal_ascent;
@@ -264,12 +380,14 @@ pub fn layout(
 
   let left = padding;
   let date_ascent = date_top * date_px;
-  let digits_y = padding
+  let grid_top = padding
     + if date_shown {
       date_ascent + size * DATE_GAP
     } else {
       0.0
     };
+  // The digits centred on the calendar, at its top with a ratio of 1.
+  let digits_y = grid_top + (size - digits_size) / 2.0;
   let digits_baseline = digits_y + digits_top * digits_px;
   let digits_width = advance(digits_face, digits_px, &content.digits);
   let mut clock_width = digits_width;
@@ -283,16 +401,16 @@ pub fn layout(
     role: Role::Digits,
   });
   if let Some(meridiem) = &content.meridiem {
-    let x = left + digits_width + size * MERIDIEM_GAP;
+    let x = left + digits_width + digits_size * MERIDIEM_GAP;
     texts.push(Text {
       text: meridiem.clone(),
       x,
       baseline: digits_baseline,
-      px: date_px,
+      px: meridiem_px,
       face: Face::Text,
       role: Role::Meridiem,
     });
-    clock_width = x + advance(text_face, date_px, meridiem) - left;
+    clock_width = x + advance(text_face, meridiem_px, meridiem) - left;
   }
   let date_width = advance(text_face, date_px, &content.date);
   clock_width = clock_width.max(date_width);
@@ -307,6 +425,7 @@ pub fn layout(
       role: Role::Date,
     });
   }
+  let gap = size * COLUMN_GAP * ratio.clamp(0.5, 1.0);
 
   // The calendar.
   let widest = ('0'..='9')
@@ -320,87 +439,147 @@ pub fn layout(
     .fold(0.0_f32, f32::max);
   let cell = widest * CELL;
   let columns = 7 + usize::from(content.week_numbers);
-  let grid_width = cell * columns as f32;
+  let month_width = cell * columns as f32;
+  let year = content
+    .year
+    .as_ref()
+    .map(|year| YearGrid::new(year, text_face, size, grid_top));
+  let grid_width = year.as_ref().map_or(month_width, |year| year.width);
   let title_width = advance(text_face, date_px, &content.title);
-  let calendar_width = grid_width.max(title_width);
-  let grid_left = left
-    + clock_width
-    + size * COLUMN_GAP
-    + (calendar_width - grid_width) / 2.0;
+  let (previous, next) = (
+    arrow(text_face, '\u{2039}', '<'),
+    arrow(text_face, '\u{203a}', '>'),
+  );
+  let arrow_width = advance(text_face, date_px, &previous);
+  let arrow_gap = date_px * 0.9;
+  let header_width = if options.arrows {
+    title_width + 2.0 * (arrow_width + arrow_gap)
+  } else {
+    title_width
+  };
+  let calendar_width = grid_width.max(header_width);
+  let calendar_left = left + clock_width + gap;
+  let grid_left = calendar_left + (calendar_width - grid_width) / 2.0;
+  let mut targets = Vec::new();
   if !content.title.is_empty() {
+    let title_x = grid_left + (grid_width - title_width) / 2.0;
     texts.push(Text {
       text: content.title.clone(),
-      x: grid_left + (grid_width - title_width) / 2.0,
+      x: title_x,
       baseline: date_baseline,
       px: date_px,
       face: Face::Text,
       role: Role::Title,
     });
-  }
-  let grid_top = digits_y;
-  let first_baseline = grid_top + cal_ascent;
-  let centred = |column: usize, text: &str, baseline: f32, role: Role| Text {
-    text: text.to_owned(),
-    x: grid_left
-      + cell * (column as f32 + 0.5)
-      + -advance(text_face, cal_px, text) / 2.0,
-    baseline,
-    px: cal_px,
-    face: Face::Text,
-    role,
-  };
-  let first_day_column = usize::from(content.week_numbers);
-  for (index, name) in content.weekdays.iter().enumerate() {
-    texts.push(centred(
-      first_day_column + index,
-      name,
-      first_baseline,
-      Role::Header,
-    ));
+    if options.arrows {
+      let box_height = date_ascent * 2.2;
+      let box_top = date_baseline - date_ascent / 2.0 - box_height / 2.0;
+      let hit = |x: f32, width: f32| Rect {
+        x,
+        y: box_top,
+        width,
+        height: box_height,
+        radius: 0.0,
+      };
+      let previous_x = title_x - arrow_gap - arrow_width;
+      let next_x = title_x + title_width + arrow_gap;
+      for (text, x) in [(&previous, previous_x), (&next, next_x)] {
+        texts.push(Text {
+          text: text.clone(),
+          x,
+          baseline: date_baseline,
+          px: date_px,
+          face: Face::Text,
+          role: Role::Arrow,
+        });
+      }
+      // Generous boxes: the arrows are small.
+      let reach = arrow_gap * 0.9;
+      targets.push((
+        Target::Previous,
+        hit(previous_x - reach, arrow_width + 2.0 * reach),
+      ));
+      targets
+        .push((Target::Next, hit(next_x - reach, arrow_width + 2.0 * reach)));
+      targets.push((Target::Header, hit(title_x, title_width)));
+    }
   }
   let mut today = None;
   let mut dots = Vec::new();
-  for (row, week) in content.grid.weeks.iter().enumerate() {
-    let baseline = first_baseline + pitch * (row + 1) as f32;
-    if content.week_numbers {
-      let number = content.grid.week_numbers[row].to_string();
-      texts.push(centred(0, &number, baseline, Role::Week));
+  let mut highlights = Vec::new();
+  if let Some(year) = &year {
+    year.place(
+      content.year.as_ref().expect("a year view"),
+      text_face,
+      grid_left,
+      &mut texts,
+      &mut dots,
+      &mut highlights,
+      options.arrows.then_some(&mut targets),
+    );
+  } else {
+    let first_baseline = grid_top + cal_ascent;
+    let centred = |column: usize, text: &str, baseline: f32, role: Role| Text {
+      text: text.to_owned(),
+      x: grid_left
+        + cell * (column as f32 + 0.5)
+        + -advance(text_face, cal_px, text) / 2.0,
+      baseline,
+      px: cal_px,
+      face: Face::Text,
+      role,
+    };
+    let first_day_column = usize::from(content.week_numbers);
+    for (index, name) in content.weekdays.iter().enumerate() {
+      texts.push(centred(
+        first_day_column + index,
+        name,
+        first_baseline,
+        Role::Header,
+      ));
     }
-    for (index, day) in week.iter().enumerate() {
-      let Some(day) = day else {
-        continue;
-      };
-      let column = first_day_column + index;
-      texts.push(centred(column, &day.to_string(), baseline, Role::Day));
-      let centre = grid_left + cell * (column as f32 + 0.5);
-      if content.today == Some(*day) {
-        let height = 1.6 * cal_ascent;
-        let width = cell * 0.92;
-        today = Some(Rect {
-          x: centre - width / 2.0,
-          y: baseline - cal_ascent / 2.0 - height / 2.0,
-          width,
-          height,
-          radius: 0.35 * cal_ascent,
-        });
+    for (row, week) in content.grid.weeks.iter().enumerate() {
+      let baseline = first_baseline + pitch * (row + 1) as f32;
+      if content.week_numbers {
+        let number = content.grid.week_numbers[row].to_string();
+        texts.push(centred(0, &number, baseline, Role::Week));
       }
-      if let Some(color) = content.events.get(day) {
-        dots.push(Dot {
-          day: *day,
-          x: centre,
-          y: baseline + dot_drop,
-          radius: dot_radius,
-          color: *color,
-        });
+      for (index, day) in week.iter().enumerate() {
+        let Some(day) = day else {
+          continue;
+        };
+        let column = first_day_column + index;
+        texts.push(centred(column, &day.to_string(), baseline, Role::Day));
+        let centre = grid_left + cell * (column as f32 + 0.5);
+        if content.today == Some(*day) {
+          let height = 1.6 * cal_ascent;
+          let width = cell * 0.92;
+          today = Some(Rect {
+            x: centre - width / 2.0,
+            y: baseline - cal_ascent / 2.0 - height / 2.0,
+            width,
+            height,
+            radius: 0.35 * cal_ascent,
+          });
+        }
+        if let Some(color) = content.events.get(day) {
+          dots.push(Dot {
+            day: *day,
+            x: centre,
+            y: baseline + dot_drop,
+            radius: dot_radius,
+            color: *color,
+          });
+        }
       }
     }
   }
-  let last_baseline = first_baseline + pitch * (lines - 1) as f32;
+  let last_baseline = grid_top + size;
   let grid_ink = (grid_top, last_baseline - cal_bottom * cal_px);
-  let content_width = clock_width + size * COLUMN_GAP + calendar_width;
+  let content_width = clock_width + gap + calendar_width;
   let width = (padding * 2.0 + content_width).ceil();
-  let height = (digits_y + size + bottom_padding).ceil();
-  let panel = panel.then_some(Rect {
+  let height = (grid_top + size + bottom_padding).ceil();
+  let panel = options.panel.then_some(Rect {
     x: 0.5,
     y: 0.5,
     width: width - 1.0,
@@ -414,9 +593,151 @@ pub fn layout(
     today,
     dots,
     panel,
-    digits_ink: (digits_y, digits_y + size),
+    digits_ink: (digits_y, digits_y + digits_size),
     grid_ink,
     grid_span: (grid_left, grid_left + grid_width),
+    highlights,
+    targets,
+  }
+}
+
+/// The columns of small months in the year view.
+const YEAR_COLUMNS: usize = 4;
+/// The rows of small months.
+const YEAR_ROWS: usize = 3;
+/// Lines of a small month: its name and six weeks.
+const MINI_LINES: f32 = 7.0;
+
+/// The year view's metrics: twelve small months in four columns and
+/// three rows, as tall as a month's grid.
+struct YearGrid {
+  top: f32,
+  px: f32,
+  ascent: f32,
+  pitch: f32,
+  cell: f32,
+  mini_width: f32,
+  mini_height: f32,
+  column_gap: f32,
+  row_gap: f32,
+  width: f32,
+}
+
+impl YearGrid {
+  fn new(year: &YearContent, face: &FontArc, size: f32, top: f32) -> Self {
+    let row_gap = size * 0.06;
+    let mini_height =
+      (size - row_gap * (YEAR_ROWS - 1) as f32) / YEAR_ROWS as f32;
+    let cap = cap_height(face);
+    // The name and six weeks with a pitch of 1.6 text heights, the last
+    // baseline at the small month's bottom.
+    let px = mini_height / (cap * (1.0 + (MINI_LINES - 1.0) * 1.6));
+    let ascent = cap * px;
+    let pitch = (mini_height - ascent) / (MINI_LINES - 1.0);
+    let widest = ('0'..='9')
+      .map(|digit| advance(face, px, &format!("{digit}{digit}")))
+      .chain(
+        year
+          .months
+          .iter()
+          .map(|month| advance(face, px, &month.name) / 7.0),
+      )
+      .fold(0.0_f32, f32::max);
+    let cell = widest * 1.45;
+    let mini_width = cell * 7.0;
+    let column_gap = cell * 0.9;
+    let width =
+      mini_width * YEAR_COLUMNS as f32 + column_gap * (YEAR_COLUMNS - 1) as f32;
+    Self {
+      top,
+      px,
+      ascent,
+      pitch,
+      cell,
+      mini_width,
+      mini_height,
+      column_gap,
+      row_gap,
+      width,
+    }
+  }
+
+  /// The rectangle of month `index` (0 for January) from `left`.
+  fn rect(&self, left: f32, index: usize) -> Rect {
+    let (row, column) = (index / YEAR_COLUMNS, index % YEAR_COLUMNS);
+    Rect {
+      x: left + column as f32 * (self.mini_width + self.column_gap),
+      y: self.top + row as f32 * (self.mini_height + self.row_gap),
+      width: self.mini_width,
+      height: self.mini_height,
+      radius: self.ascent * 0.6,
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn place(
+    &self,
+    year: &YearContent,
+    face: &FontArc,
+    left: f32,
+    texts: &mut Vec<Text>,
+    dots: &mut Vec<Dot>,
+    highlights: &mut Vec<Rect>,
+    mut targets: Option<&mut Vec<(Target, Rect)>>,
+  ) {
+    for (index, month) in year.months.iter().enumerate().take(12) {
+      let rect = self.rect(left, index);
+      let name_width = advance(face, self.px, &month.name);
+      texts.push(Text {
+        text: month.name.clone(),
+        x: rect.x + (rect.width - name_width) / 2.0,
+        baseline: rect.y + self.ascent,
+        px: self.px,
+        face: Face::Text,
+        role: Role::Title,
+      });
+      if month.current {
+        let pad = self.ascent * 0.5;
+        highlights.push(Rect {
+          x: rect.x - pad,
+          y: rect.y - pad,
+          width: rect.width + 2.0 * pad,
+          height: rect.height + 2.0 * pad,
+          radius: rect.radius,
+        });
+      }
+      let length = days_in_month(month.grid.year, month.grid.month);
+      for (row, week) in month.grid.weeks.iter().enumerate() {
+        let baseline = rect.y + self.ascent + self.pitch * (row + 1) as f32;
+        for (column, day) in week.iter().enumerate() {
+          let Some(day) = day.filter(|day| *day <= length) else {
+            continue;
+          };
+          let text = day.to_string();
+          let centre = rect.x + self.cell * (column as f32 + 0.5);
+          texts.push(Text {
+            x: centre - advance(face, self.px, &text) / 2.0,
+            text,
+            baseline,
+            px: self.px,
+            face: Face::Text,
+            role: Role::Day,
+          });
+          if let Some(color) = month.events.get(&day) {
+            dots.push(Dot {
+              day,
+              x: centre,
+              y: baseline + self.ascent * 0.38,
+              radius: self.ascent * 0.13,
+              color: *color,
+            });
+          }
+        }
+      }
+      if let Some(targets) = targets.as_deref_mut() {
+        targets.push((Target::Month(index as u32 + 1), rect));
+      }
+    }
   }
 }
 
@@ -438,6 +759,7 @@ mod tests {
         .into_iter()
         .collect(),
       week_numbers,
+      year: None,
     }
   }
 
@@ -583,6 +905,71 @@ mod tests {
       assert!(fitted.y * 2.0 + 171.0 * fitted.factor <= target.1 as f32 + 0.01);
     }
     assert_eq!(fit((777, 171), (0, 500)).factor, 0.0);
+  }
+
+  #[test]
+  fn the_year_view_lays_twelve_months_in_four_columns() {
+    let (digits, text) = faces();
+    let mut year = content(2026, 11, false);
+    year.title = "2026".into();
+    year.year = Some(YearContent {
+      months: (1..=12)
+        .map(|month| MiniMonth {
+          name: format!("M{month}"),
+          grid: month_grid(2026, month, 1),
+          events: [(1, None)].into_iter().collect(),
+          current: month == 11,
+        })
+        .collect(),
+    });
+    let options = Options {
+      size: 120.0,
+      clock_ratio: 0.4,
+      panel: false,
+      arrows: true,
+    };
+    let laid = layout_with(&year, &digits, &text, &options);
+    let months: Vec<Rect> = laid
+      .targets
+      .iter()
+      .filter(|(target, _)| matches!(target, Target::Month(_)))
+      .map(|(_, rect)| *rect)
+      .collect();
+    assert_eq!(months.len(), 12);
+    // Four to a row, three rows, none overlapping, all inside.
+    for (index, rect) in months.iter().enumerate() {
+      assert_eq!(rect.y, months[index / 4 * 4].y);
+      if index % 4 > 0 {
+        assert!(rect.x > months[index - 1].x + months[index - 1].width);
+      }
+      if index >= 4 {
+        assert!(rect.y > months[index - 4].y + months[index - 4].height);
+      }
+      assert!(rect.x + rect.width <= laid.width as f32);
+      assert!(rect.y + rect.height <= laid.height as f32);
+    }
+    // The calendar is as tall as a month's.
+    let month =
+      layout_with(&content(2026, 11, false), &digits, &text, &options);
+    assert_eq!(laid.grid_ink, month.grid_ink);
+    let last = months[11];
+    assert!((last.y + last.height - laid.grid_ink.1).abs() < 0.5);
+    // November is marked, every month has its dot, and the arrows and
+    // title are targets.
+    assert_eq!(laid.highlights.len(), 1);
+    assert!(laid.highlights[0].x < months[10].x);
+    assert_eq!(laid.dots.len(), 12);
+    assert_eq!(
+      laid.target_at(months[2].x + 1.0, months[2].y + 1.0),
+      Some(Target::Month(3))
+    );
+    for target in [Target::Previous, Target::Next, Target::Header] {
+      assert!(laid.targets.iter().any(|(found, _)| *found == target));
+    }
+    assert_eq!(
+      laid.texts.iter().filter(|t| t.role == Role::Arrow).count(),
+      2
+    );
   }
 
   #[test]

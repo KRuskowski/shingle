@@ -226,6 +226,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
       trace: arguments.trace,
     });
   let mut widget = Widget::new(config, faces, calendar);
+  widget.window = window;
   if let Some(path) = &arguments.screenshot {
     // Subscriptions as cached, without the network.
     if let Some(options) = &feed_options {

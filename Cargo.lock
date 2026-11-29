@@ -3340,6 +3340,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols 0.32.13",
  "wayland-protocols-wlr 0.3.12",
+ "xkbcommon",
 ]
 
 [[package]]

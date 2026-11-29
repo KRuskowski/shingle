@@ -168,6 +168,17 @@ pub fn month_title(date: Date) -> String {
   strftime("%B %Y", &date_tm(date))
 }
 
+/// The abbreviated name of `month` (1 to 12) in the locale's names,
+/// such as `Nov`.
+pub fn short_month_name(month: u32) -> String {
+  let date = Date {
+    year: 2024,
+    month: month.clamp(1, 12),
+    day: 1,
+  };
+  strftime("%b", &date_tm(date))
+}
+
 /// The two-letter name of ISO `weekday` (1 for Monday), from the
 /// locale's abbreviated names.
 pub fn weekday_name(weekday: u32) -> String {
@@ -256,6 +267,8 @@ mod tests {
     // The C locale unless LC_TIME was taken from the environment.
     assert_eq!(weekday_name(1).chars().count(), 2);
     assert!(month_title(date).ends_with("2026"));
+    assert!(!short_month_name(11).is_empty());
+    assert_ne!(short_month_name(1), short_month_name(2));
   }
 
   #[test]

@@ -14,6 +14,7 @@ pub mod feeds;
 pub mod font;
 pub mod ics;
 pub mod layout;
+pub mod nav;
 pub mod shm;
 pub mod wake;
 pub mod widget;

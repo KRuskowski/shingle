@@ -114,9 +114,10 @@ pub fn draw(
       None,
     );
   }
-  if let Some(today) = layout.today
-    && let Some(path) = rounded(today, scale)
-  {
+  for today in layout.today.iter().chain(&layout.highlights) {
+    let Some(path) = rounded(*today, scale) else {
+      continue;
+    };
     pixmap.fill_path(
       &path,
       &paint(faded(colour, HIGHLIGHT)),
@@ -210,6 +211,7 @@ mod tests {
         .into_iter()
         .collect(),
       week_numbers: false,
+      year: None,
     };
     let laid = layout(&content, &faces.digits, &faces.text, 96.0, panel);
     (laid, faces)

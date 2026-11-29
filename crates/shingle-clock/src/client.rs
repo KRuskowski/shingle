@@ -3,7 +3,8 @@
 //! exclusive zone, no keyboard and an empty input region, so that every
 //! click passes through to what is below; or, in window mode, an
 //! ordinary `xdg_toplevel` (app_id `shingle-clock`) that the compositor
-//! sizes, with the layout fitted into it over an opaque background. It
+//! sizes, with the layout fitted into it over an opaque background,
+//! whose calendar the keyboard, the wheel and clicks navigate. It
 //! is drawn into `wl_shm` buffers at the output's fractional scale
 //! through a viewport, and only
 //! when what it shows changes; between changes the loop sleeps in
@@ -16,15 +17,19 @@ use rustix::event::{PollFd, PollFlags, poll};
 use serde_json::json;
 use shingle_config::ClockAnchor;
 use wayland_client::{
-  Connection, Dispatch, Proxy, QueueHandle,
+  Connection, Dispatch, Proxy, QueueHandle, WEnum,
   backend::WaylandError,
   globals::{GlobalListContents, registry_queue_init},
   protocol::{
-    wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm,
-    wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
   },
 };
 use wayland_protocols::wp::{
+  cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+  },
   fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -41,10 +46,14 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
   zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
 };
 
+use xkbcommon::xkb;
+
 use crate::{
   clock::{local_time, next_wake},
   draw::to_argb8888,
   feeds::worker::Feeds,
+  layout::Fit,
+  nav::{Action, Key, Wheel, key_action, wheel_action},
   shm::ShmBuffer,
   wake::{FileWatch, Fired, Timer, shifted_now},
   widget::Widget,
@@ -133,6 +142,47 @@ struct State {
   exit: Option<String>,
   /// The window was closed: end without an error.
   closed: bool,
+  /// The window's input.
+  input: Input,
+}
+
+/// The window's keyboard and pointer.
+#[derive(Default)]
+struct Input {
+  seat: Option<wl_seat::WlSeat>,
+  keyboard: Option<wl_keyboard::WlKeyboard>,
+  pointer: Option<wl_pointer::WlPointer>,
+  xkb: Option<xkb::State>,
+  shapes: Option<WpCursorShapeManagerV1>,
+  shape: Option<WpCursorShapeDeviceV1>,
+  /// The serial of the pointer's last enter, for its cursor.
+  enter: u32,
+  /// Whether the cursor shows the hand over a target.
+  hand: bool,
+  /// The pointer in the window, logical.
+  at: (f64, f64),
+  wheel: Wheel,
+  /// Where the layout was last drawn in the window.
+  fit: Option<Fit>,
+  /// The timer must be armed again: input set a new deadline.
+  rearm: bool,
+}
+
+/// The navigation key of `keysym`, if any.
+fn translate(keysym: xkb::Keysym) -> Option<Key> {
+  use xkb::keysyms;
+  Some(match keysym.raw() {
+    keysyms::KEY_Left | keysyms::KEY_KP_Left => Key::Left,
+    keysyms::KEY_Right | keysyms::KEY_KP_Right => Key::Right,
+    keysyms::KEY_Page_Up | keysyms::KEY_KP_Page_Up => Key::PageUp,
+    keysyms::KEY_Page_Down | keysyms::KEY_KP_Page_Down => Key::PageDown,
+    keysyms::KEY_Home | keysyms::KEY_KP_Home => Key::Home,
+    keysyms::KEY_t | keysyms::KEY_T => Key::T,
+    keysyms::KEY_bracketleft | keysyms::KEY_braceleft => Key::BracketLeft,
+    keysyms::KEY_bracketright | keysyms::KEY_braceright => Key::BracketRight,
+    keysyms::KEY_Escape => Key::Escape,
+    _ => return None,
+  })
 }
 
 fn anchor(anchor: ClockAnchor) -> Anchor {
@@ -442,6 +492,7 @@ impl State {
     shown.surface.commit();
     self.dirty = false;
     self.frames += 1;
+    self.input.fit = fitted;
     if self.options.trace {
       let layout = self.widget.layout.as_ref().expect("drawn above");
       let content = self.widget.content.as_ref().expect("drawn above");
@@ -475,6 +526,16 @@ impl State {
         "digits_ink": [layout.digits_ink.0, layout.digits_ink.1],
         "grid_ink": [layout.grid_ink.0, layout.grid_ink.1],
         "grid_span": [layout.grid_span.0, layout.grid_span.1],
+        "view": content.year.as_ref().map_or("month", |_| "year"),
+        "title": content.title,
+        "highlights": layout.highlights.len(),
+        "targets": fitted.map(|fit| layout.targets.iter().map(|(target, r)| {
+          json!({
+            "target": format!("{target:?}"),
+            "rect": [fit.x + r.x * fit.factor, fit.y + r.y * fit.factor,
+                     r.width * fit.factor, r.height * fit.factor],
+          })
+        }).collect::<Vec<_>>()),
       }));
     }
   }
@@ -486,9 +547,77 @@ impl State {
     if self.widget.set_time(local_time(now)) {
       self.mark(reason);
     }
-    if let Err(error) = timer.arm(next_wake(now, self.widget.config.seconds)) {
+    if self.widget.expire(now) {
+      self.mark("idle");
+    }
+    self.arm(timer, now);
+  }
+
+  /// Arms `timer` for the next minute (or second), or for the return to
+  /// today's month if that comes first.
+  fn arm(&mut self, timer: &Timer, now: i64) {
+    let mut wake = next_wake(now, self.widget.config.seconds);
+    if let Some(deadline) = self.widget.nav.deadline() {
+      wake = wake.min(deadline.max(now + 1));
+    }
+    if let Err(error) = timer.arm(wake) {
       self.exit = Some(format!("cannot arm the timer: {error}"));
     }
+    self.input.rearm = false;
+  }
+
+  /// Applies an input's `action`.
+  fn navigate(&mut self, action: Action) {
+    let now = shifted_now(self.options.offset);
+    let changed = self.widget.navigate(action, now);
+    self.input.rearm = true;
+    self.trace(json!({
+      "event": "input", "action": format!("{action:?}"), "changed": changed,
+    }));
+    if changed {
+      self.mark("input");
+    }
+  }
+
+  /// Whether Shift is held.
+  fn shift(&self) -> bool {
+    self.input.xkb.as_ref().is_some_and(|state| {
+      state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE)
+    })
+  }
+
+  /// The layout point under the pointer.
+  fn layout_point(&self) -> Option<(f32, f32)> {
+    let fit = self.input.fit?;
+    if fit.factor <= 0.0 {
+      return None;
+    }
+    let (x, y) = self.input.at;
+    Some((
+      (x as f32 - fit.x) / fit.factor,
+      (y as f32 - fit.y) / fit.factor,
+    ))
+  }
+
+  /// Shows the hand over a target and the arrow elsewhere.
+  fn update_cursor(&mut self) {
+    let hand = self
+      .layout_point()
+      .and_then(|(x, y)| self.widget.click(x, y))
+      .is_some();
+    if hand != self.input.hand
+      && let Some(shape) = &self.input.shape
+    {
+      shape.set_shape(
+        self.input.enter,
+        if hand {
+          wp_cursor_shape_device_v1::Shape::Pointer
+        } else {
+          wp_cursor_shape_device_v1::Shape::Default
+        },
+      );
+    }
+    self.input.hand = hand;
   }
 
   fn mark(&mut self, reason: &'static str) {
@@ -511,6 +640,11 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
   let shm: wl_shm::WlShm = globals
     .bind(&qh, 1..=1, ())
     .map_err(|error| format!("wl_shm: {error}"))?;
+  let mut input = Input::default();
+  if options.window {
+    input.seat = globals.bind(&qh, 1..=7, ()).ok();
+    input.shapes = globals.bind(&qh, 1..=1, ()).ok();
+  }
   let (layer_shell, wm_base) = if options.window {
     let wm_base: XdgWmBase = globals
       .bind(&qh, 1..=6, ())
@@ -560,6 +694,7 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
     options: options.clone(),
     exit: None,
     closed: false,
+    input,
   };
   // The outputs' names.
   queue
@@ -655,6 +790,11 @@ pub fn run(widget: Widget, options: Options) -> Result<(), String> {
         Fired::No => {}
       }
     }
+    if state.input.rearm {
+      state.arm(&timer, shifted_now(timer.offset));
+      // A new view may change the hand under a still pointer.
+      state.update_cursor();
+    }
     if watch_ready
       && watch.as_ref().is_some_and(FileWatch::changed)
       && state.widget.reload_calendar()
@@ -714,6 +854,194 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     }
   }
 }
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+  fn event(
+    state: &mut Self,
+    seat: &wl_seat::WlSeat,
+    event: wl_seat::Event,
+    _: &(),
+    _: &Connection,
+    qh: &QueueHandle<Self>,
+  ) {
+    let wl_seat::Event::Capabilities {
+      capabilities: WEnum::Value(capabilities),
+    } = event
+    else {
+      return;
+    };
+    let input = &mut state.input;
+    let keyboard = capabilities.contains(wl_seat::Capability::Keyboard);
+    if keyboard && input.keyboard.is_none() {
+      input.keyboard = Some(seat.get_keyboard(qh, ()));
+    } else if !keyboard && let Some(old) = input.keyboard.take() {
+      if old.version() >= 3 {
+        old.release();
+      }
+      input.xkb = None;
+    }
+    let pointer = capabilities.contains(wl_seat::Capability::Pointer);
+    if pointer && input.pointer.is_none() {
+      let proxy = seat.get_pointer(qh, ());
+      input.shape = input
+        .shapes
+        .as_ref()
+        .map(|shapes| shapes.get_pointer(&proxy, qh, ()));
+      input.pointer = Some(proxy);
+    } else if !pointer && let Some(old) = input.pointer.take() {
+      if let Some(shape) = input.shape.take() {
+        shape.destroy();
+      }
+      if old.version() >= 3 {
+        old.release();
+      }
+    }
+  }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+  fn event(
+    state: &mut Self,
+    _: &wl_keyboard::WlKeyboard,
+    event: wl_keyboard::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    match event {
+      wl_keyboard::Event::Keymap { format, fd, size } => {
+        if !matches!(format, WEnum::Value(wl_keyboard::KeymapFormat::XkbV1)) {
+          return;
+        }
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        // SAFETY: the compositor hands over a keymap fd of `size` bytes;
+        // xkbcommon maps it read-only.
+        let keymap = unsafe {
+          xkb::Keymap::new_from_fd(
+            &context,
+            fd,
+            size as usize,
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+          )
+        };
+        match keymap {
+          Ok(Some(keymap)) => state.input.xkb = Some(xkb::State::new(&keymap)),
+          _ => eprintln!("shingle-clock: cannot compile the keymap"),
+        }
+      }
+      wl_keyboard::Event::Modifiers {
+        mods_depressed,
+        mods_latched,
+        mods_locked,
+        group,
+        ..
+      } => {
+        if let Some(xkb_state) = state.input.xkb.as_mut() {
+          xkb_state.update_mask(
+            mods_depressed,
+            mods_latched,
+            mods_locked,
+            0,
+            0,
+            group,
+          );
+        }
+      }
+      wl_keyboard::Event::Key {
+        key,
+        state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+        ..
+      } => {
+        let Some(xkb_state) = &state.input.xkb else {
+          return;
+        };
+        let keysym = xkb_state.key_get_one_sym(xkb::Keycode::new(key + 8));
+        let shift = state.shift();
+        if let Some(action) =
+          translate(keysym).and_then(|key| key_action(key, shift))
+        {
+          state.navigate(action);
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+  fn event(
+    state: &mut Self,
+    _: &wl_pointer::WlPointer,
+    event: wl_pointer::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    let horizontal = |axis: &WEnum<wl_pointer::Axis>| {
+      matches!(axis, WEnum::Value(wl_pointer::Axis::HorizontalScroll))
+    };
+    match event {
+      wl_pointer::Event::Enter {
+        serial,
+        surface_x,
+        surface_y,
+        ..
+      } => {
+        state.input.enter = serial;
+        state.input.at = (surface_x, surface_y);
+        if let Some(shape) = &state.input.shape {
+          shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+        }
+        state.input.hand = false;
+        state.update_cursor();
+      }
+      wl_pointer::Event::Motion {
+        surface_x,
+        surface_y,
+        ..
+      } => {
+        state.input.at = (surface_x, surface_y);
+        state.update_cursor();
+      }
+      wl_pointer::Event::Button {
+        button,
+        state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+        ..
+      } if button == BUTTON_LEFT => {
+        if let Some(action) = state
+          .layout_point()
+          .and_then(|(x, y)| state.widget.click(x, y))
+        {
+          state.navigate(action);
+        }
+      }
+      wl_pointer::Event::AxisDiscrete { axis, discrete } => {
+        state.input.wheel.discrete(horizontal(&axis), discrete);
+      }
+      wl_pointer::Event::Axis { axis, value, .. } => {
+        state.input.wheel.smooth(horizontal(&axis), value);
+      }
+      wl_pointer::Event::Frame => {
+        let (vertical, sideways) = state.input.wheel.frame();
+        let shift = state.shift();
+        // A step per click, at most a year's worth a frame.
+        for (steps, years) in [(vertical, shift), (sideways, true)] {
+          let Some(action) = wheel_action(steps, years) else {
+            continue;
+          };
+          for _ in 0..steps.unsigned_abs().min(12) {
+            state.navigate(action);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+/// `BTN_LEFT`.
+const BUTTON_LEFT: u32 = 0x110;
 
 impl Dispatch<XdgWmBase, ()> for State {
   fn event(
@@ -940,6 +1268,8 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+  WpCursorShapeManagerV1,
+  WpCursorShapeDeviceV1,
   wl_compositor::WlCompositor,
   wl_shm::WlShm,
   wl_shm_pool::WlShmPool,

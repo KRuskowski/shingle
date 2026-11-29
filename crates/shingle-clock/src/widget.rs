@@ -3,7 +3,7 @@
 //! and pixels made from them.
 
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, HashMap},
   path::{Path, PathBuf},
 };
 
@@ -11,13 +11,23 @@ use shingle_config::{ClockPanel, ClockWidgetConfig};
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
 use crate::{
-  civil::month_grid,
-  clock::{LocalTime, local_date, month_title, weekday_name},
+  civil::{Date, month_grid},
+  clock::{LocalTime, local_date, month_title, short_month_name, weekday_name},
   feeds::worker::FeedCalendar,
   font::Faces,
   ics::Calendar,
-  layout::{Content, Fit, Layout, fit, layout},
+  layout::{
+    Content, Fit, Layout, MiniMonth, Options, Target, YearContent, fit,
+    layout_with,
+  },
+  nav::{Action, Navigation, View},
 };
+
+/// The clock's height over the calendar's in a window, unless
+/// `clock_scale` says otherwise.
+pub const WINDOW_CLOCK_SCALE: f64 = 0.4;
+/// The most months whose marks are kept.
+const MARKS_KEPT: usize = 48;
 
 /// The widget's state.
 pub struct Widget {
@@ -31,9 +41,13 @@ pub struct Widget {
   pub calendar: Calendar,
   /// The subscriptions' calendars, in the subscriptions file's order.
   pub feeds: Vec<FeedCalendar>,
-  /// The days with events of the month last asked for, which changes
-  /// only with the month or a calendar.
-  marked: Option<((i32, u32), Marks)>,
+  /// The days with events of the months asked for, which change only
+  /// with a calendar.
+  marked: HashMap<(i32, u32), Marks>,
+  /// Whether it is a window, which navigates and has arrows.
+  pub window: bool,
+  /// What the window shows besides today's month.
+  pub nav: Navigation,
   /// The time shown.
   pub now: Option<LocalTime>,
   /// What is shown.
@@ -108,7 +122,9 @@ impl Widget {
       calendar_path,
       calendar,
       feeds: Vec::new(),
-      marked: None,
+      marked: HashMap::new(),
+      window: false,
+      nav: Navigation::default(),
       now: None,
       content: None,
       layout: None,
@@ -118,38 +134,102 @@ impl Widget {
   /// The days of `month` of `year` with events: the calendar file's
   /// first, in the text colour, then each subscription's.
   pub fn marks(&mut self, year: i32, month: u32) -> Marks {
-    if let Some((shown, marks)) = &self.marked
-      && *shown == (year, month)
-    {
+    if let Some(marks) = self.marked.get(&(year, month)) {
       return marks.clone();
     }
     let calendars = std::iter::once((&self.calendar, None))
       .chain(self.feeds.iter().map(|feed| (&*feed.calendar, feed.color)));
     let marks = marks(calendars, year, month, &local_date);
-    self.marked = Some(((year, month), marks.clone()));
+    if self.marked.len() >= MARKS_KEPT {
+      self.marked.clear();
+    }
+    self.marked.insert((year, month), marks.clone());
     marks
   }
 
-  /// What is shown at `now`, with `events` marked.
-  pub fn content_at(&self, now: &LocalTime, events: Marks) -> Content {
-    let config = &self.config;
-    let grid = month_grid(
-      now.date.year,
-      now.date.month,
-      config.week_start.iso_number(),
-    );
+  /// What is shown at `now`: the navigation's month or year.
+  pub fn content_at(&mut self, now: &LocalTime) -> Content {
+    let week_start = self.config.week_start.iso_number();
+    let today = now.date;
+    let (year, month, year_view) = match self.nav.view(today) {
+      View::Month { year, month } => (year, month, false),
+      View::Year { year, month } => (year, month, true),
+    };
+    let grid = month_grid(year, month, week_start);
     let weekdays = grid.columns.map(weekday_name);
+    let shown = (year, month) == (today.year, today.month);
+    let (title, events, year_content) = if year_view {
+      let months = (1..=12)
+        .map(|month| MiniMonth {
+          name: short_month_name(month),
+          grid: month_grid(year, month, week_start),
+          events: self.marks(year, month),
+          current: (year, month) == (today.year, today.month),
+        })
+        .collect();
+      (year.to_string(), Marks::new(), Some(YearContent { months }))
+    } else {
+      let first = Date {
+        year,
+        month,
+        day: 1,
+      };
+      (month_title(first), self.marks(year, month), None)
+    };
+    let config = &self.config;
     Content {
       digits: now.digits(config.twelve_hour, config.seconds),
       meridiem: config.twelve_hour.then(|| now.meridiem().to_owned()),
-      date: now.format(&config.date_format),
-      title: month_title(now.date),
+      date: if config.show_date {
+        now.format(&config.date_format)
+      } else {
+        String::new()
+      },
+      title,
       weekdays,
-      today: Some(now.date.day),
+      today: (shown && !year_view).then_some(today.day),
       events,
       week_numbers: config.week_numbers,
       grid,
+      year: year_content,
     }
+  }
+
+  /// The layout's options: the clock's ratio and arrows by mode.
+  pub fn options(&self) -> Options {
+    let default = if self.window { WINDOW_CLOCK_SCALE } else { 1.0 };
+    Options {
+      size: self.config.size as f32,
+      clock_ratio: self.config.clock_scale.unwrap_or(default) as f32,
+      panel: self.config.panel == ClockPanel::Frosted,
+      arrows: self.window,
+    }
+  }
+
+  /// Applies `action` at epoch second `epoch`; whether what is shown
+  /// changed.
+  pub fn navigate(&mut self, action: Action, epoch: i64) -> bool {
+    let Some(now) = self.now else {
+      return false;
+    };
+    self.nav.apply(action, now.date, epoch) && self.refresh()
+  }
+
+  /// What a click at layout point (`x`, `y`) does.
+  pub fn click(&self, x: f32, y: f32) -> Option<Action> {
+    let target = self.layout.as_ref()?.target_at(x, y)?;
+    Some(match target {
+      Target::Previous => Action::PreviousMonth,
+      Target::Next => Action::NextMonth,
+      Target::Header => Action::YearView,
+      Target::Month(month) => Action::OpenMonth(month),
+    })
+  }
+
+  /// Returns to today's month once a minute passed without input at
+  /// epoch second `epoch`; whether what is shown changed.
+  pub fn expire(&mut self, epoch: i64) -> bool {
+    self.nav.expire(epoch) && self.refresh()
   }
 
   /// Moves to `now`; whether what is shown changed.
@@ -163,7 +243,7 @@ impl Widget {
     if let Some(path) = &self.calendar_path {
       self.calendar = read_calendar(path);
     }
-    self.marked = None;
+    self.marked.clear();
     self.refresh()
   }
 
@@ -171,7 +251,7 @@ impl Widget {
   /// changed.
   pub fn set_feeds(&mut self, feeds: Vec<FeedCalendar>) -> bool {
     self.feeds = feeds;
-    self.marked = None;
+    self.marked.clear();
     self.refresh()
   }
 
@@ -179,26 +259,15 @@ impl Widget {
     let Some(now) = self.now else {
       return false;
     };
-    let events = self.marks(now.date.year, now.date.month);
-    let content = self.content_at(&now, events);
-    let same = self.content.as_ref().is_some_and(|shown| {
-      shown.digits == content.digits
-        && shown.meridiem == content.meridiem
-        && shown.date == content.date
-        && shown.title == content.title
-        && shown.grid == content.grid
-        && shown.today == content.today
-        && shown.events == content.events
-    });
-    if same {
+    let content = self.content_at(&now);
+    if self.content.as_ref() == Some(&content) {
       return false;
     }
-    self.layout = Some(layout(
+    self.layout = Some(layout_with(
       &content,
       &self.faces.digits,
       &self.faces.text,
-      self.config.size as f32,
-      self.config.panel == ClockPanel::Frosted,
+      &self.options(),
     ));
     self.content = Some(content);
     true
@@ -284,8 +353,16 @@ mod tests {
     assert!(widget.set_time(at(day, 10, 41, 0)));
     let content = widget.content.as_ref().unwrap();
     assert_eq!(content.digits, "10:41");
-    assert_eq!(content.date, "2026-11-29");
+    // The date is off by default.
+    assert_eq!(content.date, "");
     assert_eq!(content.today, Some(29));
+    let dated = ClockWidgetConfig {
+      show_date: true,
+      ..ClockWidgetConfig::default()
+    };
+    let mut dated = widget_with(dated);
+    dated.set_time(at(day, 10, 40, 5));
+    assert_eq!(dated.content.as_ref().unwrap().date, "2026-11-29");
     let mut seconds = widget.config.clone();
     seconds.seconds = true;
     let mut widget = self::widget(seconds, None);
@@ -327,6 +404,121 @@ mod tests {
     assert!(!widget.reload_calendar());
     std::fs::remove_file(&path).unwrap();
     assert!(widget.reload_calendar());
+  }
+
+  fn widget_with(config: ClockWidgetConfig) -> Widget {
+    widget(config, None)
+  }
+
+  fn window() -> Widget {
+    let mut widget = widget(ClockWidgetConfig::default(), None);
+    widget.window = true;
+    widget.set_time(at(Date::new(2026, 11, 29).unwrap(), 10, 40, 0));
+    widget
+  }
+
+  /// The layout point at the middle of `target`.
+  fn centre(widget: &Widget, target: Target) -> (f32, f32) {
+    let (_, rect) = widget
+      .layout
+      .as_ref()
+      .unwrap()
+      .targets
+      .iter()
+      .find(|(found, _)| *found == target)
+      .copied()
+      .unwrap();
+    (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+  }
+
+  #[test]
+  fn a_window_navigates_months_years_and_back() {
+    let mut widget = window();
+    let content = |widget: &Widget| widget.content.clone().unwrap();
+    assert_eq!(content(&widget).grid.month, 11);
+    let (x, y) = centre(&widget, Target::Next);
+    let action = widget.click(x, y).unwrap();
+    assert_eq!(action, Action::NextMonth);
+    assert!(widget.navigate(action, 1000));
+    assert_eq!(
+      (content(&widget).grid.year, content(&widget).grid.month),
+      (2026, 12)
+    );
+    // Today is not in December.
+    assert_eq!(content(&widget).today, None);
+    assert!(widget.navigate(Action::NextYear, 1001));
+    assert_eq!(content(&widget).grid.year, 2027);
+    // The header opens the year view of the shown year.
+    let (x, y) = centre(&widget, Target::Header);
+    assert!(widget.navigate(widget.click(x, y).unwrap(), 1002));
+    let year = content(&widget).year.unwrap();
+    assert_eq!(content(&widget).title, "2027");
+    assert_eq!(year.months.len(), 12);
+    assert!(year.months.iter().all(|month| !month.current));
+    assert_eq!(widget.layout.as_ref().unwrap().targets.len(), 15);
+    // A click on March opens it.
+    let (x, y) = centre(&widget, Target::Month(3));
+    assert_eq!(widget.click(x, y), Some(Action::OpenMonth(3)));
+    assert!(widget.navigate(Action::OpenMonth(3), 1003));
+    assert_eq!(
+      (content(&widget).grid.year, content(&widget).grid.month),
+      (2027, 3)
+    );
+    // A minute later it is back at today.
+    assert!(!widget.expire(1062));
+    assert!(widget.expire(1063));
+    assert_eq!(content(&widget).grid.month, 11);
+    assert_eq!(content(&widget).today, Some(29));
+    // Nothing is a target outside the arrows, the title and the months.
+    assert_eq!(widget.click(0.0, 0.0), None);
+  }
+
+  #[test]
+  fn the_year_view_marks_this_month_and_events() {
+    let mut widget = window();
+    widget.set_feeds(vec![feed(4, Some([1.0, 0.0, 0.0, 1.0]))]);
+    assert!(widget.navigate(Action::YearView, 0));
+    let content = widget.content.clone().unwrap();
+    let year = content.year.unwrap();
+    let current: Vec<usize> = year
+      .months
+      .iter()
+      .enumerate()
+      .filter(|(_, month)| month.current)
+      .map(|(index, _)| index + 1)
+      .collect();
+    assert_eq!(current, vec![11]);
+    assert_eq!(year.months[10].events.len(), 1);
+    let layout = widget.layout.as_ref().unwrap();
+    assert_eq!(layout.highlights.len(), 1);
+    assert_eq!(layout.today, None);
+    assert_eq!(layout.dots.len(), 1);
+    assert_eq!(layout.dots[0].color, Some([1.0, 0.0, 0.0, 1.0]));
+    // Esc goes back to the month.
+    assert!(widget.navigate(Action::Back, 1));
+    assert!(widget.content.as_ref().unwrap().year.is_none());
+  }
+
+  #[test]
+  fn a_window_makes_the_clock_smaller_than_the_calendar() {
+    let widget = window();
+    let layout = widget.layout.as_ref().unwrap();
+    let digits = layout.digits_ink.1 - layout.digits_ink.0;
+    let grid = layout.grid_ink.1 - layout.grid_ink.0;
+    assert!((digits / grid - 0.4).abs() < 0.01, "{digits} {grid}");
+    // Centred on the calendar.
+    let middle = |(top, bottom): (f32, f32)| (top + bottom) / 2.0;
+    assert!((middle(layout.digits_ink) - middle(layout.grid_ink)).abs() < 0.5);
+    // clock_scale applies on the desktop too.
+    let mut desktop = widget_with(ClockWidgetConfig {
+      clock_scale: Some(0.5),
+      ..ClockWidgetConfig::default()
+    });
+    desktop.set_time(at(Date::new(2026, 11, 29).unwrap(), 10, 40, 0));
+    let layout = desktop.layout.as_ref().unwrap();
+    let digits = layout.digits_ink.1 - layout.digits_ink.0;
+    assert!((digits / 120.0 - 0.5).abs() < 0.01);
+    assert!(layout.targets.is_empty());
   }
 
   fn feed(day: u32, color: Option<[f64; 4]>) -> FeedCalendar {
