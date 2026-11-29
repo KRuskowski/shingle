@@ -200,6 +200,8 @@ pub(crate) struct Events {
   /// `wl_keyboard` focus and key events: `enter KEYS`, `leave`, and
   /// `key CODE pressed` or `key CODE released`.
   pub(crate) keyboard: Vec<String>,
+  /// The surface of each `wl_keyboard.enter`, in order.
+  pub(crate) keyboard_entered: Vec<ObjectId>,
   /// Keymaps received by input-method keyboard grabs, as text.
   pub(crate) grab_keymaps: Vec<String>,
   /// `xdg_toplevel.configure` sizes, with the toplevel they were sent to.
@@ -684,6 +686,35 @@ impl TestClient {
       .collect()
   }
 
+  /// Gives `parent` a desynchronized subsurface at `x`, `y` with a
+  /// committed `width` by `height` buffer and an input region covering
+  /// it, and commits `parent` so that the position applies.
+  pub(crate) fn subsurface(
+    &mut self,
+    compositor: &mut Compositor,
+    parent: &wl_surface::WlSurface,
+    (x, y): (i32, i32),
+    (width, height): (i32, i32),
+  ) -> (wl_surface::WlSurface, wl_subsurface::WlSubsurface) {
+    let wl_compositor = self.bind::<wl_compositor::WlCompositor>(4);
+    let subcompositor = self.bind::<wl_subcompositor::WlSubcompositor>(1);
+    let surface = wl_compositor.create_surface(&self.handle, ());
+    let subsurface =
+      subcompositor.get_subsurface(&surface, parent, &self.handle, ());
+    subsurface.set_position(x, y);
+    subsurface.set_desync();
+    let region = wl_compositor.create_region(&self.handle, ());
+    region.add(0, 0, width, height);
+    surface.set_input_region(Some(&region));
+    region.destroy();
+    let buffer = self.shm_buffer(width, height);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    parent.commit();
+    self.roundtrip(compositor);
+    (surface, subsurface)
+  }
+
   /// Attaches and commits a `width` by `height` shm buffer on `surface`.
   pub(crate) fn attach_buffer(
     &mut self,
@@ -821,7 +852,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
       wl_keyboard::Event::Keymap { fd, size, .. } => {
         events.keymaps.push(read_keymap(&fd, size));
       }
-      wl_keyboard::Event::Enter { keys, .. } => {
+      wl_keyboard::Event::Enter { surface, keys, .. } => {
+        events.keyboard_entered.push(surface.id());
         let codes = keys
           .chunks_exact(4)
           .map(|code| u32::from_ne_bytes(code.try_into().unwrap()))

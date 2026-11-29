@@ -667,7 +667,6 @@ fn focus_object(
   window
 }
 
-/// Walks nested popups to their main surface for the optional Qt workaround.
 /// The surface whose role `object` belongs to: `object` itself, or the
 /// toplevel, popup or other role surface its chain of subsurfaces hangs
 /// from.
@@ -688,6 +687,7 @@ pub(crate) fn role_surface(
   object
 }
 
+/// Walks nested popups to their main surface for the optional Qt workaround.
 fn main_surface(state: &CompositorState, mut object: ObjectId) -> ObjectId {
   loop {
     let Some(surface) = state.surfaces.get(&object) else {
@@ -2436,3 +2436,6 @@ mod tests {
     assert_eq!(timestamp(&state), 5_000);
   }
 }
+
+#[cfg(test)]
+mod subsurface_tests;
