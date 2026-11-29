@@ -1339,6 +1339,17 @@ fn clock_page(config: &ShingleConfig) -> Vec<Widget> {
       "clock_panel",
       clock.panel.as_str().to_owned(),
     ),
+    text_row(
+      "Refresh subscriptions every (minutes)",
+      "clock_refresh_minutes",
+      clock.refresh_minutes.to_string(),
+    ),
+    label(
+      "Subscription URLs are kept in calendars.yaml (mode 0600), not here.",
+      15.0,
+      700.0,
+      30.0,
+    ),
     label(
       "Shingle restarts the widget when this section changes.",
       15.0,

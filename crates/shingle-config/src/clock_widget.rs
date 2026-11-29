@@ -272,6 +272,11 @@ pub struct ClockWidgetConfig {
   pub calendar_file: Option<PathBuf>,
   /// What is drawn behind the widget; default `none`.
   pub panel: ClockPanel,
+  /// How often the calendar subscriptions of
+  /// `$XDG_CONFIG_HOME/shingle/calendars.yaml` are fetched again, in
+  /// minutes, 1–1440; default 15. The URLs themselves never appear in
+  /// this config, which WCM shows and IPC reports.
+  pub refresh_minutes: u32,
 }
 
 impl Default for ClockWidgetConfig {
@@ -292,12 +297,15 @@ impl Default for ClockWidgetConfig {
       week_numbers: false,
       calendar_file: None,
       panel: ClockPanel::None,
+      refresh_minutes: 15,
     }
   }
 }
 
 /// The largest margin accepted, in logical pixels.
 const MAX_MARGIN: i32 = 10_000;
+/// The longest refresh interval accepted: a day.
+const MAX_REFRESH_MINUTES: u32 = 1440;
 
 impl ClockWidgetConfig {
   /// Checks the size, weight, margins and colour.
@@ -323,6 +331,11 @@ impl ClockWidgetConfig {
     }
     if self.font.trim().is_empty() {
       return invalid("clock_widget.font must name a family");
+    }
+    if !(1..=MAX_REFRESH_MINUTES).contains(&self.refresh_minutes) {
+      return invalid(
+        "clock_widget.refresh_minutes must be between 1 and 1440",
+      );
     }
     Ok(())
   }
@@ -383,6 +396,11 @@ impl ClockWidgetConfig {
           (!value.trim().is_empty()).then(|| value.trim().into())
       }
       "panel" => self.panel = value.parse()?,
+      "refresh_minutes" => {
+        self.refresh_minutes = value.trim().parse().map_err(|_| {
+          ConfigError::Invalid(format!("invalid minutes {value:?}"))
+        })?
+      }
       _ => return Ok(false),
     }
     Ok(true)
@@ -419,6 +437,7 @@ mod tests {
     assert_eq!(clock.panel, ClockPanel::Frosted);
     assert_eq!(clock.font, "Fira Mono");
     assert_eq!(clock.calendar_file, Some("/tmp/x.ics".into()));
+    assert_eq!(clock.refresh_minutes, 15);
   }
 
   #[test]
@@ -431,6 +450,8 @@ mod tests {
       "clock_widget: {font: ' '}",
       "clock_widget: {anchor: middle}",
       "clock_widget: {colour: [1, 1, 1, 1]}",
+      "clock_widget: {refresh_minutes: 0}",
+      "clock_widget: {refresh_minutes: 1441}",
     ] {
       assert!(
         ShingleConfig::parse(text, ConfigFormat::Yaml).is_err(),
@@ -466,7 +487,8 @@ mod tests {
   fn a_wayfire_file_reads_the_shingle_clock_section() {
     let (config, warnings) = ShingleConfig::parse_with_warnings(
       "[shingle-clock]\nenabled = true\nanchor = top-left\nmargin_left = \
-       30\ncolor = \\#B5E853FF\nseconds = true\nweek_numbers = yes\n",
+       30\ncolor = \\#B5E853FF\nseconds = true\nweek_numbers = yes\n\
+       refresh_minutes = 5\n",
       ConfigFormat::Wayfire,
     )
     .unwrap();
@@ -475,6 +497,7 @@ mod tests {
     assert!(clock.enabled && clock.seconds && clock.week_numbers);
     assert_eq!(clock.anchor, ClockAnchor::TopLeft);
     assert_eq!(clock.margins.left, 30);
+    assert_eq!(clock.refresh_minutes, 5);
     assert!((clock.color[1] - 232.0 / 255.0).abs() < 1e-9);
     let (config, _) =
       ShingleConfig::parse_with_warnings("[core]\n", ConfigFormat::Wayfire)

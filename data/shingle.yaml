@@ -448,6 +448,10 @@ clock_widget:
   week_start: monday
   week_numbers: false
   panel: none
+  # Calendar subscriptions (Google's "secret address in iCal format",
+  # Outlook's published ICS link) live in calendars.yaml beside this
+  # file, mode 0600, never here; they are fetched this often.
+  refresh_minutes: 15
 
 pointer:
   move_button: super+btn_left

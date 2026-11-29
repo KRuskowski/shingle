@@ -846,6 +846,7 @@ impl Editor {
         clock.calendar_file =
           (!calendar.is_empty()).then_some(PathBuf::from(calendar));
         clock.panel = self.text("clock_panel")?.parse().map_err(parse_error)?;
+        clock.refresh_minutes = self.number("clock_refresh_minutes")?;
         self.config.clock_widget = clock;
       }
     }
@@ -1164,8 +1165,10 @@ mod tests {
     type_into(&mut editor, "clock_week_start", "sunday");
     type_into(&mut editor, "clock_calendar_file", "/tmp/c.ics");
     type_into(&mut editor, "clock_panel", "frosted");
+    type_into(&mut editor, "clock_refresh_minutes", "30");
     assert_eq!(editor.sync_page(), Ok(()));
     let clock = &editor.config.clock_widget;
+    assert_eq!(clock.refresh_minutes, 30);
     assert!(clock.enabled);
     assert_eq!(clock.anchor, shingle_config::ClockAnchor::TopRight);
     assert_eq!(clock.margins.top, 40);
