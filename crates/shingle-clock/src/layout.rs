@@ -1,11 +1,12 @@
 //! Where everything goes, in logical pixels from the surface's top left
 //! corner (docs/design/clock-widget.md, "Layout").
 //!
-//! The clock's digits are `size` tall: their cap height, from the ink
-//! top of the tallest digit to the baseline, not the font size; round
-//! digits overshoot the baseline by a few percent, as in any typeface.
-//! The calendar to their right spans exactly that height, from the ink
-//! top of the weekday header to the baseline of the last week. Its text
+//! The clock's digits are `size` tall: their cap height, the ink top of
+//! a capital H above the baseline, not the font size. Flat digits reach
+//! it exactly; round ones overshoot it and the baseline by a few percent,
+//! as in any typeface. The calendar to their right spans exactly that
+//! height, from the cap height of the weekday header to the baseline of
+//! the last week. Its text
 //! size is fixed by a six-week month with a line pitch of 1.75 times the
 //! text's height; months of four or five weeks spread their lines
 //! further apart, so that the grid's height never changes. The date sits
@@ -178,11 +179,18 @@ pub fn advance(font: &FontArc, px: f32, text: &str) -> f32 {
     .sum()
 }
 
-/// The pixel scale at which the ink from the top of the tallest digit to
-/// the baseline is `height` tall in `font`, and that top at scale 1.
+/// The cap height of `font` at a pixel scale of 1: the ink top of `H`,
+/// which flat digits such as 1, 5 and 7 share and round ones overshoot a
+/// little.
+fn cap_height(font: &FontArc) -> f32 {
+  ink(font, ['H']).0
+}
+
+/// The pixel scale at which the cap height of `font` is `height`, and
+/// that cap height at scale 1.
 fn digits_scale(font: &FontArc, height: f32) -> (f32, f32) {
-  let (top, _) = ink(font, '0'..='9');
-  (height / top, top)
+  let cap = cap_height(font);
+  (height / cap, cap)
 }
 
 /// Lays out `content` with digits `size` logical pixels tall, on a
@@ -197,8 +205,7 @@ pub fn layout(
   let (digits_px, digits_top) = digits_scale(digits_face, size);
   let (date_px, date_top) = digits_scale(text_face, size * DATE_HEIGHT);
   let date_shown = !content.date.is_empty() || !content.title.is_empty();
-  let header_chars = content.weekdays.iter().flat_map(|name| name.chars());
-  let (cal_top, _) = ink(text_face, header_chars.chain('0'..='9'));
+  let cal_top = cap_height(text_face);
   // The grid ends at the last week's baseline, as the digits end at
   // theirs.
   let cal_bottom = 0.0;
@@ -415,7 +422,7 @@ mod tests {
         // The digits' drawn ink spans the size, and round digits
         // overshoot the baseline a little.
         let drawn = drawn_ink(&laid.texts[0], &digits);
-        assert!(drawn.0 >= top - 1e-3 && drawn.0 - top < size * 0.03);
+        assert!((drawn.0 - top).abs() < size * 0.03, "{drawn:?} {top}");
         assert!(drawn.1 >= bottom - 1e-3 && drawn.1 - bottom < size * 0.03);
         // The header's ink starts at the top, and the last week's ends
         // at the bottom.
@@ -428,8 +435,8 @@ mod tests {
           .iter()
           .map(|header| drawn_ink(header, &text).0)
           .fold(f32::MAX, f32::min);
-        assert!(header_top >= top - 1e-3);
-        assert!(header_top - top < size * 0.02, "{header_top} {top}");
+        // Ascenders such as Th's h rise a little above the cap height.
+        assert!((header_top - top).abs() < size * 0.02, "{header_top} {top}");
         let last = laid
           .texts
           .iter()

@@ -132,16 +132,28 @@ fn config_path(
     .or_else(|| set(wayfire))
 }
 
+/// The lock file of the Wayland socket that `WAYLAND_DISPLAY` names in
+/// `runtime`: beside the socket, named after it, whether the variable is
+/// a name or an absolute path. `None` without a display.
+fn lock_path(runtime: Option<&Path>, display: Option<&str>) -> Option<PathBuf> {
+  let display = Path::new(display.filter(|display| !display.is_empty())?);
+  let socket = if display.is_absolute() {
+    display.to_owned()
+  } else {
+    runtime?.join(display)
+  };
+  let name = socket.file_name()?.to_string_lossy().into_owned();
+  Some(socket.with_file_name(format!("{name}.shingle-clock.lock")))
+}
+
 /// Holds an exclusive lock for this Wayland display, so that a second
 /// widget (an `[autostart]` line besides `enabled`, say) leaves at once.
-/// `None` when another holds it; the lock is not needed when it cannot
-/// be taken for other reasons.
+/// `Some(None)` when another holds it; `None` when no lock can be taken,
+/// which does not stop the widget.
 fn single_instance() -> Option<Option<std::fs::File>> {
-  let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-  let display = std::env::var("WAYLAND_DISPLAY")
-    .unwrap_or_else(|_| "wayland-0".into())
-    .replace('/', "_");
-  let path = Path::new(&runtime).join(format!("shingle-clock-{display}.lock"));
+  let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+  let display = std::env::var("WAYLAND_DISPLAY").ok();
+  let path = lock_path(runtime.as_deref(), display.as_deref())?;
   let file = std::fs::OpenOptions::new()
     .create(true)
     .truncate(false)
@@ -281,6 +293,23 @@ mod tests {
       parse(["--help".to_owned()].into_iter()),
       Ok(Action::Help)
     ));
+  }
+
+  #[test]
+  fn the_lock_sits_beside_the_socket() {
+    let runtime = Path::new("/run/user/7");
+    assert_eq!(
+      lock_path(Some(runtime), Some("wayland-1")),
+      Some("/run/user/7/wayland-1.shingle-clock.lock".into())
+    );
+    // The same socket by its absolute path takes the same lock.
+    assert_eq!(
+      lock_path(None, Some("/run/user/7/wayland-1")),
+      Some("/run/user/7/wayland-1.shingle-clock.lock".into())
+    );
+    assert_eq!(lock_path(Some(runtime), None), None);
+    assert_eq!(lock_path(Some(runtime), Some("")), None);
+    assert_eq!(lock_path(None, Some("wayland-1")), None);
   }
 
   #[test]
