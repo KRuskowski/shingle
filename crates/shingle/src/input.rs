@@ -639,6 +639,12 @@ fn focus_object(
     crate::output::set_active(state, &output);
   }
   let pointer_target = object.clone();
+  // The keyboard goes to the surface with the role, never a subsurface
+  // of it: a click inside a client's subsurface, such as the dropdowns
+  // Firefox draws as subsurfaces of its window, must not take the
+  // window's keyboard focus, or the client closes them as it does any
+  // menu on a focus loss (Wayfire focuses the view's main surface).
+  let object = role_surface(state, object);
   let keyboard_target = if state.focus_main_surface_instead_of_popup {
     main_surface(state, object)
   } else {
@@ -662,6 +668,26 @@ fn focus_object(
 }
 
 /// Walks nested popups to their main surface for the optional Qt workaround.
+/// The surface whose role `object` belongs to: `object` itself, or the
+/// toplevel, popup or other role surface its chain of subsurfaces hangs
+/// from.
+pub(crate) fn role_surface(
+  state: &CompositorState,
+  mut object: ObjectId,
+) -> ObjectId {
+  // A cycle cannot form, as wl_subcompositor refuses an ancestor as a
+  // parent; the bound only guards against a broken map.
+  for _ in 0..64 {
+    match state.surfaces.get(&object).map(|surface| &surface.role) {
+      Some(Role::Subsurface { parent, .. }) if *parent != object => {
+        object = parent.clone();
+      }
+      _ => break,
+    }
+  }
+  object
+}
+
 fn main_surface(state: &CompositorState, mut object: ObjectId) -> ObjectId {
   loop {
     let Some(surface) = state.surfaces.get(&object) else {
