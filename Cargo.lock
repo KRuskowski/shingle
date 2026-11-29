@@ -3203,6 +3203,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "shingle-clock"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "fontdb",
+ "libc",
+ "rustix 1.1.6",
+ "serde_json",
+ "shingle-config",
+ "tempfile",
+ "tiny-skia",
+ "wayland-client",
+ "wayland-protocols 0.32.13",
+ "wayland-protocols-wlr 0.3.12",
+]
+
+[[package]]
 name = "shingle-config"
 version = "0.1.0"
 dependencies = [
