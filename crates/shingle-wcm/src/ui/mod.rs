@@ -210,7 +210,7 @@ fn header(ctx: &Ctx, width: f32) -> Widget {
   let app = ctx.app;
   let search_focused = ctx.focused("search");
   let search_width =
-    (ctx.column - 3.0 * (theme::CONTROL + 6.0) - 8.0).clamp(120.0, 560.0);
+    (ctx.column - 3.0 * (theme::CONTROL + 6.0) - 150.0).clamp(120.0, 520.0);
   let field = text_field(
     ctx,
     "search",
@@ -240,7 +240,18 @@ fn header(ctx: &Ctx, width: f32) -> Widget {
   row = row
     .child(icon_button(ctx, "undo", "undo-2", app.history.can_undo()))
     .child(icon_button(ctx, "redo", "redo-2", app.history.can_redo()))
-    .child(icon_button(ctx, "revert", "history", true));
+    .child(if ctx.column >= 600.0 {
+      controls::button(
+        ctx,
+        "revert",
+        Some("history"),
+        "Revert to file",
+        false,
+        true,
+      )
+    } else {
+      icon_button(ctx, "revert", "history", true)
+    });
   Boxed::row()
     .width(width)
     .height(theme::HEADER)
