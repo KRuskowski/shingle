@@ -129,9 +129,14 @@ pub fn set_text(
       number(text, unit, &current)?
     }
     Editor::Duration { .. } => number(text, Unit::Ms, &current)?,
-    Editor::OptionalSeconds { .. } if text.is_empty() => Value::Null,
-    Editor::OptionalSeconds { .. } => {
-      number(text, Unit::Seconds, &Value::Number(0.into()))?
+    Editor::Optional { .. } if text.is_empty() => Value::Null,
+    Editor::Optional { unit, whole, .. } => {
+      let like = if whole {
+        Value::Number(0.into())
+      } else {
+        Value::Number(0.5.into())
+      };
+      number(text, unit, &like)?
     }
     Editor::Color => color(text)?,
     Editor::Colors => Value::Sequence(
@@ -251,9 +256,11 @@ pub fn text(value: &Value, editor: Editor) -> String {
       as_f64(value)
         .map_or_else(String::new, |number| format_number(unit.shown(number)))
     }
-    (Editor::Duration { .. } | Editor::OptionalSeconds { .. }, value) => {
+    (Editor::Duration { .. }, value) => {
       as_f64(value).map_or_else(String::new, format_number)
     }
+    (Editor::Optional { unit, .. }, value) => as_f64(value)
+      .map_or_else(String::new, |number| format_number(unit.shown(number))),
     (Editor::Color, value) => as_rgba(value).map(hex).unwrap_or_default(),
     (Editor::Colors, Value::Sequence(list)) => list
       .iter()
@@ -287,10 +294,8 @@ mod tests {
     let config = ShingleConfig::default();
     let tree = tree(&config);
     for (_, setting) in schema::all() {
-      let optional = matches!(
-        setting.editor,
-        Editor::Path(_) | Editor::OptionalSeconds { .. }
-      );
+      let optional =
+        matches!(setting.editor, Editor::Path(_) | Editor::Optional { .. });
       let value = match get(&tree, setting.key) {
         Some(value) => value,
         // Unset optional values are left out of the YAML.
@@ -378,6 +383,11 @@ mod tests {
     assert_eq!(set.session.path, Some("/s.json".into()));
     let unset = set_text(&set, "session.path", path, " ").unwrap();
     assert_eq!(unset.session.path, None);
+    let scale = schema::find("clock_widget.clock_scale").unwrap().1.editor;
+    let set_scale =
+      set_text(&config, "clock_widget.clock_scale", scale, "0.4").unwrap();
+    assert_eq!(set_scale.clock_widget.clock_scale, Some(0.4));
+    assert!(set_text(&config, "clock_widget.clock_scale", scale, "5").is_err());
     let idle = schema::find("idle.dpms_seconds").unwrap().1.editor;
     let on = set_text(&config, "idle.dpms_seconds", idle, "300").unwrap();
     assert_eq!(on.idle.dpms_seconds, Some(300));

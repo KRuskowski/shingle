@@ -280,10 +280,23 @@ pub enum Editor {
     /// The key of the easing curve the duration animates with.
     easing: Option<&'static str>,
   },
-  /// Seconds that may be off (`null`): a switch and a slider.
-  OptionalSeconds {
+  /// A number that may be unset (`null`): a switch, and a slider with
+  /// the value typed beside it while set.
+  Optional {
+    /// The slider's left end.
+    min: f64,
     /// The slider's right end.
     max: f64,
+    /// The slider's step.
+    step: f64,
+    /// The unit.
+    unit: Unit,
+    /// The value the switch sets.
+    on: f64,
+    /// Whether the value is a whole number.
+    whole: bool,
+    /// What the row says while unset.
+    off: &'static str,
   },
   /// A path that may be unset (`null` when empty).
   Path(&'static str),
@@ -362,6 +375,15 @@ const fn eased(max: f64, easing: &'static str) -> Editor {
 }
 
 const SWITCH: Editor = Editor::Switch;
+const IDLE: Editor = Editor::Optional {
+  min: 0.0,
+  max: 3600.0,
+  step: 10.0,
+  unit: Unit::Seconds,
+  on: 300.0,
+  whole: true,
+  off: "Never",
+};
 const COLOR: Editor = Editor::Color;
 const MATCHER: Editor = Editor::Matcher;
 const ANIMATIONS: &[&str] =
@@ -1508,20 +1530,10 @@ pub const SECTIONS: &[Section] = &[
         "idle.idle_seconds",
         "Tell programs the session is idle",
         "",
-        Editor::OptionalSeconds { max: 3600.0 },
+        IDLE,
       ),
-      s(
-        "idle.dpms_seconds",
-        "Turn the screens off",
-        "",
-        Editor::OptionalSeconds { max: 3600.0 },
-      ),
-      s(
-        "idle.lock_seconds",
-        "Lock the session",
-        "",
-        Editor::OptionalSeconds { max: 3600.0 },
-      ),
+      s("idle.dpms_seconds", "Turn the screens off", "", IDLE),
+      s("idle.lock_seconds", "Lock the session", "", IDLE),
       s(
         "idle.disable_on_fullscreen",
         "Not while a window is fullscreen",
@@ -1857,9 +1869,30 @@ pub const SECTIONS: &[Section] = &[
     settings: &[
       s(
         "clock_widget.size",
-        "Digit height",
+        "Calendar height",
+        "The digits match it unless the clock's size is set.",
+        slider(24.0, 1000.0, 1.0, Unit::Px),
+      ),
+      s(
+        "clock_widget.clock_scale",
+        "Clock's size",
+        "Of the calendar's height. Automatic is 1× on the desktop and \
+         0.4× in a window.",
+        Editor::Optional {
+          min: 0.1,
+          max: 2.0,
+          step: 0.05,
+          unit: Unit::Factor,
+          on: 1.0,
+          whole: false,
+          off: "Automatic",
+        },
+      ),
+      s(
+        "clock_widget.show_date",
+        "Show the date above the clock",
         "",
-        slider(16.0, 400.0, 1.0, Unit::Px),
+        SWITCH,
       ),
       s("clock_widget.font", "Font", "", Editor::Text("Fira Mono")),
       s(

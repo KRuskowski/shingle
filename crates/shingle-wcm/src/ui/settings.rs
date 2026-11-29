@@ -274,29 +274,35 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
       }
       column.build()
     }
-    Editor::OptionalSeconds { max } => {
+    Editor::Optional {
+      min,
+      max,
+      unit,
+      off,
+      ..
+    } => {
       let on = !current.is_null();
       let toggle = switch(ctx, &format!("optional:{key}"), on);
       if !on {
         return Boxed::row()
           .spacing(12.0)
-          .child(label(ctx.m, "Never", theme::BODY, theme::dim()))
+          .child(label(ctx.m, off, theme::BODY, theme::dim()))
           .child(toggle)
           .build();
       }
       let value_width = 92.0;
       let track = (width - value_width - 40.0 - 28.0).max(40.0);
-      let seconds = value::as_f64(&current).unwrap_or(0.0);
+      let shown = value::as_f64(&current).map_or(min, |set| unit.shown(set));
       Boxed::row()
         .spacing(14.0)
         .child(toggle)
         .child(slider(
           ctx,
           &format!("slider:{key}"),
-          (seconds / max) as f32,
+          ((shown - min) / (max - min)) as f32,
           track,
         ))
-        .child(field(ctx, key, "", value_width, "s"))
+        .child(field(ctx, key, "", value_width, unit.suffix()))
         .build()
     }
     Editor::Color => {

@@ -757,10 +757,15 @@ impl App {
         self.commit_focus();
         let current =
           value::read(&self.config, argument).unwrap_or(Value::Null);
-        let next = if current.is_null() {
-          Value::Number(300.into())
-        } else {
-          Value::Null
+        let next = match (current.is_null(), editor_for(argument)) {
+          (
+            true,
+            Editor::Optional {
+              on, whole: true, ..
+            },
+          ) => Value::Number((on as u64).into()),
+          (true, Editor::Optional { on, .. }) => Value::Number(on.into()),
+          _ => Value::Null,
         };
         self.set_value(argument, next, &label_of(argument));
       }
@@ -1179,7 +1184,7 @@ impl App {
       Editor::Duration { max, .. } => {
         (0.0, max, if max > 2000.0 { 50.0 } else { 10.0 })
       }
-      Editor::OptionalSeconds { max } => (0.0, max, 10.0),
+      Editor::Optional { min, max, step, .. } => (min, max, step),
       _ => return,
     };
     let fraction = ((x - track.x) / track.width.max(1.0)).clamp(0.0, 1.0);

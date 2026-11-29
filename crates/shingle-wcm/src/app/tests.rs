@@ -192,6 +192,15 @@ fn switches_choices_and_sliders_change_the_file() {
     ShingleConfig::default().tiling.gaps.inner,
     "one drag, one undo"
   );
+  // An optional number: on at its value, off again.
+  app.show_page(Page::Clock);
+  app.scroll_to = Some("clock_widget.clock_scale".into());
+  click(&mut app, "optional:clock_widget.clock_scale");
+  assert_eq!(on_disk(&path).clock_widget.clock_scale, Some(1.0));
+  click(&mut app, "optional:clock_widget.clock_scale");
+  assert_eq!(on_disk(&path).clock_widget.clock_scale, None);
+  click(&mut app, "toggle:clock_widget.show_date");
+  assert!(on_disk(&path).clock_widget.show_date);
   // Colours: a preset from the palette.
   app.show_page(Page::General);
   click(&mut app, "select:background_color");
