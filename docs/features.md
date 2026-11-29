@@ -281,6 +281,7 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 
 `shingle-clock` is a desktop clock and calendar ([design/clock-widget.md](design/clock-widget.md)): big digits with the date small above them, as tclock shows them, and the month's calendar to their right, exactly as tall as the digits. It sits on the bottom layer, above the wallpaper and under the windows, and every click passes through it. Shingle starts it with the session when `clock_widget.enabled` is set (off by default) and restarts it if it crashes; under Wayfire an `[autostart]` line starts it. It works the same under both.
 
+- **Air and colour.** A window keeps `padding` (12 % of its smaller side by default) free on every side; `clock_color` gives the digits a colour of their own, such as tclock's green `#B5E853`, while the calendar keeps `color`. Both are on WCM's Clock page.
 - **Date.** Off by default; `show_date: true` shows it above the clock, in `date_format`.
 - **Look.** Fira Mono Bold digits (any monospace font without Fira Mono), `HH:MM` or with `seconds` `HH:MM:SS`, 24 hours or `twelve_hour` with AM or PM; the date in `date_format`; the month with its title, weekday names from `week_start` and optional ISO `week_numbers`; today with a faint fill. White by default, or any `color`; no panel, or `panel: frosted` for a faint dark one. Sharp at fractional scales.
 - **Place.** `anchor` (`center`, an edge or a corner) and `margins` on the `output` named, by default centred on the first output; `size` is the digits' height in logical pixels.

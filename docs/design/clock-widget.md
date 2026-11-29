@@ -1,6 +1,6 @@
 # Clock widget design
 
-Status: built, 2026-11-29, on branch `shingle-clock-widget`; calendar subscriptions (sections 13 and 14) and the window mode (section 15) on branch `shingle-clock-feeds`, and navigation (section 16) on `shingle-clock-nav`, the same day. The Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
+Status: built, 2026-11-29, on branch `shingle-clock-widget`; calendar subscriptions (sections 13 and 14) and the window mode (section 15) on branch `shingle-clock-feeds`, navigation (section 16) on `shingle-clock-nav`, and the window's padding and clock colour (section 17) on `shingle-clock-style`, the same day. The Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
 
 Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and viewporter protocols; `timerfd_create(2)` (`TFD_TIMER_ABSTIME`, `TFD_TIMER_CANCEL_ON_SET`), `inotify(7)`, `tzset(3)`, `strftime(3)`; RFC 5545 (iCalendar); fontdb 0.15 and ab_glyph, already in the tree for resvg and the lock screen; the launcher's shm and fractional-scale code ([launcher.md](launcher.md)); the operator's minimal look (white outlines and text, as the lock screen and the launcher).
 
@@ -24,6 +24,7 @@ Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and view
 | 14 | Two-way sync | Planned, not built: the widget reads only local files; sync tools (vdirsyncer for Google and CalDAV, a small Microsoft Graph helper with device-code OAuth and the keyring) write a vdir it reads and its click mode writes |
 | 15 | Window mode | `shingle-clock --window` or `clock_widget.mode: window`: an `xdg_toplevel` (`shingle-clock`, "Clock") that tiles, the same layout fitted and centred into its size over an opaque `background`; the lock is per mode |
 | 16 | Navigation | In a window: the calendar the main part with the clock at `clock_scale` (0.4) of its height and no date by default; keys, the wheel and clickable arrows step months and years, the title opens a year of twelve months, back to today after a minute without input |
+| 17 | Window style | `padding` (0.12 of the window's smaller side on each side) around the layout in a window; `clock_color` for the digits, the calendar keeping `color` |
 
 ## 1. Process
 
@@ -121,7 +122,7 @@ A directory of `.ics` files (vdirsyncer's layout) is the natural next source, re
 
 ### Decision
 
-The `clock_widget:` section (crates/shingle-config/src/clock_widget.rs): `enabled` (false), `show_date` (false), `clock_scale` (unset: 1 on the desktop, 0.4 in a window; section 3), `mode` (`desktop` or `window`, section 15), `background` (the window's, `#111111`), `refresh_minutes` (15, section 13), `output` (empty: the first), `anchor` (`center`), `margins` (`{top, right, bottom, left}`, 0), `size` (120, 24 to 1000; the calendar's height, the digits' too unless `clock_scale`), `font` (`Fira Mono`), `weight` (700, 100 to 900), `color` (`[1, 1, 1, 1]`), `twelve_hour` (false; `12h` is accepted too), `seconds` (false), `date_format` (`%Y-%m-%d`), `week_start` (`monday`), `week_numbers` (false), `calendar_file` (unset: `$XDG_DATA_HOME/shingle/calendar.ics`) and `panel` (`none`). A Wayfire file has no such widget, so its import reads Shingle's own `[shingle-clock]` section with the same keys (`margin_top`, `margin_right`, `margin_bottom`, `margin_left` for the margins, colours in Wayfire's notation), which Wayfire itself ignores; without it the widget is off. WCM edits the section on its Clock widget page.
+The `clock_widget:` section (crates/shingle-config/src/clock_widget.rs): `enabled` (false), `padding` (0.12, section 17), `clock_color` (unset: `color`), `show_date` (false), `clock_scale` (unset: 1 on the desktop, 0.4 in a window; section 3), `mode` (`desktop` or `window`, section 15), `background` (the window's, `#111111`), `refresh_minutes` (15, section 13), `output` (empty: the first), `anchor` (`center`), `margins` (`{top, right, bottom, left}`, 0), `size` (120, 24 to 1000; the calendar's height, the digits' too unless `clock_scale`), `font` (`Fira Mono`), `weight` (700, 100 to 900), `color` (`[1, 1, 1, 1]`), `twelve_hour` (false; `12h` is accepted too), `seconds` (false), `date_format` (`%Y-%m-%d`), `week_start` (`monday`), `week_numbers` (false), `calendar_file` (unset: `$XDG_DATA_HOME/shingle/calendar.ics`) and `panel` (`none`). A Wayfire file has no such widget, so its import reads Shingle's own `[shingle-clock]` section with the same keys (`margin_top`, `margin_right`, `margin_bottom`, `margin_left` for the margins, colours in Wayfire's notation), which Wayfire itself ignores; without it the widget is off. WCM edits the section on its Clock widget page.
 
 The widget finds its config as `--config`, else `SHINGLE_CONFIG_FILE` (which Shingle sets for it), else Shingle's default file when it exists, else `WAYFIRE_CONFIG_FILE` (which Wayfire sets), else the defaults.
 
@@ -232,7 +233,7 @@ The operator, after trying the window (2026-11-29): "we dont need the date above
 
 ### Decision
 
-- **Layout.** In a window the calendar is the main part: the clock is `clock_scale` (0.4 unless set) of the calendar's height, vertically centred to its left, the gap 0.42 of the calendar's height times the scale, at least half that; the whole is fitted and centred in the window as before (section 15), so a wide tile fills its height with the calendar. The date line is off in both modes unless `show_date`. The desktop keeps the equal heights unless `clock_scale` is set, and takes no input.
+- **Layout.** In a window the calendar is the main part: the clock is `clock_scale` (0.4 unless set) of the calendar's height, vertically centred to its left, the gap 0.42 of the calendar's height times the scale, at least 0.6 of that (a quarter of the calendar's height beside the window's clock, since `shingle-clock-style`); the whole is fitted and centred in the window as before (section 15), so a wide tile fills its height with the calendar. The date line is off in both modes unless `show_date`. The desktop keeps the equal heights unless `clock_scale` is set, and takes no input.
 - **Keys** (the window has the keyboard; keysyms through xkbcommon from the compositor's keymap, so `[`, `]` and `t` follow the layout): Left/Right and Page Up/Down the month before and after; with Shift, or `[` and `]` (or `{` and `}`), the year; Home or `t` today; Esc the month from the year view.
 - **Pointer.** The wheel steps months, one per click (smooth scrolling one per 15 pixels), with Shift or sideways years, at most twelve steps a frame. Small `‹` and `›` arrows sit beside the title (`<` `>` in a face without them) with generous hit boxes, and the cursor is the hand over them, the title and the year view's months through cursor-shape-v1 (`pointer`), else the default arrow. A click on an arrow steps, on the title shows the year view, on a small month opens it.
 - **Year view.** Twelve small months in four columns and three rows, as tall as the month grid: each with its short name and its weeks without weekday names, event dots in their calendar's colour, today's month marked with today's faint fill. Steps move whole years there; Esc returns to the month the year view was opened from, in the year shown.
@@ -246,6 +247,17 @@ The operator, after trying the window (2026-11-29): "we dont need the date above
 - **Evdev key codes without a keymap.** `[`, `]` and `t` sit elsewhere on other layouts; the window gets the compositor's keymap anyway.
 - **A slide between months.** Optional in the request; it would need frame callbacks and an animation clock in a client that otherwise wakes once a minute.
 - **The year view stepping months.** Steps of a month in a view of twelve change nothing visible but the marked month; years are what the view is for.
+
+## 17. Window style
+
+The operator, after the navigation (2026-11-29): "the calendar is too big, could use more spacing around; having the clock in my tclock green for extra style points".
+
+### Decision
+
+- **Padding.** `clock_widget.padding` (0 to 0.4, default 0.12) is the window mode's space on each side, as a fraction of the window's smaller side: the layout is fitted, aspect kept, into the window less that border and centred (crates/shingle-clock/src/layout.rs, `fit`). In a 1280x720 window that is 86 pixels on every side, so the calendar and clock sit smaller with air around them. A fraction of the smaller side gives the same border at any tile size and on every side; pixels would vanish in a large tile and swallow a small one. The desktop keeps `margins`, which place the surface rather than pad it.
+- **Gap.** Beside the window's smaller clock the gap is a quarter of the calendar's height (0.42 times `clock_scale`, at least 0.6 of 0.42); beside equal digits it stays 0.42.
+- **Clock colour.** `clock_widget.clock_color` (unset by default, meaning `color`) colours the digits, AM or PM and the date above them, the clock's own parts as in tclock; the calendar, its title, arrows and dots keep `color`. tclock's green is `#B5E853`.
+- **Config.** Both have `[shingle-clock]` keys (`padding`, `clock_color`, empty for unset) and rows on WCM's Clock page: a slider from 0 to 40 % and a swatch with a hex field, where an empty hex unsets the clock's colour and the swatch shows the colour it falls back to.
 
 ## Decisions
 
@@ -273,6 +285,7 @@ The operator, after trying the window (2026-11-29): "we dont need the date above
 22. `show_date` off by default in both modes; `size` is the calendar's height and `clock_scale` the digits' fraction of it, unset 1 on the desktop (the equal heights) and 0.4 in a window.
 23. The window's calendar navigates by keys through the compositor's keymap, the wheel (Shift or sideways for years), clickable arrows with the hand cursor, and a year view of twelve small months from a click on the title; it returns to today's month a minute after the last input and otherwise sleeps as before; no slide. The desktop takes no input.
 24. `stipc/feed_axis`, Shingle's own, scrolls the STIPC pointer by wheel clicks for tests.
+25. In a window the layout is fitted inside `padding` (0.12) of the smaller side on each side, and the gap beside its smaller clock is a quarter of the calendar's height; `clock_color` colours the clock's digits, AM or PM and date, unset meaning `color`, which the calendar keeps.
 
 ## As built
 
