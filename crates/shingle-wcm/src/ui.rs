@@ -1306,9 +1306,22 @@ fn clock_page(config: &ShingleConfig) -> Vec<Widget> {
       ),
     ),
     text_row(
-      "Digit height (logical pixels)",
+      "Calendar height (logical pixels)",
       "clock_size",
       clock.size.to_string(),
+    ),
+    text_row(
+      "Clock height / calendar height (empty: 1 desktop, 0.4 window)",
+      "clock_clock_scale",
+      clock
+        .clock_scale
+        .map(|scale| scale.to_string())
+        .unwrap_or_default(),
+    ),
+    checkbox_row(
+      "clock_show_date",
+      "Show the date above the clock",
+      clock.show_date,
     ),
     text_row("Font family", "clock_font", clock.font.clone()),
     text_row(

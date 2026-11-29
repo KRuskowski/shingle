@@ -441,12 +441,16 @@ clock_widget:
   output: ""
   anchor: center
   margins: {top: 0, right: 0, bottom: 0, left: 0}
+  # The calendar's height; the clock's digits are clock_scale of it
+  # (unset: as tall on the desktop, 0.4 in a window).
   size: 120
+  # clock_scale: 0.4
   font: Fira Mono
   weight: 700
   color: [1.0, 1.0, 1.0, 1.0]
   twelve_hour: false
   seconds: false
+  show_date: false
   date_format: "%Y-%m-%d"
   week_start: monday
   week_numbers: false

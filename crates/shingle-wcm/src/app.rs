@@ -834,6 +834,15 @@ impl Editor {
           left,
         };
         clock.size = self.number("clock_size")?;
+        let scale = self.text("clock_clock_scale")?;
+        clock.clock_scale = if scale.is_empty() {
+          None
+        } else {
+          Some(scale.parse().map_err(|_| {
+            format!("clock_widget.clock_scale: not a number: {scale:?}")
+          })?)
+        };
+        clock.show_date = self.checkbox("clock_show_date")?;
         clock.font = self.text("clock_font")?;
         clock.weight = self.number("clock_weight")?;
         clock.color = shingle_config::parse_color(&self.text("clock_color")?)
@@ -1171,11 +1180,14 @@ mod tests {
     type_into(&mut editor, "clock_panel", "frosted");
     type_into(&mut editor, "clock_refresh_minutes", "30");
     type_into(&mut editor, "clock_mode", "window");
+    type_into(&mut editor, "clock_clock_scale", "0.3");
     type_into(&mut editor, "clock_background", "#222222");
     assert_eq!(editor.sync_page(), Ok(()));
     let clock = &editor.config.clock_widget;
     assert_eq!(clock.refresh_minutes, 30);
     assert_eq!(clock.mode, shingle_config::ClockMode::Window);
+    assert_eq!(clock.clock_scale, Some(0.3));
+    assert!(!clock.show_date);
     assert!((clock.background[0] - 34.0 / 255.0).abs() < 1e-9);
     assert!(clock.enabled);
     assert_eq!(clock.anchor, shingle_config::ClockAnchor::TopRight);

@@ -283,9 +283,15 @@ pub struct ClockWidgetConfig {
   pub anchor: ClockAnchor,
   /// The distance from the anchored edges.
   pub margins: ClockMargins,
-  /// The height of the clock's digits in logical pixels, which the
-  /// calendar matches; 24–1000; default 120.
+  /// The height of the calendar in logical pixels, which the clock's
+  /// digits match unless `clock_scale` is set; 24–1000; default 120.
+  /// A window scales the whole to its size.
   pub size: f64,
+  /// The digits' height as a fraction of the calendar's, 0.1–2; unset
+  /// (the default) for 1 on the desktop, the same height, and 0.4 in a
+  /// window, where the calendar is the main part.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub clock_scale: Option<f64>,
   /// The font family, found with fontdb; default `Fira Mono`, falling
   /// back to any monospace font.
   pub font: String,
@@ -300,8 +306,10 @@ pub struct ClockWidgetConfig {
   /// Whether the seconds are shown; the widget then wakes every second
   /// instead of every minute. Default false.
   pub seconds: bool,
+  /// Whether the date is shown above the digits; default false.
+  pub show_date: bool,
   /// The date above the digits, in strftime's notation; default
-  /// `%Y-%m-%d`, as tclock. Empty hides it.
+  /// `%Y-%m-%d`, as tclock. Empty hides it too.
   pub date_format: String,
   /// The first day of the calendar's weeks; default `monday`.
   pub week_start: WeekStart,
@@ -333,11 +341,13 @@ impl Default for ClockWidgetConfig {
       anchor: ClockAnchor::Center,
       margins: ClockMargins::default(),
       size: 120.0,
+      clock_scale: None,
       font: "Fira Mono".into(),
       weight: 700,
       color: [1.0, 1.0, 1.0, 1.0],
       twelve_hour: false,
       seconds: false,
+      show_date: false,
       date_format: "%Y-%m-%d".into(),
       week_start: WeekStart::Monday,
       week_numbers: false,
@@ -360,6 +370,12 @@ impl ClockWidgetConfig {
     let invalid = |message: &str| Err(ConfigError::Invalid(message.into()));
     if !self.size.is_finite() || !(24.0..=1000.0).contains(&self.size) {
       return invalid("clock_widget.size must be between 24 and 1000");
+    }
+    if self
+      .clock_scale
+      .is_some_and(|scale| !scale.is_finite() || !(0.1..=2.0).contains(&scale))
+    {
+      return invalid("clock_widget.clock_scale must be between 0.1 and 2");
     }
     if !(100..=900).contains(&self.weight) {
       return invalid("clock_widget.weight must be between 100 and 900");
@@ -445,6 +461,14 @@ impl ClockWidgetConfig {
       "twelve_hour" | "12h" => self.twelve_hour = boolean(value)?,
       "seconds" => self.seconds = boolean(value)?,
       "date_format" => self.date_format = value.to_owned(),
+      "show_date" => self.show_date = boolean(value)?,
+      "clock_scale" => {
+        self.clock_scale = if value.trim().is_empty() {
+          None
+        } else {
+          Some(number(value)?)
+        }
+      }
       "week_start" => self.week_start = value.parse()?,
       "week_numbers" => self.week_numbers = boolean(value)?,
       "calendar_file" => {
@@ -495,6 +519,8 @@ mod tests {
     assert_eq!(clock.calendar_file, Some("/tmp/x.ics".into()));
     assert_eq!(clock.refresh_minutes, 15);
     assert_eq!(clock.mode, ClockMode::Desktop);
+    assert!(!clock.show_date);
+    assert_eq!(clock.clock_scale, None);
     assert_eq!(clock.background[3], 1.0);
     let config = ShingleConfig::parse(
       "clock_widget: {mode: window, background: [0.1, 0.2, 0.3, 1]}",
@@ -517,6 +543,8 @@ mod tests {
       "clock_widget: {colour: [1, 1, 1, 1]}",
       "clock_widget: {refresh_minutes: 0}",
       "clock_widget: {mode: tile}",
+      "clock_widget: {clock_scale: 0.05}",
+      "clock_widget: {clock_scale: 3}",
       "clock_widget: {background: [0, 0, 2, 1]}",
       "clock_widget: {refresh_minutes: 1441}",
     ] {
@@ -555,7 +583,8 @@ mod tests {
     let (config, warnings) = ShingleConfig::parse_with_warnings(
       "[shingle-clock]\nenabled = true\nanchor = top-left\nmargin_left = \
        30\ncolor = \\#B5E853FF\nseconds = true\nweek_numbers = yes\n\
-       refresh_minutes = 5\nmode = window\nbackground = \\#202020\n",
+       refresh_minutes = 5\nmode = window\nbackground = \\#202020\n\
+       show_date = true\nclock_scale = 0.5\n",
       ConfigFormat::Wayfire,
     )
     .unwrap();
@@ -566,6 +595,8 @@ mod tests {
     assert_eq!(clock.margins.left, 30);
     assert_eq!(clock.refresh_minutes, 5);
     assert_eq!(clock.mode, ClockMode::Window);
+    assert!(clock.show_date);
+    assert_eq!(clock.clock_scale, Some(0.5));
     assert!((clock.background[0] - 32.0 / 255.0).abs() < 1e-9);
     assert!((clock.color[1] - 232.0 / 255.0).abs() < 1e-9);
     let (config, _) =
