@@ -1,7 +1,8 @@
 //! What wakes the widget besides the compositor: a `timerfd` on the
 //! real-time clock armed for the next minute (or second), which also
 //! fires when the clock is set, and an inotify watch on the calendar
-//! file's directory. Between them the widget sleeps in `poll(2)`.
+//! file's directory (also used for the subscriptions file). Between
+//! them the widget sleeps in `poll(2)`.
 
 use std::{
   ffi::OsString,
@@ -107,8 +108,8 @@ pub fn default_calendar_path() -> Option<PathBuf> {
 }
 
 /// An inotify watch on one file's directory, which sees the file
-/// written, replaced by a rename (as editors and sync tools save) or
-/// removed.
+/// written, replaced by a rename (as editors and sync tools save),
+/// removed or given another mode (`chmod`).
 pub struct FileWatch {
   fd: OwnedFd,
   name: OsString,
@@ -133,6 +134,7 @@ impl FileWatch {
       &fd,
       directory,
       inotify::WatchFlags::CLOSE_WRITE
+        | inotify::WatchFlags::ATTRIB
         | inotify::WatchFlags::MOVED_TO
         | inotify::WatchFlags::MOVED_FROM
         | inotify::WatchFlags::CREATE
@@ -224,6 +226,12 @@ mod tests {
     std::fs::write(&temporary, "x").unwrap();
     assert!(!watch.changed());
     std::fs::rename(&temporary, &path).unwrap();
+    assert!(watch.changed());
+    std::fs::set_permissions(
+      &path,
+      std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     assert!(watch.changed());
     std::fs::remove_file(&path).unwrap();
     assert!(watch.changed());

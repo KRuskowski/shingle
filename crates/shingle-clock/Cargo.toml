@@ -17,10 +17,20 @@ jiff = { version = "0.2", default-features = false, features = [
   "tzdb-zoneinfo",
 ] }
 libc = "0.2"
+# SHA-256 for the cache's file names; already in the tree for rustls.
+ring = "0.17"
 rustix.workspace = true
+serde = { workspace = true }
 serde_json.workspace = true
+serde_yaml.workspace = true
 shingle-config = { path = "../shingle-config" }
 tiny-skia = "0.11"
+# Calendar subscriptions over HTTPS: rustls with webpki's roots, gzip, no
+# OpenSSL.
+ureq = { version = "3.5", default-features = false, features = [
+  "rustls",
+  "gzip",
+] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
