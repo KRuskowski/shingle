@@ -17,7 +17,7 @@
 | `shingle-idle` | Idle, DPMS, fullscreen suppression and the lock state machine, with `Starting` and `LockState::hides_clients`. |
 | `shingle-auth` | PAM authentication for the lock client. |
 | `shingle-lock` | The lock screen: an `ext-session-lock-v1` client with swaylock's options, screenshots through wlr-screencopy blurred and drifting on the GPU, the clock and the password input in the minimal or the swaylock style. |
-| `shingle-wcm` | Graphical configuration manager built on [Gloomy](https://github.com/KRuskowski/gloomy). |
+| `shingle-wcm` | Shingle Settings, the configuration manager built on [Gloomy](https://github.com/KRuskowski/gloomy): every setting as a row of a table keyed by its YAML path, live apply with undo, search, the Monitors and Keys pages ([design/wcm.md](design/wcm.md)). |
 | `shingle-screenshot` | Screenshots of outputs through wlr-screencopy on their own event queue, which `shingle-lock`, `shingle-launcher` and `shingle-shot` share: requests sent at once and waited for on any thread, 8-, 10- and 24-bit shm formats, and the choice of a capture for an output (`pick_capture`). |
 | `shingle-launcher` | Application launcher: a layer-shell client drawing Gloomy widgets on lavapipe into `wl_shm`, by default in the minimal style over a blurred capture of its output, with discovery, fuzzy matching, frecency and the user's layout file in a library unit-tested without Wayland ([design/launcher.md](design/launcher.md)). With `--power` it is the power menu ([design/power-menu.md](design/power-menu.md)). |
 | `shingle-shot` | Annotating screenshot tool: a layer-shell client per output showing the frozen capture, with the region, window or output chosen, annotations drawn with tiny-skia into `wl_shm`, Lucide icons through resvg, and the PNG copied (served by a forked process) or saved; everything but the Wayland client in a library unit-tested without a compositor |
@@ -161,7 +161,7 @@
 | The `power:` config section (`PowerConfig`) and the Ctrl+Alt+Delete binding of a Wayfire import | `crates/shingle-config/src/power.rs` |
 | Power menu: state, confirmation, actions through a faked `System`, panel, built-in Lucide icons, and the launcher's Session entries | `crates/shingle-launcher/src/power.rs`, `power_view.rs`, `lucide.rs`, `client.rs` (`run_power`, `schedule_expiry`), `model.rs` (`with_power`); real-run checks `tools/gpu_test/power_checks.py` |
 | Clock widget: the `clock_widget:` section, dates and the month grid, local time and texts, the iCalendar reader (time zones, recurrence), calendar subscriptions (file, fetching, schedule, cache, fetch thread), fonts, layout, drawing, timer and file watch, layer surface, and Shingle's supervisor | `crates/shingle-config/src/clock_widget.rs`, `crates/shingle-clock/src/civil.rs`, `clock.rs`, `ics.rs`, `ics/rrule.rs`, `ics/zone.rs`, `feeds.rs`, `feeds/`, `font.rs`, `layout.rs`, `draw.rs`, `wake.rs`, `widget.rs`, `client.rs`, `crates/shingle-frontend/src/clock_widget.rs`; real-run checks `tools/gpu_test/clock_checks.py`, `tools/gpu_test/clock_feed_checks.py` |
-| WCM's pages, the Launcher page among them | `crates/shingle-wcm/src/ui.rs`, `app.rs` |
+| WCM's settings, pages and editors | `crates/shingle-wcm/src/schema.rs` (the table), `value.rs`, `app.rs`, `ui/` |
 
 ## Design rules
 

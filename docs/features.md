@@ -294,6 +294,17 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
 - **swaylock options.** `shingle-lock` reads `$XDG_CONFIG_HOME/swaylock/config` (or `-C`), then `lock.options` of Shingle's config, then its command line, with swaylock's names: `daemonize`, `show-failed-attempts`, `clock`, `screenshot`, `effect-blur`, `effect-vignette`, `color`, `font`, `font-size`, `indicator`, `indicator-radius`, `indicator-thickness`, every `*-color` with its `-clear`, `-ver` and `-wrong` forms, `line-uses-inside`, `line-uses-ring`, `grace`, `grace-no-mouse`, `grace-no-touch`, `datestr`, `timestr`, `ignore-empty-password` and the Caps Lock and keyboard layout options. The colour, indicator size and `indicator` options apply to the swaylock style only, and the minimal style warns once when they are set. Options it does not draw (images, other effects) and unknown ones warn and are ignored. `daemonize` returns once the session is locked, so `swayidle -w … before-sleep 'shingle-lock -f'` holds a suspend until the lock is up.
 - **Switching from swaylock.** A Wayfire import runs `shingle-lock` wherever a `[command]` or `[autostart]` entry runs a bare `swaylock`, with the same arguments, and warns; `/usr/bin/swaylock` keeps swaylock ([design/lock-screen.md](design/lock-screen.md#6-switching-from-swaylock)).
 
+## Shingle Settings (WCM)
+
+`shingle-wcm`, "Shingle Settings" in application menus (data/shingle-wcm.desktop), edits Shingle's YAML ([design](design/wcm.md)). Started without `--config` it edits the file the running Shingle reads, which it asks over IPC.
+
+- **Pages and search.** A sidebar of pages (General, Monitors, Tiling, Workspaces, Focus, Expo, Animations & effects, Keys, Commands, Window rules, Keyboard & mouse, Idle & session, Lock screen, Launcher, Screenshots, Power menu, Clock) and a search field that finds any setting by label, YAML key or description, any binding by action or keys, and jumps to it. Typing anywhere searches; Ctrl+F focuses the field.
+- **Editors.** Switches, sliders with their unit and the value typed beside them, segmented choices and lists, colour swatches with hex and a palette, durations with their easing curve, timeouts that can be off.
+- **Live apply.** Each change is checked as Shingle checks its file and written at once; a refused value stays in its field with the reason and is never written. The status line says whether Shingle reloaded the file or what it refused, from Shingle's `shingle/config-status`. Undo and redo (Ctrl+Z, Ctrl+Shift+Z), Revert to file and Reset section to defaults.
+- **Monitors.** The outputs from Shingle's `shingle/list-outputs`, dragged into place with snapping, with gap and overlap warnings and each output's switch, mode, scale, rotation and VRR. Apply writes the `outputs` entries; the outputs go back after 15 s unless kept.
+- **Keys.** Every binding by area with its action in words, a recorder that takes the next chord (Esc cancels, Backspace turns the binding off) even when Shingle binds it, and every conflict listed, commands included. The Commands page picks a command from the desktop applications.
+- **Wayfire files.** `--config wayfire.ini` imports the file and writes every change to YAML (`--output`, or Shingle's default file); the INI is never written. `--check` validates a file, `--export-yaml` converts one, and `--screenshot PATH` or `--screenshots DIR` draw pages headlessly.
+
 ## Clients and protocols
 
 ### Client environment
