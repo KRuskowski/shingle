@@ -760,7 +760,7 @@ def lazy_checks(results, binary, work):
   spawn = ['sh', '-c', f'echo "${{DISPLAY-unset}}" > {spawn_out}']
   shingle = Shingle(binary, work, 'lazy', config, spawn=spawn)
   methods = shingle.call('list-methods')['methods']
-  results.check('list-methods returns 89 methods', len(methods) == 89,
+  results.check('list-methods returns 90 methods', len(methods) == 90,
                 f'{len(methods)}')
   results.check(
       'list-methods has the XWayland methods',

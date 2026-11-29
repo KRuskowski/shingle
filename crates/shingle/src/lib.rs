@@ -1205,6 +1205,15 @@ pub enum Event {
     /// The step.
     gesture: Gesture,
   },
+  /// `stipc/feed_axis` scrolled the STIPC pointer `device` by wheel
+  /// clicks. Only emitted after [`Compositor::set_stipc_pointer_events`];
+  /// the frontend handles it as that device's scroll.
+  StipcAxis {
+    /// The pointer STIPC feeds.
+    device: InputDeviceId,
+    /// The scroll.
+    axis: Axis,
+  },
   /// `output` shows workspace set `wset` after a `wsets` binding or
   /// `wsets/set-output-wset` selected it there, even one it showed
   /// already, or after the set it showed was taken by another output and

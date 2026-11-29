@@ -89,10 +89,11 @@ def global_checks(results, shingle):
   results.check('WG-4: wayland-info lists zwf_shell_manager_v2 version 3',
                 version == 3, f'version {version}')
   methods = shingle.ipc.call('list-methods').get('methods', [])
-  # 88 since the soak tests' stipc/object_counts, 89 with shingle/quit.
-  results.check('WG-4: list-methods has wayfire-shell/toggle_menu (89 '
+  # 88 since the soak tests' stipc/object_counts, 89 with shingle/quit,
+  # 90 with stipc/feed_axis.
+  results.check('WG-4: list-methods has wayfire-shell/toggle_menu (90 '
                 'methods)', 'wayfire-shell/toggle_menu' in methods
-                and len(methods) == 89, f'{len(methods)} methods')
+                and len(methods) == 90, f'{len(methods)} methods')
 
 def hotspot_checks(results, shingle, client, shell_outputs, rects):
   """An edge hotspot of HEADLESS-2 enters after its timeout and leaves."""

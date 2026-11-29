@@ -935,6 +935,9 @@ impl Frontend {
           device,
           InputEvent::PointerButton { code, pressed },
         ),
+        Event::StipcAxis { device, axis } => {
+          self.dispatch_input(host, device, InputEvent::PointerAxis(axis))
+        }
         Event::StipcGesture {
           device,
           kind,

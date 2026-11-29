@@ -16,7 +16,7 @@ use wayland_server::Resource;
 
 use crate::{
   decoration::Mode as DecorationMode,
-  input,
+  input::{self, Axis, AxisSource},
   input_device::{self, InputDeviceId, InputDeviceKind, stipc_device},
   pointer_gestures::{Gesture, PointerGesture},
   shell,
@@ -72,6 +72,7 @@ fn holds_reply(method: Option<&str>) -> bool {
       "stipc/feed_key"
         | "stipc/feed_button"
         | "stipc/feed_gesture"
+        | "stipc/feed_axis"
         | "stipc/move_cursor"
         | "stipc/touch"
         | "stipc/touch_release"
@@ -540,6 +541,7 @@ const SUPPORTED_METHODS: &[&str] = &[
   "simple-tile/set-show-maximized",
   "stipc/create_wayland_output",
   "stipc/destroy_wayland_output",
+  "stipc/feed_axis",
   "stipc/feed_button",
   "stipc/feed_gesture",
   "stipc/feed_key",
@@ -2309,6 +2311,64 @@ fn feed_gesture(state: &mut CompositorState, data: &Value) -> Value {
   json_ok()
 }
 
+/// The scroll distance of one wheel click, as libinput reports it.
+const WHEEL_CLICK: f64 = 15.0;
+
+/// The scroll of a `stipc/feed_axis` request, Shingle's own method:
+/// `{"steps": N, "axis": "vertical"|"horizontal"}`, `N` wheel clicks,
+/// positive down or right.
+fn axis_request(data: &Value) -> Result<Axis, &'static str> {
+  let steps = data
+    .get("steps")
+    .and_then(Value::as_i64)
+    .and_then(|steps| i32::try_from(steps).ok())
+    .filter(|steps| *steps != 0 && steps.abs() <= 100)
+    .ok_or("missing or invalid steps")?;
+  let horizontal = match data.get("axis").and_then(Value::as_str) {
+    None | Some("vertical") => false,
+    Some("horizontal") => true,
+    Some(_) => return Err("axis must be vertical or horizontal"),
+  };
+  let value = f64::from(steps) * WHEEL_CLICK;
+  Ok(if horizontal {
+    Axis {
+      horizontal: value,
+      horizontal_steps: steps,
+      source: AxisSource::Wheel,
+      ..Axis::default()
+    }
+  } else {
+    Axis {
+      vertical: value,
+      vertical_steps: steps,
+      source: AxisSource::Wheel,
+      ..Axis::default()
+    }
+  })
+}
+
+/// `stipc/feed_axis`: wheel clicks of the STIPC pointer, which a
+/// frontend gets as [`crate::Event::StipcAxis`] and a compositor without
+/// one sends to the surface under the pointer.
+fn feed_axis(state: &mut CompositorState, data: &Value) -> Value {
+  let axis = match axis_request(data) {
+    Ok(axis) => axis,
+    Err(error) => return json_error(error),
+  };
+  let Some(pointer) = stipc_device(state, InputDeviceKind::Pointer) else {
+    return json_ok();
+  };
+  if !state.stipc_pointer_events {
+    input_device::pointer_axis_detailed(state, pointer, axis);
+  } else if input_device::session_active(state) {
+    state.events.push(crate::Event::StipcAxis {
+      device: pointer,
+      axis,
+    });
+  }
+  json_ok()
+}
+
 fn move_cursor(state: &mut CompositorState, data: &Value) -> Value {
   let Some(x) = data.get("x").and_then(Value::as_f64) else {
     return json_error("missing or invalid x coordinate");
@@ -3433,6 +3493,7 @@ pub(crate) fn respond(state: &mut CompositorState, message: &Value) -> Value {
     "stipc/feed_key" => feed_key(state, data),
     "stipc/feed_button" => feed_button(state, data),
     "stipc/feed_gesture" => feed_gesture(state, data),
+    "stipc/feed_axis" => feed_axis(state, data),
     "stipc/get_display" => json!({
         "wayland": state.socket_name.to_string_lossy(),
         "xwayland": state.xwayland.display.as_deref().unwrap_or_default(),
@@ -3685,12 +3746,12 @@ mod tests {
   }
 
   #[test]
-  fn list_methods_reports_89_sorted_methods_with_input_devices() {
+  fn list_methods_reports_90_sorted_methods_with_input_devices() {
     let mut state = test_state();
     let reply = call(&mut state, "list-methods", Value::Null);
     let methods = reply["methods"].as_array().unwrap();
-    assert_eq!(methods.len(), 89);
-    assert_eq!(SUPPORTED_METHODS.len(), 89);
+    assert_eq!(methods.len(), 90);
+    assert_eq!(SUPPORTED_METHODS.len(), 90);
     assert!(SUPPORTED_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
     for method in [
       "input/list-devices",
@@ -3888,6 +3949,56 @@ mod tests {
     assert!(keys(&mut state).is_empty(), "dropped while inactive");
     let reply = call(&mut state, "stipc/feed_key", json!({"key": "KEY_NOPE"}));
     assert_eq!(reply, json!({"error": "failed to parse evdev key"}));
+  }
+
+  #[test]
+  fn stipc_wheel_clicks_scroll_or_reach_a_frontend() {
+    let mut state = test_state();
+    state.stipc_pointer_events = true;
+    state.drain_events();
+    for data in [
+      json!({"steps": 2}),
+      json!({"steps": -1, "axis": "horizontal"}),
+    ] {
+      assert_eq!(
+        call(&mut state, "stipc/feed_axis", data),
+        json!({"result": "ok"})
+      );
+    }
+    let axes: Vec<crate::input::Axis> = state
+      .drain_events()
+      .into_iter()
+      .filter_map(|event| match event {
+        crate::Event::StipcAxis { axis, .. } => Some(axis),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(axes.len(), 2);
+    assert_eq!((axes[0].vertical, axes[0].vertical_steps), (30.0, 2));
+    assert_eq!(axes[0].source, crate::input::AxisSource::Wheel);
+    assert_eq!((axes[1].horizontal, axes[1].horizontal_steps), (-15.0, -1));
+    for (data, error) in [
+      (json!({}), "missing or invalid steps"),
+      (json!({"steps": 0}), "missing or invalid steps"),
+      (
+        json!({"steps": 1, "axis": "diagonal"}),
+        "axis must be vertical or horizontal",
+      ),
+    ] {
+      assert_eq!(
+        call(&mut state, "stipc/feed_axis", data)["error"],
+        json!(error)
+      );
+    }
+    // Without a frontend it scrolls in the compositor; nothing is queued.
+    state.stipc_pointer_events = false;
+    call(&mut state, "stipc/feed_axis", json!({"steps": 1}));
+    assert!(
+      !state
+        .drain_events()
+        .iter()
+        .any(|event| matches!(event, crate::Event::StipcAxis { .. }))
+    );
   }
 
   #[test]
