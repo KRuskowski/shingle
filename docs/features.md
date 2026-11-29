@@ -277,6 +277,7 @@ Wayfire's twelve `[vswipe]` options import with these names (`duration` in milli
   - name: Work
     url: https://outlook.office365.com/owa/calendar/.../calendar.ics
   ```
+- **As a window.** `shingle-clock --window`, or `mode: window`, opens it as an ordinary window (app_id `shingle-clock`, title "Clock") that tiles like any other: the clock and calendar are fitted into the tile, keeping their shape, on a dark `background`. Closing the window ends it. It can run beside the desktop widget.
 - **Cost.** It draws once a minute (once a second with `seconds`) and when the calendar file changes, and does not run at all in between.
 - **Config.** The `clock_widget:` section, `[shingle-clock]` in a wayfire.ini, or WCM's Clock widget page; a reload restarts the widget with the new options. The subscriptions' URLs stay in calendars.yaml.
 

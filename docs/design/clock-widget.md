@@ -1,6 +1,6 @@
 # Clock widget design
 
-Status: built, 2026-11-29, on branch `shingle-clock-widget`; calendar subscriptions (sections 13 and 14) on branch `shingle-clock-feeds`, the same day. The Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
+Status: built, 2026-11-29, on branch `shingle-clock-widget`; calendar subscriptions (sections 13 and 14) and the window mode (section 15) on branch `shingle-clock-feeds`, the same day. The Decisions were taken on the operator's behalf and wait for review. The operator asked (2026-11-29), with a screenshot of tclock (large blocky green `HH:MM` digits with the date small above them): "a big digital clock (Fira Mono) and a calendar ... where i can put in events at some point, clock on the left, calendar on the right with the same height as the clock numbers". The widget is `shingle-clock` (crates/shingle-clock), a layer-shell client that works under Shingle and under Wayfire.
 
 Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and viewporter protocols; `timerfd_create(2)` (`TFD_TIMER_ABSTIME`, `TFD_TIMER_CANCEL_ON_SET`), `inotify(7)`, `tzset(3)`, `strftime(3)`; RFC 5545 (iCalendar); fontdb 0.15 and ab_glyph, already in the tree for resvg and the lock screen; the launcher's shm and fractional-scale code ([launcher.md](launcher.md)); the operator's minimal look (white outlines and text, as the lock screen and the launcher).
 
@@ -22,6 +22,7 @@ Sources: Shingle at `d762c32`; the wlr-layer-shell, fractional-scale-v1 and view
 | 12 | Testing | Unit tests for dates, layout, iCalendar, timers and the supervisor, and the GPU harness group `clock` |
 | 13 | Subscriptions | Google's and Outlook's ICS links in `calendars.yaml` (mode 0600, never in the main config), fetched over HTTPS on a thread of their own every `refresh_minutes`, cached for offline, dots in each subscription's colour |
 | 14 | Two-way sync | Planned, not built: the widget reads only local files; sync tools (vdirsyncer for Google and CalDAV, a small Microsoft Graph helper with device-code OAuth and the keyring) write a vdir it reads and its click mode writes |
+| 15 | Window mode | `shingle-clock --window` or `clock_widget.mode: window`: an `xdg_toplevel` (`shingle-clock`, "Clock") that tiles, the same layout fitted and centred into its size over an opaque `background`; the lock is per mode |
 
 ## 1. Process
 
@@ -118,7 +119,7 @@ A directory of `.ics` files (vdirsyncer's layout) is the natural next source, re
 
 ### Decision
 
-The `clock_widget:` section (crates/shingle-config/src/clock_widget.rs): `enabled` (false), `output` (empty: the first), `anchor` (`center`), `margins` (`{top, right, bottom, left}`, 0), `size` (120, 24 to 1000), `font` (`Fira Mono`), `weight` (700, 100 to 900), `color` (`[1, 1, 1, 1]`), `twelve_hour` (false; `12h` is accepted too), `seconds` (false), `date_format` (`%Y-%m-%d`), `week_start` (`monday`), `week_numbers` (false), `calendar_file` (unset: `$XDG_DATA_HOME/shingle/calendar.ics`) and `panel` (`none`). A Wayfire file has no such widget, so its import reads Shingle's own `[shingle-clock]` section with the same keys (`margin_top`, `margin_right`, `margin_bottom`, `margin_left` for the margins, colours in Wayfire's notation), which Wayfire itself ignores; without it the widget is off. WCM edits the section on its Clock widget page.
+The `clock_widget:` section (crates/shingle-config/src/clock_widget.rs): `enabled` (false), `mode` (`desktop` or `window`, section 15), `background` (the window's, `#111111`), `refresh_minutes` (15, section 13), `output` (empty: the first), `anchor` (`center`), `margins` (`{top, right, bottom, left}`, 0), `size` (120, 24 to 1000), `font` (`Fira Mono`), `weight` (700, 100 to 900), `color` (`[1, 1, 1, 1]`), `twelve_hour` (false; `12h` is accepted too), `seconds` (false), `date_format` (`%Y-%m-%d`), `week_start` (`monday`), `week_numbers` (false), `calendar_file` (unset: `$XDG_DATA_HOME/shingle/calendar.ics`) and `panel` (`none`). A Wayfire file has no such widget, so its import reads Shingle's own `[shingle-clock]` section with the same keys (`margin_top`, `margin_right`, `margin_bottom`, `margin_left` for the margins, colours in Wayfire's notation), which Wayfire itself ignores; without it the widget is off. WCM edits the section on its Clock widget page.
 
 The widget finds its config as `--config`, else `SHINGLE_CONFIG_FILE` (which Shingle sets for it), else Shingle's default file when it exists, else `WAYFIRE_CONFIG_FILE` (which Wayfire sets), else the defaults.
 
@@ -130,7 +131,7 @@ The widget finds its config as `--config`, else `SHINGLE_CONFIG_FILE` (which Shi
 
 Shingle's frontend runs the widget while `clock_widget.enabled` is set (crates/shingle-frontend/src/clock_widget.rs, `ClockWidget`): once clients start, after autostart, as `shingle-clock` from `PATH` (`SHINGLE_CLOCK` names another program) with Shingle's client environment and `SHINGLE_CONFIG_FILE`. When it exits with a failure or a signal it is started again, but not sooner than a minute after its last start, so a widget that crashes at once costs one start a minute; the loop wakes for that deadline. A clean exit (status 0) is deliberate and not restarted. A reload stops it (SIGTERM to its own unreaped child) when the section turns it off, starts it when it turns it on, and restarts it when any other option of the section changed, since the widget reads its options once.
 
-The widget takes an exclusive `flock` on a file beside the Wayland socket (`wayland-1.shingle-clock.lock`), so a second instance on the same display, say from an `[autostart]` line besides `enabled`, exits at once with status 0. Under Wayfire an `[autostart]` line (`clock = shingle-clock`) starts it; Wayfire does not restart it.
+The widget takes an exclusive `flock` on a file beside the Wayland socket (`wayland-1.shingle-clock.lock`, `wayland-1.shingle-clock-window.lock` in window mode, section 15), so a second instance in the same mode on the same display, say from an `[autostart]` line besides `enabled`, exits at once with status 0. Under Wayfire an `[autostart]` line (`clock = shingle-clock`) starts it; Wayfire does not restart it.
 
 ## 12. Testing
 
@@ -203,6 +204,26 @@ The subscriptions are read-only; the click mode of section 9 would add and chang
 
 **Recommendation:** make the widget read a vdir directory (`$XDG_DATA_HOME/shingle/calendars/NAME/*.ics`, watched with inotify) as the next step, and write to it from the click mode; leave the network to vdirsyncer, with DavMail for Microsoft 365. It is little code in Shingle, keeps every secret out of the widget, works with khal and other tools on the same files, and needs no OAuth client of Shingle's own. Only if DavMail does not work for the operator's tenant would a Graph helper (option 1, Microsoft only) be built, writing the same vdir layout so that the widget does not change. The ICS subscriptions stay for read-only calendars (holidays, shared team calendars).
 
+## 15. Window mode
+
+The operator (2026-11-29): "i have shingle-clock running in the background of the tiles, i cannot run it as a normal tile". So the widget can also be an ordinary window.
+
+### Decision
+
+`shingle-clock --window`, or `clock_widget.mode: window` (`[shingle-clock] mode = window` in a Wayfire file; default `desktop`), makes an `xdg_toplevel` instead of the layer surface (crates/shingle-clock/src/client.rs, `ensure_window`), with app_id `shingle-clock` (the layer namespace's name) and title "Clock", so that window rules and IPC match it. Shingle starts the widget in its configured mode when `enabled` is set, as before; the supervisor needs no change, since the widget reads the mode itself.
+
+- **Size.** It tiles like any window: it draws at the size of each `xdg_toplevel.configure`, and at its layout's own size for 0x0. The layout is the desktop one, clock left and calendar right at the same height, scaled as a whole to the largest size that fits and centred, aspect kept (crates/shingle-clock/src/layout.rs, `fit`); the rest of the window is `clock_widget.background`, `#111111` and opaque by default, which is then also the opaque region. Each configure redraws at once into a buffer of the new size, so a resize follows the tile frame by frame. Drawing the layout at the output scale times the fit factor and placing it at a whole device pixel keeps the text sharp at any size (crates/shingle-clock/src/widget.rs, `draw_window`).
+- **Scale.** fractional-scale-v1 and a viewport, as in desktop mode.
+- **Input.** The default input region: clicks and the keyboard go to it like to any window, and no key means anything (Esc does not close it). `xdg_toplevel.close` ends it with status 0, which Shingle's supervisor does not restart; a reload of the section starts it again.
+- **The rest.** The minute timer, the calendar file, the subscriptions and `--trace` (with `mode`, `size`, the natural `content` size and the `fit`) work the same; `output`, `anchor` and `margins` do not apply.
+- **One per mode.** The single-instance lock is per mode (section 11), so a `--window` started by hand opens while Shingle's desktop widget runs, and a second `--window` exits.
+
+### Rejected alternatives
+
+- **A layer surface on the top layer.** It would float above the tiles rather than be one.
+- **Letting the window choose its size.** Tilers ignore it; a fixed aspect would leave a tile half empty or overflow it.
+- **Stretching to the tile.** Digits and calendar must keep their equal height and shapes.
+
 ## Decisions
 
 1. `shingle-clock` is a client of its own, drawn with tiny-skia and ab_glyph into `wl_shm`.
@@ -225,6 +246,7 @@ The subscriptions are read-only; the click mode of section 9 would add and chang
 18. A cache per subscription in `$XDG_CACHE_HOME/shingle/calendars/`, named by the URL's SHA-256, mode 0600 in a 0700 directory, used at start and offline and removed with its subscription.
 19. One dot per day, coloured by the first calendar with an event on it: the calendar file in the text colour, then the subscriptions in their order with their `color`.
 20. Two-way sync later through a vdir the widget reads and writes, synced by vdirsyncer (Google's CalDAV, Microsoft 365 through DavMail); a Microsoft Graph helper with device-code OAuth and the Secret Service keyring only if that fails.
+21. A window mode, `--window` or `clock_widget.mode: window`: an `xdg_toplevel` `shingle-clock`/"Clock" that tiles, the desktop layout fitted and centred into any configured size (0x0 its own) over an opaque `background` (`#111111`), fractional scale, the keyboard like any window, closed by `xdg_toplevel.close` with status 0; the single-instance lock per mode.
 
 ## As built
 
