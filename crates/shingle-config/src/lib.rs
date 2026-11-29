@@ -573,6 +573,7 @@ impl ShingleConfig {
   /// option.
   pub(crate) fn validate_fields(&self) -> Result<(), ConfigError> {
     self.lock.validate()?;
+    self.focus.highlight.validate()?;
     if !(1..=20).contains(&self.extra_gestures.move_fingers)
       || !(1..=20).contains(&self.extra_gestures.close_fingers)
       || !(1..=10_000).contains(&self.extra_gestures.move_delay)
@@ -1038,7 +1039,9 @@ impl Default for PlacementConfig {
   }
 }
 
-/// Click-to-focus, from Wayfire's `[core]` (metadata/core.xml).
+/// Click-to-focus, from Wayfire's `[core]` (metadata/core.xml), and two
+/// Shingle extras: directional focus across outputs and the focus
+/// highlight.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FocusConfig {
@@ -1052,6 +1055,12 @@ pub struct FocusConfig {
   /// Whether the click that changes focus is also delivered to the client.
   /// `[core] focus_buttons_passthrough`; default true.
   pub buttons_passthrough: bool,
+  /// Whether directional focus and moves with no tile that way on the
+  /// active output continue onto the output next to it, a Shingle extra;
+  /// `[simple-tile] focus_across_outputs` in a Wayfire file. Default true.
+  pub across_outputs: bool,
+  /// The outline drawn around the focused window, a Shingle extra.
+  pub highlight: FocusHighlightConfig,
 }
 
 impl Default for FocusConfig {
@@ -1063,6 +1072,86 @@ impl Default for FocusConfig {
         .collect(),
       button_with_modifiers: false,
       buttons_passthrough: true,
+      across_outputs: true,
+      highlight: FocusHighlightConfig::default(),
+    }
+  }
+}
+
+/// A slim outline just inside the focused window's edge, faint at rest and
+/// briefly brighter when focus moves by keyboard. Wayfire has none; in a
+/// Wayfire file these are `[simple-tile] focus_highlight`,
+/// `focus_highlight_rest_alpha`, `focus_highlight_pulse_alpha`,
+/// `focus_highlight_pulse_duration`, `focus_highlight_width` and
+/// `focus_highlight_color`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FocusHighlightConfig {
+  /// Whether the outline is drawn; default true.
+  pub enabled: bool,
+  /// Opacity of the outline at rest, 0 to 1; default 0.25.
+  pub rest_alpha: f64,
+  /// Opacity the outline starts its pulse at when focus moves by keyboard,
+  /// 0 to 1; default 0.7.
+  pub pulse_alpha: f64,
+  /// How long the pulse eases back to `rest_alpha`, in milliseconds, at
+  /// most [`FocusHighlightConfig::MAX_PULSE_MS`]; 0 turns the pulse off.
+  /// Default 400.
+  pub pulse_ms: u64,
+  /// Width in logical pixels, 1 to [`FocusHighlightConfig::MAX_WIDTH`];
+  /// default 2.
+  pub width: u32,
+  /// Colour of the outline; its alpha multiplies the two opacities.
+  /// Default white.
+  pub color: [f64; 4],
+}
+
+impl FocusHighlightConfig {
+  /// The widest outline, in logical pixels.
+  pub const MAX_WIDTH: u32 = 16;
+  /// The longest pulse, in milliseconds.
+  pub const MAX_PULSE_MS: u64 = 10_000;
+
+  /// Checks the ranges documented on the fields.
+  pub fn validate(&self) -> Result<(), ConfigError> {
+    let alpha = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
+    if !alpha(self.rest_alpha) || !alpha(self.pulse_alpha) {
+      return Err(ConfigError::Invalid(
+        "focus.highlight alphas must be 0–1".into(),
+      ));
+    }
+    if !(1..=Self::MAX_WIDTH).contains(&self.width) {
+      return Err(ConfigError::Invalid(format!(
+        "focus.highlight.width must be 1–{}",
+        Self::MAX_WIDTH
+      )));
+    }
+    if self.pulse_ms > Self::MAX_PULSE_MS {
+      return Err(ConfigError::Invalid(format!(
+        "focus.highlight.pulse_ms must be at most {}",
+        Self::MAX_PULSE_MS
+      )));
+    }
+    if self.color.iter().any(|component| {
+      !component.is_finite() || !(0.0..=1.0).contains(component)
+    }) {
+      return Err(ConfigError::Invalid(
+        "focus.highlight.color components must be 0–1".into(),
+      ));
+    }
+    Ok(())
+  }
+}
+
+impl Default for FocusHighlightConfig {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      rest_alpha: 0.25,
+      pulse_alpha: 0.7,
+      pulse_ms: 400,
+      width: 2,
+      color: [1.0, 1.0, 1.0, 1.0],
     }
   }
 }
@@ -3372,6 +3461,89 @@ mod tests {
       )
       .is_err()
     );
+  }
+
+  #[test]
+  fn focus_extras_are_on_by_default_and_import_from_simple_tile() {
+    let defaults = ShingleConfig::default();
+    assert!(defaults.focus.across_outputs);
+    assert_eq!(defaults.focus.highlight, FocusHighlightConfig::default());
+    assert!(defaults.focus.highlight.enabled);
+    // On under a Wayfire file that does not name them.
+    let plain = ShingleConfig::parse(
+      "[core]\nplugins = simple-tile\n",
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert!(plain.focus.across_outputs);
+    assert!(plain.focus.highlight.enabled);
+    let (wayfire, warnings) = ShingleConfig::parse_with_warnings(
+      concat!(
+        "[core]\nplugins = simple-tile\n",
+        "[simple-tile]\n",
+        "focus_across_outputs = false\n",
+        "focus_highlight = false\n",
+        "focus_highlight_rest_alpha = 0.1\n",
+        "focus_highlight_pulse_alpha = 0.9\n",
+        "focus_highlight_pulse_duration = 250ms\n",
+        "focus_highlight_width = 1\n",
+        "focus_highlight_color = \\#FF800080\n",
+      ),
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!wayfire.focus.across_outputs);
+    let highlight = wayfire.focus.highlight;
+    assert!(!highlight.enabled);
+    assert_eq!(highlight.rest_alpha, 0.1);
+    assert_eq!(highlight.pulse_alpha, 0.9);
+    assert_eq!(highlight.pulse_ms, 250);
+    assert_eq!(highlight.width, 1);
+    assert_eq!(highlight.color[0], 1.0);
+    assert_eq!(highlight.color[3], 128.0 / 255.0);
+    // A width out of range is a warning and keeps the default.
+    let (wide, warnings) = ShingleConfig::parse_with_warnings(
+      concat!(
+        "[core]\nplugins = simple-tile\n",
+        "[simple-tile]\nfocus_highlight_width = 40\n",
+      ),
+      ConfigFormat::Wayfire,
+    )
+    .unwrap();
+    assert_eq!(wide.focus.highlight.width, 2);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+    let yaml = ShingleConfig::parse(
+      concat!(
+        "focus:\n",
+        "  across_outputs: false\n",
+        "  highlight:\n",
+        "    rest_alpha: 0.3\n",
+        "    width: 1\n",
+        "    color: [1.0, 0.5, 0.0, 1.0]\n",
+      ),
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert!(!yaml.focus.across_outputs);
+    assert_eq!(yaml.focus.highlight.rest_alpha, 0.3);
+    assert_eq!(yaml.focus.highlight.pulse_alpha, 0.7);
+    assert_eq!(yaml.focus.highlight.width, 1);
+    for bad in [
+      "focus:\n  highlight:\n    rest_alpha: 1.5\n",
+      "focus:\n  highlight:\n    pulse_alpha: -0.1\n",
+      "focus:\n  highlight:\n    width: 0\n",
+      "focus:\n  highlight:\n    width: 17\n",
+      "focus:\n  highlight:\n    pulse_ms: 20000\n",
+      "focus:\n  highlight:\n    color: [2, 0, 0, 1]\n",
+      "focus:\n  highlight:\n    blur: true\n",
+    ] {
+      assert!(
+        ShingleConfig::parse(bad, ConfigFormat::Yaml).is_err(),
+        "{bad}"
+      );
+    }
   }
 
   #[test]

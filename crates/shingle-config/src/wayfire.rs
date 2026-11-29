@@ -478,6 +478,28 @@ fn apply(
     ("simple-tile", "keep_fullscreen_on_adjacent") => {
       config.tiling.keep_fullscreen_on_adjacent = boolean(value)?;
     }
+    // Shingle extras in Wayfire's tiling section, which Wayfire ignores.
+    ("simple-tile", "focus_across_outputs") => {
+      config.focus.across_outputs = boolean(value)?;
+    }
+    ("simple-tile", "focus_highlight") => {
+      config.focus.highlight.enabled = boolean(value)?;
+    }
+    ("simple-tile", "focus_highlight_rest_alpha") => {
+      config.focus.highlight.rest_alpha = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_pulse_alpha") => {
+      config.focus.highlight.pulse_alpha = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_pulse_duration") => {
+      config.focus.highlight.pulse_ms = AnimationDuration::parse(value)?.ms;
+    }
+    ("simple-tile", "focus_highlight_width") => {
+      config.focus.highlight.width = number(value)?;
+    }
+    ("simple-tile", "focus_highlight_color") => {
+      config.focus.highlight.color = crate::parse_color(value)?;
+    }
     ("simple-tile", "outer_horiz_gap_size") => {
       let gap = number(value)?;
       config.tiling.gaps.left = gap;

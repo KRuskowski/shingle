@@ -142,6 +142,16 @@ focus:
   buttons: [btn_left, btn_middle, btn_right]
   button_with_modifiers: false
   buttons_passthrough: true
+  # Shingle extras: directional focus and moves continue onto the next
+  # output, and a slim outline marks the focused window.
+  across_outputs: true
+  highlight:
+    enabled: true
+    rest_alpha: 0.25
+    pulse_alpha: 0.7
+    pulse_ms: 400
+    width: 2
+    color: [1.0, 1.0, 1.0, 1.0]
 
 activation:
   check_surface: false
