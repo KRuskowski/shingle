@@ -158,6 +158,9 @@ pub struct Frontend {
   /// The highlight's pulse after focus last moved by keyboard, until it
   /// has eased back to rest.
   focus_pulse: Option<crate::focus_highlight::Pulse>,
+  /// The direction of the focus or move binding the key being handled
+  /// ran, which the pop swings in from.
+  focus_direction: Option<Direction>,
   /// The title and button textures of server-side frames.
   frame_textures: frames::FrameTextures,
   /// The windows gone whose frame titles stay until a closing animation
@@ -591,6 +594,7 @@ impl Frontend {
       decoration_config: config.decoration.clone(),
       focus_highlight: config.focus.highlight,
       focus_pulse: None,
+      focus_direction: None,
       frame_textures: frames::FrameTextures::default(),
       departed_titles: Vec::new(),
       view_textures: whole_view::ViewTextures::default(),

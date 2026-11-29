@@ -449,6 +449,7 @@ impl Frontend {
     event: &Key,
   ) {
     let before = self.compositor.focused_window();
+    self.focus_direction = None;
     self.dispatch_key(host, device, event);
     let after = self.compositor.focused_window();
     if let Some(window) = after
@@ -457,6 +458,7 @@ impl Frontend {
       self.focus_pulse = Some(crate::focus_highlight::Pulse {
         window,
         started: Instant::now(),
+        direction: self.focus_direction.take(),
       });
       self.request_redraw();
     }
@@ -601,6 +603,7 @@ impl Frontend {
         None
       };
       if let Some(direction) = direction {
+        self.focus_direction = Some(direction);
         if let Err(error) = self.compositor.focus_directional(direction) {
           eprintln!("shingle: directional focus failed: {error}");
         }
@@ -759,6 +762,7 @@ impl Frontend {
         None
       };
       if let Some(direction) = move_direction {
+        self.focus_direction = Some(direction);
         match self.compositor.move_directional(direction) {
           Ok(true) => self.save(),
           Ok(false) => {}

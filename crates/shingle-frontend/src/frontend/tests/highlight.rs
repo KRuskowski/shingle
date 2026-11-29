@@ -10,14 +10,140 @@ use crate::focus_highlight::outline;
 
 const KEY_H: u32 = 35;
 
-/// No animations to wait for, and the outline on.
+/// No animations to wait for, and the outline style on, faint at rest.
 fn highlighted() -> Fixture {
+  let mut fixture = popping();
+  fixture.frontend.focus_highlight.style =
+    shingle_config::FocusHighlightStyle::Outline;
+  fixture.frontend.focus_highlight.rest_alpha = 0.25;
+  fixture
+}
+
+/// No animations to wait for, and the default pop on.
+fn popping() -> Fixture {
   let mut config = ShingleConfig::default();
   config.animate.open_animation = "none".into();
   config.tiling.animation_duration = 0;
   let mut fixture = Fixture::new(config);
   fixture.frontend.focus_highlight.enabled = true;
   fixture
+}
+
+/// Whether any tile of the last frame is drawn through a projection.
+fn projected(target: &RecordingTarget) -> bool {
+  target
+    .looks
+    .last()
+    .expect("a frame")
+    .iter()
+    .any(|(_, projection)| projection.is_some())
+}
+
+/// The untextured tiles of the last frame that lie outside `rect` and
+/// touch it, as the glow's innermost ring does.
+fn glow_around(target: &RecordingTarget, rect: RenderRect) -> usize {
+  let ring = outline(
+    RenderRect {
+      x: rect.x - 1,
+      y: rect.y - 1,
+      width: rect.width + 2,
+      height: rect.height + 2,
+    },
+    1,
+  );
+  target
+    .frames
+    .last()
+    .expect("a frame")
+    .iter()
+    .filter(|(tile, textured)| !textured && ring.contains(tile))
+    .count()
+}
+
+#[test]
+fn the_pop_shows_only_for_a_moment_after_a_key() {
+  let Some(mut target) = recording_target() else {
+    return;
+  };
+  let mut fixture = popping();
+  fixture.window("first");
+  fixture.window("second");
+  render_until_idle(&mut fixture, &mut target);
+  let (_, second_rect) = fixture.focused_geometry();
+  // At rest nothing marks the focused window.
+  assert!(!projected(&target));
+  assert_eq!(glow_around(&target, second_rect), 0);
+  let rest = target.frames.last().unwrap().len();
+  fixture.tap(KEY_H, &[KEY_LEFTMETA]);
+  let (_, first_rect) = fixture.focused_geometry();
+  fixture.process();
+  std::thread::sleep(Duration::from_millis(120));
+  let redraws = fixture.host.redraws;
+  fixture
+    .frontend
+    .render(&mut fixture.host, &primary(), &mut target)
+    .unwrap();
+  assert!(projected(&target), "the window is drawn popped and tilted");
+  assert_eq!(glow_around(&target, first_rect), 4, "the glow's inner ring");
+  // The glow is below the window's surface.
+  let frame = target.frames.last().unwrap();
+  let ring = frame
+    .iter()
+    .position(|(tile, textured)| !textured && tile.x == first_rect.x - 1)
+    .unwrap();
+  let surface = frame
+    .iter()
+    .position(|(tile, textured)| *textured && *tile == first_rect)
+    .unwrap();
+  assert!(ring < surface);
+  assert!(fixture.host.redraws > redraws, "the pop asks for frames");
+  std::thread::sleep(Duration::from_millis(600));
+  fixture.process();
+  fixture
+    .frontend
+    .render(&mut fixture.host, &primary(), &mut target)
+    .unwrap();
+  assert!(!projected(&target));
+  assert_eq!(glow_around(&target, first_rect), 0);
+  assert_eq!(target.frames.last().unwrap().len(), rest);
+  let redraws = fixture.host.redraws;
+  fixture
+    .frontend
+    .render(&mut fixture.host, &primary(), &mut target)
+    .unwrap();
+  assert_eq!(fixture.host.redraws, redraws, "no frames at rest");
+}
+
+#[test]
+fn a_click_does_not_pop() {
+  let Some(mut target) = recording_target() else {
+    return;
+  };
+  let mut fixture = popping();
+  fixture.window("first");
+  let (first, _) = fixture.focused_geometry();
+  fixture.window("second");
+  render_until_idle(&mut fixture, &mut target);
+  let rect = fixture
+    .frontend
+    .compositor()
+    .core()
+    .window_layout(first)
+    .unwrap()
+    .geometry;
+  fixture.move_pointer(f64::from(rect.x + 20), f64::from(rect.y + 20));
+  for pressed in [true, false] {
+    fixture.input(
+      fixture.pointer,
+      InputEvent::PointerButton {
+        code: 0x110,
+        pressed,
+      },
+    );
+  }
+  assert_eq!(fixture.focused_geometry().0, first);
+  render_until_idle(&mut fixture, &mut target);
+  assert!(!projected(&target));
 }
 
 impl Fixture {

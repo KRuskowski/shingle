@@ -786,6 +786,15 @@ impl Frontend {
       let dragging = |window: TileWindowId| moved == Some(window);
       // The focused window's outline, unless Expo shows the workspaces or
       // the window is fullscreen.
+      // The pop also waits while Scale or the switcher is open or the
+      // workspaces slide.
+      let overview_open = self.scale.is_some()
+        || self.scale_exit.is_some()
+        || self.expo.is_some()
+        || self.expo_exit.is_some()
+        || self.switcher_view.is_some()
+        || scene.workspace_transition.is_some()
+        || wall.is_some();
       let highlighted = self
         .compositor
         .focused_window()
@@ -797,14 +806,32 @@ impl Frontend {
             .window_info(*window)
             .is_ok_and(|info| info.state.fullscreen)
         })
-        .map(|window| {
-          let alpha = crate::focus_highlight::alpha(
-            &self.focus_highlight,
-            self.focus_pulse.as_ref(),
-            window,
-            now,
-          );
-          (window, alpha)
+        .and_then(|window| {
+          // The window's visible geometry, its frame included and its
+          // client-side shadows left out.
+          let visible = self.compositor.window_geometry(window)?;
+          let mark = match self.focus_highlight.style {
+            shingle_config::FocusHighlightStyle::Outline => {
+              Mark::Outline(crate::focus_highlight::alpha(
+                &self.focus_highlight,
+                self.focus_pulse.as_ref(),
+                window,
+                now,
+              ))
+            }
+            shingle_config::FocusHighlightStyle::Pop => {
+              if overview_open {
+                return None;
+              }
+              Mark::Pop(crate::focus_highlight::pop(
+                &self.focus_highlight,
+                self.focus_pulse.as_ref(),
+                window,
+                now,
+              )?)
+            }
+          };
+          Some((window, mark, visible))
         });
       // A subsurface takes its view's window, role and geometry with its
       // frame, so that it moves with the view in the overviews and on the
@@ -1193,29 +1220,64 @@ impl Frontend {
               framed.append(&mut tiles);
               tiles = framed;
             }
-            // The outline goes where the scene put the window, just above
-            // its surface; a rotated or projected window has none.
-            if let Some((focused, alpha)) = highlighted
+            // The outline, or the pop's glow and transform, go where the
+            // scene put the window's visible geometry; a rotated or
+            // projected window has none.
+            if let Some((focused, mark, visible)) = highlighted
               && window == Some(focused)
-              && owner == snapshot.id
-              && role == SurfaceRole::Toplevel
               && let Some(content) = tiles.last()
               && content.rotation == 0.0
               && content.projection.is_none()
               && !has_effect(content)
             {
-              let surface = map_rect(
-                content_rect,
-                whole_area.unwrap_or(content_rect),
-                content.geometry,
-              );
+              let root = owner == snapshot.id && role == SurfaceRole::Toplevel;
+              let visible = RenderRect {
+                x: visible.x.saturating_add(snapshot.shift.0),
+                y: visible.y.saturating_add(snapshot.shift.1),
+                width: visible.width,
+                height: visible.height,
+              };
+              // A subsurface's own place does not move the window's.
+              let placed = if root {
+                let surface = map_rect(
+                  content_rect,
+                  whole_area.unwrap_or(content_rect),
+                  content.geometry,
+                );
+                map_rect(visible, content_rect, surface)
+              } else {
+                visible
+              };
               let fade = content.color[3];
-              tiles.extend(crate::focus_highlight::tiles(
-                &self.focus_highlight,
-                map_rect(window_rect, content_rect, surface),
-                alpha,
-                fade,
-              ));
+              match mark {
+                Mark::Outline(alpha) if root => {
+                  tiles.extend(crate::focus_highlight::tiles(
+                    &self.focus_highlight,
+                    placed,
+                    alpha,
+                    fade,
+                  ));
+                }
+                Mark::Outline(_) => {}
+                Mark::Pop(pop) => {
+                  if root {
+                    let glow = crate::focus_highlight::glow_tiles(
+                      &self.focus_highlight,
+                      placed,
+                      pop.glow,
+                      fade,
+                    );
+                    tiles.splice(0..0, glow);
+                  }
+                  if let Some(projection) =
+                    crate::focus_highlight::projection(placed, pop)
+                  {
+                    for tile in &mut tiles {
+                      tile.projection.get_or_insert(projection);
+                    }
+                  }
+                }
+              }
             }
             tiles.extend(above);
             let mut tiles = crate::straddle::apply_copies(tiles, &copies);
@@ -1839,6 +1901,15 @@ impl Frontend {
 /// buffer. Captures without the cursor are drawn without the tiles of the
 /// `cursors` textures. Captures of other outputs wait for their own
 /// frames.
+/// How the focused window is marked in one frame.
+#[derive(Clone, Copy, Debug)]
+enum Mark {
+  /// The outline at this opacity.
+  Outline(f64),
+  /// The pop at this moment.
+  Pop(crate::focus_highlight::Pop),
+}
+
 pub(super) fn answer_captures(
   compositor: &mut shingle::Compositor,
   captures: &mut Vec<CaptureRequest>,
