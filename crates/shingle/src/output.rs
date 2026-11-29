@@ -19,6 +19,7 @@
 //! modes and turns outputs on and off itself.
 
 mod bindings;
+pub(crate) mod directional;
 mod focus;
 mod host;
 mod hotplug;
@@ -677,6 +678,8 @@ pub(crate) fn claim_parked(
 
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod directional_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]

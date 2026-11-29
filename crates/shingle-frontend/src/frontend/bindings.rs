@@ -738,21 +738,10 @@ impl Frontend {
         None
       };
       if let Some(direction) = move_direction {
-        if let Some(source) = self.compositor.focused_window() {
-          match self.compositor.focus_directional(direction) {
-            Ok(Some(target)) => {
-              if let Err(error) =
-                self.compositor.drop_window(source, target, direction)
-              {
-                eprintln!("shingle: move failed: {error}");
-              }
-              self.save();
-            }
-            Ok(None) => {}
-            Err(error) => {
-              eprintln!("shingle: move focus failed: {error}")
-            }
-          }
+        match self.compositor.move_directional(direction) {
+          Ok(true) => self.save(),
+          Ok(false) => {}
+          Err(error) => eprintln!("shingle: move failed: {error}"),
         }
         return;
       }

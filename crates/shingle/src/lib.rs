@@ -2998,11 +2998,38 @@ impl Compositor {
   /// window; fullscreen ends, and with `keep_fullscreen_on_adjacent` the new
   /// window becomes fullscreen. Returns the new window, or `None` if there is
   /// none in that direction.
+  ///
+  /// With `focus.across_outputs`, a Shingle extra, a floating window looks
+  /// past its own edge on its output too, and when nothing lies that way
+  /// focus continues onto the output next to the active one: to its
+  /// fullscreen window, else the tile, else the floating window nearest
+  /// along `direction` and overlapping the source most across it, which
+  /// makes that output active; with no window there the output becomes
+  /// active alone. The source keeps its maximized and fullscreen state.
   pub fn focus_directional(
     &mut self,
     direction: Direction,
   ) -> Result<Option<WindowId>, Error> {
     input::focus_directional(&mut self.state, direction)
+  }
+
+  /// Moves the focused window in `direction`, as simple-tile's
+  /// `key_move_*` bindings: a tile is dropped past the adjacent tile on
+  /// that side and keeps the focus. With `focus.across_outputs` and no
+  /// tile that way, the window moves onto the output next to the active
+  /// one instead and is focused there: a tile beside the tile it enters
+  /// next to, facing back the way it came, a floating window at its
+  /// scaled place. Returns whether a window moved.
+  ///
+  /// # Errors
+  ///
+  /// The core's errors; without `focus.across_outputs`, a floating window
+  /// is refused as simple-tile refuses it.
+  pub fn move_directional(
+    &mut self,
+    direction: Direction,
+  ) -> Result<bool, Error> {
+    input::move_directional(&mut self.state, direction)
   }
 
   /// The windows a window switcher cycles through: the current workspace's

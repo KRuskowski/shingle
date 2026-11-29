@@ -753,28 +753,58 @@ pub(crate) fn focus_directional(
   state: &mut CompositorState,
   direction: Direction,
 ) -> Result<Option<WindowId>, crate::Error> {
-  let Some(current) = focused_window(state) else {
-    return Ok(None);
+  let current = focused_window(state);
+  if !state.focus.across_outputs {
+    let Some(current) = current else {
+      return Ok(None);
+    };
+    return focus_adjacent(state, current, direction);
+  }
+  let tiled = current.is_some_and(|window| {
+    state
+      .core
+      .window_info(window)
+      .is_ok_and(|info| info.state.floating.is_none())
+  });
+  let next = match current {
+    Some(current) if tiled => focus_adjacent(state, current, direction)?,
+    // A floating window looks for windows wholly past its edge on its own
+    // output first, as a tile does.
+    Some(current) => {
+      let from = crate::output::directional::source_rect(state, Some(current));
+      let candidates = crate::output::directional::candidates_on(
+        state,
+        &state.active_output.clone(),
+        Some(current),
+      );
+      let next = crate::output::directional::nearest_window(
+        from,
+        direction,
+        &candidates,
+        true,
+      );
+      if let Some(next) = next {
+        focus_window(state, next);
+      }
+      next
+    }
+    None => None,
   };
-  let workspace = state.core.current_workspace(&state.active_output)?;
-  let tree = state.core.tree(&state.active_output, workspace)?;
-  let source = tree.window_layout(current)?;
-  let next = tree
-    .layout()
-    .into_iter()
-    .filter(|layout| layout.window != current)
-    .filter(|layout| {
-      tree
-        .leaf_state(layout.window)
-        .is_ok_and(|state| state.floating.is_none() && !state.minimized)
-    })
-    .filter_map(|layout| {
-      direction
-        .score(source.node, layout.node)
-        .map(|(primary, cross)| (primary, cross, layout.window))
-    })
-    .min_by_key(|(primary, cross, window)| (*primary, *cross, *window))
-    .map(|(_, _, window)| window);
+  if next.is_some() {
+    return Ok(next);
+  }
+  let from = crate::output::directional::source_rect(state, current);
+  crate::output::directional::focus_across(state, from, direction)
+}
+
+/// Wayfire's simple-tile `focus_adjacent` on the active output: the
+/// nearest tile in `direction` from the tiled window `current`.
+fn focus_adjacent(
+  state: &mut CompositorState,
+  current: WindowId,
+  direction: Direction,
+) -> Result<Option<WindowId>, crate::Error> {
+  let next = adjacent_tile(state, current, direction)?;
   if let Some(window) = next {
     let current_state = state.core.window_info(current)?.state;
     if current_state.maximized {
@@ -790,6 +820,63 @@ pub(crate) fn focus_directional(
     }
   }
   Ok(next)
+}
+
+/// The tile simple-tile's `focus_adjacent` goes to from the tiled window
+/// `current` in `direction` on the active output, if any.
+pub(crate) fn adjacent_tile(
+  state: &CompositorState,
+  current: WindowId,
+  direction: Direction,
+) -> Result<Option<WindowId>, crate::Error> {
+  let workspace = state.core.current_workspace(&state.active_output)?;
+  let tree = state.core.tree(&state.active_output, workspace)?;
+  let source = tree.window_layout(current)?;
+  Ok(
+    tree
+      .layout()
+      .into_iter()
+      .filter(|layout| layout.window != current)
+      .filter(|layout| {
+        tree
+          .leaf_state(layout.window)
+          .is_ok_and(|state| state.floating.is_none() && !state.minimized)
+      })
+      .filter_map(|layout| {
+        direction
+          .score(source.node, layout.node)
+          .map(|(primary, cross)| (primary, cross, layout.window))
+      })
+      .min_by_key(|(primary, cross, window)| (*primary, *cross, *window))
+      .map(|(_, _, window)| window),
+  )
+}
+
+/// Moves the focused window in `direction`: past the adjacent tile on the
+/// active output as simple-tile's move bindings do, or, with
+/// `focus.across_outputs` and no tile that way, onto the output next to
+/// the active one. Returns whether a window moved.
+pub(crate) fn move_directional(
+  state: &mut CompositorState,
+  direction: Direction,
+) -> Result<bool, crate::Error> {
+  let Some(source) = focused_window(state) else {
+    return Ok(false);
+  };
+  let tiled = state.core.window_info(source)?.state.floating.is_none();
+  if tiled && let Some(target) = adjacent_tile(state, source, direction)? {
+    focus_adjacent(state, source, direction)?;
+    drop_window(state, source, target, direction)?;
+    return Ok(true);
+  }
+  if !state.focus.across_outputs {
+    if tiled {
+      return Ok(false);
+    }
+    // Wayfire's simple-tile moves only tiles.
+    return Err(shingle_core::ShingleError::WindowNotFound(source.0).into());
+  }
+  crate::output::directional::move_across(state, source, direction)
 }
 
 pub(crate) fn drop_window(
