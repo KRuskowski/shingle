@@ -130,22 +130,29 @@ simple-tile's focus keys (`[simple-tile] key_focus_left`, `key_focus_right`, `ke
 
 ### Focus highlight
 
-A slim white outline, 2 logical pixels just inside the focused window's edge, marks the focused window on every output: faint at rest (25 %), and briefly brighter (70 %) when the focus moves by keyboard, easing back over 400 ms. It follows the window through Scale, the workspace slides and the open animations, stays under anything stacked above the window, and is not drawn on a fullscreen window or in Expo. At rest it costs no frames; only the pulse redraws, until it has faded. Wayfire has none.
+When the focus moves by keyboard, simple-tile's H/J/K/L keys across outputs included, the newly focused window pops for about half a second: it comes about 1.5 % towards you in perspective, swings in from a small tilt on the side you came from, and a soft white glow shows around its edge, all easing back to flat. At rest nothing marks the focused window and nothing is redrawn; the effect redraws only while it runs. It is left out for fullscreen windows and while Expo, Scale or a switcher is open. It follows the window's visible edge, its server-side frame or its own window geometry without client-side shadows. Wayfire has none.
 
 ```yaml
 focus:
   highlight:
     enabled: true
-    rest_alpha: 0.25
+    style: pop        # or outline
+    pop_scale: 0.015
+    pop_tilt: 1.5     # degrees
+    glow: 6           # logical pixels
+    duration: 520     # milliseconds
+    # The outline style: a slim outline inside the window's edge,
+    # brighter after a keyboard focus change.
+    rest_alpha: 0.0
     pulse_alpha: 0.7
     pulse_ms: 400
     width: 2
     color: [1.0, 1.0, 1.0, 1.0]
 ```
 
-In a Wayfire file the same are `[simple-tile] focus_highlight`, `focus_highlight_rest_alpha`, `focus_highlight_pulse_alpha`, `focus_highlight_pulse_duration`, `focus_highlight_width` and `focus_highlight_color`; WCM's Tiling page has them too.
+In a Wayfire file the same are `[simple-tile] focus_highlight`, `focus_highlight_style`, `focus_highlight_pop_scale`, `focus_highlight_pop_tilt`, `focus_highlight_glow`, `focus_highlight_duration`, `focus_highlight_rest_alpha`, `focus_highlight_pulse_alpha`, `focus_highlight_pulse_duration`, `focus_highlight_width` and `focus_highlight_color`; WCM's Tiling page has them too ([design](design/wayfire-gaps.md#the-focus-pop-as-built)).
 
-### Modifier-alone bindings
+## Modifier-alone bindings
 
 A binding of modifiers without a key, `super` or `ctrl+alt` in YAML and `<super>` in a `wayfire.ini`, triggers when those modifiers are pressed and released with nothing else in between, as in Wayfire (src/core/seat/keyboard.cpp): the last modifier must be pressed while only modifier keys are held and no pointer button or touch point is down, no other key, button, scroll or touch may come before its release, and the release must come within `input.modifier_binding_timeout` milliseconds (`[input] modifier_binding_timeout`, default 400; 0 never cancels). The keys themselves still reach bindings and clients, so `super+p` is unaffected. Two things act on one: `keybindings.toggle_menu` (`[wayfire-shell] toggle_menu`, default `super`), which tells the active output's shell clients to toggle their menu ([Shell clients](#shell-clients)), and commands, which run once on the release; a common Wayfire setup is `binding_launcher = <super>` with a launcher command. Other bindings do not take a modifier alone. While the session is locked only `always` commands run, and neither runs while a client inhibits shortcuts.
 
