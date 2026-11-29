@@ -7,7 +7,7 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::{ClientId, ObjectId},
+  backend::{ClientId, GlobalId, ObjectId},
 };
 
 use crate::{foreign_toplevel::ForeignWindow, state::CompositorState};
@@ -41,8 +41,8 @@ pub(crate) fn window_of(
     .and_then(|known| known.window)
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
-  handle.create_global::<CompositorState, ExtForeignToplevelListV1, ()>(1, ());
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, ExtForeignToplevelListV1, ()>(1, ())
 }
 
 /// Shares map, metadata, and close updates with the existing foreign-toplevel

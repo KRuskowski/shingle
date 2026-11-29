@@ -111,6 +111,7 @@ pub(crate) fn next_deadline(
     idle_deadline(state),
     crate::idle_notify::deadline(state).map(|at| state.started + at),
     crate::output::retired_deadline(state),
+    crate::plugin_globals::retired_deadline(state),
     crate::data_device::drop_deadline(state),
   ]
   .into_iter()

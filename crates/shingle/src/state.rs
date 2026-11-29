@@ -293,8 +293,11 @@ pub(crate) struct CompositorState {
   pub(crate) enable_text_input_v1: bool,
   /// Whether views tile (`Config::tiling`).
   pub(crate) tiling: bool,
-  /// Which protocol plugins' globals `create_globals` creates.
+  /// Which protocol plugins are loaded, and so have globals
+  /// ([`crate::plugin_globals`]).
   pub(crate) protocol_plugins: crate::ProtocolPlugins,
+  /// The protocol plugins' globals.
+  pub(crate) plugin_globals: crate::plugin_globals::PluginGlobals,
   /// What a Wayfire file set, for `wayfire/get-config-option`.
   pub(crate) wayfire_values: shingle_config::WayfireValues,
   pub(crate) focus_recency: HashMap<shingle_core::WindowId, u64>,
@@ -514,6 +517,7 @@ impl CompositorState {
       enable_text_input_v1: config.enable_text_input_v1,
       tiling: config.tiling,
       protocol_plugins: config.protocol_plugins,
+      plugin_globals: Default::default(),
       wayfire_values: config.wayfire_values,
       focus_recency: HashMap::new(),
       view_properties: HashMap::new(),
@@ -761,20 +765,12 @@ impl CompositorState {
 
   pub(crate) fn create_globals(&mut self, handle: &DisplayHandle) {
     self.display = Some(handle.clone());
-    let plugins = self.protocol_plugins;
-    if plugins.xdg_activation {
-      crate::activation::create_global(handle);
-    }
+    use crate::plugin_globals::{Plugin, create as plugin};
+    plugin(self, handle, Plugin::XdgActivation);
     crate::foreign::create_globals(handle);
-    if plugins.foreign_toplevel {
-      crate::foreign_toplevel::create_global(handle);
-    }
-    if plugins.ext_toplevel {
-      crate::ext_toplevel::create_global(handle);
-    }
-    if plugins.ext_workspace {
-      crate::ext_workspace::create_global(handle);
-    }
+    plugin(self, handle, Plugin::ForeignToplevel);
+    plugin(self, handle, Plugin::ExtToplevel);
+    plugin(self, handle, Plugin::ExtWorkspace);
     crate::xdg_output::create_global(handle);
     handle.create_global::<CompositorState, WlCompositor, ()>(6, ());
     handle.create_global::<CompositorState, WlShm, ()>(2, ());
@@ -788,9 +784,7 @@ impl CompositorState {
     }
     crate::output_power::create_global(handle);
     crate::output_management::create_global(handle);
-    if plugins.security_context {
-      crate::security_context::create_global(handle);
-    }
+    plugin(self, handle, Plugin::SecurityContext);
     crate::alpha_modifier::create_global(handle);
     crate::tearing::create_global(handle);
     crate::fifo::create_global(handle);
@@ -824,13 +818,9 @@ impl CompositorState {
       crate::primary_selection::create_global(handle);
     }
     crate::screencopy::create_global(handle);
-    crate::image_copy_capture::create_globals(handle, plugins.ext_toplevel);
-    if plugins.shortcuts_inhibit {
-      crate::shortcuts::create_global(handle);
-    }
-    if plugins.wayfire_shell {
-      crate::wayfire_shell::create_global(handle);
-    }
+    crate::image_copy_capture::create_globals(handle);
+    plugin(self, handle, Plugin::ShortcutsInhibit);
+    plugin(self, handle, Plugin::WayfireShell);
     crate::single_pixel_buffer::create_global(handle);
     crate::toplevel_icon::create_global(handle);
     crate::subsurface::create_global(handle);
@@ -838,7 +828,8 @@ impl CompositorState {
     crate::virtual_pointer::create_global(handle);
     crate::virtual_keyboard::create_global(handle);
     crate::fractional_scale::create_global(handle);
-    shell::create_globals(handle, plugins.session_lock);
+    shell::create_globals(handle);
+    plugin(self, handle, Plugin::SessionLock);
   }
 
   pub(crate) fn now(&self) -> Duration {

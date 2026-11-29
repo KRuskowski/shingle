@@ -14,7 +14,7 @@ use wayland_protocols::ext::workspace::v1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::{ClientId, ObjectId},
+  backend::{ClientId, GlobalId, ObjectId},
   protocol::wl_output::WlOutput,
 };
 
@@ -59,8 +59,8 @@ pub(crate) struct ExtWorkspaces {
   workspaces: HashMap<ObjectId, Workspace>,
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
-  handle.create_global::<CompositorState, ExtWorkspaceManagerV1, ()>(1, ());
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, ExtWorkspaceManagerV1, ()>(1, ())
 }
 
 /// Synchronizes groups with the outputs, their workspace sets and the

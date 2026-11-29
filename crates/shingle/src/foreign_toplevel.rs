@@ -12,7 +12,8 @@ use wayland_protocols_wlr::foreign_toplevel::v1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::ObjectId, protocol::wl_output::WlOutput,
+  backend::{GlobalId, ObjectId},
+  protocol::wl_output::WlOutput,
 };
 
 use crate::{input, shell, state::CompositorState};
@@ -88,9 +89,9 @@ fn set_minimize_hint(
   state.foreign_toplevels.minimize_hints.insert(window, hint);
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
   handle
-    .create_global::<CompositorState, ZwlrForeignToplevelManagerV1, ()>(3, ());
+    .create_global::<CompositorState, ZwlrForeignToplevelManagerV1, ()>(3, ())
 }
 
 /// Tells the toplevel handles on `output`, a binding of an output that

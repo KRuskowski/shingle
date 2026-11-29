@@ -21,7 +21,7 @@ use std::{
 use shingle_core::OutputId;
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::{ClientId, ObjectId},
+  backend::{ClientId, GlobalId, ObjectId},
 };
 
 use crate::{Event, ModifierBindingTracker, state::CompositorState};
@@ -384,8 +384,8 @@ impl WayfireShell {
   }
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
-  handle.create_global::<CompositorState, ZwfShellManagerV2, ()>(VERSION, ());
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, ZwfShellManagerV2, ()>(VERSION, ())
 }
 
 /// Records that the pointer or the first touch point is at `(x, y)` now;

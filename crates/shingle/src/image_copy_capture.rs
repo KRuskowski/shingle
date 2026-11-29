@@ -43,7 +43,7 @@ use wayland_protocols::ext::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::{ClientId, ObjectId},
+  backend::{ClientId, GlobalId, ObjectId},
   protocol::{wl_buffer::WlBuffer, wl_output},
 };
 
@@ -134,7 +134,7 @@ impl ImageCopyCapture {
 /// Offers the output source manager and the copy manager, and with
 /// `toplevels` (ext-foreign-toplevel-list is offered) the toplevel source
 /// manager.
-pub(crate) fn create_globals(handle: &DisplayHandle, toplevels: bool) {
+pub(crate) fn create_globals(handle: &DisplayHandle) {
   handle
     .create_global::<CompositorState, ExtImageCopyCaptureManagerV1, ()>(1, ());
   handle
@@ -142,13 +142,18 @@ pub(crate) fn create_globals(handle: &DisplayHandle, toplevels: bool) {
       1,
       (),
     );
-  if toplevels {
-    handle.create_global::<
-      CompositorState,
-      ExtForeignToplevelImageCaptureSourceManagerV1,
-      (),
-    >(1, ());
-  }
+}
+
+/// The toplevel capture source manager, which comes with `ext-toplevel`
+/// (`crate::plugin_globals`).
+pub(crate) fn create_toplevel_source_global(
+  handle: &DisplayHandle,
+) -> GlobalId {
+  handle.create_global::<
+    CompositorState,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    (),
+  >(1, ())
 }
 
 /// The cursor image shown over `target`, its rectangle in the layout and

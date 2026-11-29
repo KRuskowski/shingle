@@ -10,7 +10,7 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::ObjectId,
+  backend::{GlobalId, ObjectId},
 };
 
 use crate::state::CompositorState;
@@ -49,12 +49,12 @@ impl ShortcutInhibitors {
   }
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
   handle
     .create_global::<CompositorState, ZwpKeyboardShortcutsInhibitManagerV1, ()>(
       1,
       (),
-    );
+    )
 }
 
 pub(crate) fn sync(state: &mut CompositorState) {

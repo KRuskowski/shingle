@@ -11,6 +11,7 @@ use wayland_protocols::wp::security_context::v1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+  backend::GlobalId,
 };
 
 use crate::state::{ClientDataImpl, CompositorState};
@@ -104,9 +105,8 @@ pub(crate) fn can_view_manager(client: Client) -> bool {
     .is_none_or(|data| data.sandbox.is_none())
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
-  handle
-    .create_global::<CompositorState, WpSecurityContextManagerV1, ()>(1, ());
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, WpSecurityContextManagerV1, ()>(1, ())
 }
 
 impl GlobalDispatch<WpSecurityContextManagerV1, ()> for CompositorState {

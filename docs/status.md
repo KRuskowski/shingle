@@ -336,6 +336,12 @@ crates/shingle-shot, docs/design/screenshot.md ([features.md](features.md#screen
 - Config: the `power:` section (crates/shingle-config/src/power.rs); data/shingle.yaml binds `ctrl+alt+delete` to `shingle-launcher --power`, and a Wayfire import gains that binding unless one of its bindings is Ctrl+Alt+Delete. WCM edits the section on its Power page.
 - Not done: never run under the host's Wayfire or natively yet, only in the GPU harness under offscreen Shingle and headless Wayfire; no real suspend, restart, shut down or logind log out has run anywhere.
 
+### Fixes from the first workstation session
+
+From the operator's first native session on the NVIDIA workstation (RTX 3060, three monitors, Shingle from SDDM with `~/.config/wayfire.ini`), 2026-11-29, workspace `shingle-daily-fixes`.
+
+- Protocol plugins on reload: a reload that adds a protocol plugin to `[core] plugins` creates its globals at once (crates/shingle/src/plugin_globals.rs), so `shingle-lock` finds `ext_session_lock_manager_v1` once `session-lock` is added to a running session's file. As in Wayfire, a removed plugin is unloaded only when Wayfire's `is_unloadable` allows it, which among the protocol plugins only `wayfire-shell` does; its global is retired as a replaced output's is, and objects clients bound from it keep working. Unit tests in crates/shingle/src/plugin_globals/tests.rs.
+
 ## Verification
 
 ### Automated

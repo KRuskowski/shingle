@@ -25,7 +25,7 @@ use wayland_protocols::{
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
   WEnum,
-  backend::{ClientId, ObjectId},
+  backend::{ClientId, GlobalId, ObjectId},
 };
 
 use crate::{
@@ -270,16 +270,18 @@ pub(crate) struct PopupRole {
   pub(crate) relative: Rect,
 }
 
-/// The shell globals; `ext_session_lock_manager_v1` only with
-/// `session_lock`, Wayfire's `session-lock` plugin.
-pub(crate) fn create_globals(handle: &DisplayHandle, session_lock: bool) {
+/// The shell globals but `ext_session_lock_manager_v1`, which comes with
+/// Wayfire's `session-lock` plugin ([`create_lock_global`]).
+pub(crate) fn create_globals(handle: &DisplayHandle) {
   handle.create_global::<CompositorState, XdgWmBase, ()>(6, ());
-  if session_lock {
-    handle.create_global::<CompositorState, ExtSessionLockManagerV1, ()>(1, ());
-  }
   crate::dialog::create_global(handle);
   crate::layer_shell::create_global(handle);
   crate::xwayland::shell::create_global(handle);
+}
+
+/// `ext_session_lock_manager_v1`, the global of the `session-lock` plugin.
+pub(crate) fn create_lock_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, ExtSessionLockManagerV1, ()>(1, ())
 }
 
 pub(crate) fn has_live_role(surface: &Surface) -> bool {

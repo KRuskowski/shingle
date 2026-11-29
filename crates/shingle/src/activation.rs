@@ -6,7 +6,7 @@ use wayland_protocols::xdg::activation::v1::server::{
 };
 use wayland_server::{
   Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-  backend::ObjectId,
+  backend::{GlobalId, ObjectId},
 };
 
 use crate::{input, state::CompositorState};
@@ -47,8 +47,8 @@ impl Activation {
   }
 }
 
-pub(crate) fn create_global(handle: &DisplayHandle) {
-  handle.create_global::<CompositorState, XdgActivationV1, ()>(1, ());
+pub(crate) fn create_global(handle: &DisplayHandle) -> GlobalId {
+  handle.create_global::<CompositorState, XdgActivationV1, ()>(1, ())
 }
 
 fn token(state: &CompositorState) -> Option<String> {

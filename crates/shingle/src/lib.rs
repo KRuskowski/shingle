@@ -89,6 +89,7 @@ mod output_management;
 mod output_power;
 mod output_transform;
 mod placement;
+mod plugin_globals;
 mod pointer_gestures;
 mod pointer_protocols;
 mod pointer_warp;
@@ -378,7 +379,9 @@ pub struct Config {
   /// `simple-tile/set-layout` refuses.
   pub tiling: bool,
   /// Which of Wayfire's protocol plugins are loaded, and so which of their
-  /// globals Shingle creates. Read only when the globals are created.
+  /// globals Shingle creates. A reload loads the plugins that joined and
+  /// unloads those that left and can be unloaded, as Wayfire does: only
+  /// `wayfire-shell` of them.
   pub protocol_plugins: ProtocolPlugins,
   /// The options a Wayfire file set, which `wayfire/get-config-option`
   /// and `list-config-options` report where Shingle has no live value.
@@ -1661,10 +1664,12 @@ impl Compositor {
     self.register_security_listeners()?;
     self.accept_security_clients()?;
     self.state.cleanup_disconnected();
-    output::remove_retired(
+    let now = std::time::Instant::now();
+    output::remove_retired(&mut self.state, &self.display.handle(), now);
+    plugin_globals::remove_retired(
       &mut self.state,
       &self.display.handle(),
-      std::time::Instant::now(),
+      now,
     );
     if let Some(ipc) = &mut self.ipc {
       ipc.poll(&mut self.state);
@@ -2139,10 +2144,11 @@ impl Compositor {
 
   /// Re-applies a reloaded configuration to the running compositor:
   /// workspace grid, output geometry, scale and transform, gaps, idle timers,
-  /// focus, decoration and input settings and window rules, then reconfigures
-  /// every toplevel. Shrinking the grid moves windows from removed workspaces
-  /// to the nearest remaining one. Fields documented on [`Config`] as read at
-  /// startup keep their old values.
+  /// focus, decoration and input settings, window rules and the globals of
+  /// the protocol plugins, then reconfigures every toplevel. Shrinking the
+  /// grid moves windows from removed workspaces to the nearest remaining
+  /// one. Fields documented on [`Config`] as read at startup keep their old
+  /// values.
   ///
   /// # Errors
   ///
@@ -2214,6 +2220,7 @@ impl Compositor {
     let untile = self.state.tiling && !config.tiling;
     self.state.tiling = config.tiling;
     self.state.wayfire_values = config.wayfire_values;
+    plugin_globals::apply(&mut self.state, config.protocol_plugins);
     self.state.placement_mode = config.placement_mode;
     self.state.focus = config.focus;
     self.state.resize = config.resize;

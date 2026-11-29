@@ -157,6 +157,10 @@ The operator's request of 2026-11-28, from the native session on the Latitude 54
 
 Built in workspace `shingle-power-menu` (2026-11-28), with the open questions decided on the operator's behalf for review ([design/power-menu.md](design/power-menu.md#decisions)): `shingle-launcher --power`, lock, log out, suspend, restart and shut down as white Lucide icons on the launcher's frosted panel, with keys, pointer and a confirmation in place for log out, restart and shut down; log out through Shingle's new IPC method `shingle/quit`; the same actions in the launcher's Session category; Ctrl+Alt+Delete in data/shingle.yaml and in a Wayfire import that does not bind it; the `power:` config section and WCM's Power page. Open: the operator's use of it on the Latitude 5450.
 
+## 11. Fixes from the first workstation session
+
+From the operator's first native session on the NVIDIA workstation, 2026-11-29, in workspace `shingle-daily-fixes` ([status.md](status.md#fixes-from-the-first-workstation-session)): protocol plugins added on a reload get their globals at once.
+
 ## Open decisions
 
 - **Removing Tilefire fallbacks.** The rename kept fallbacks for old config, session, PAM service and environment variable names. Decide when they can be dropped.
