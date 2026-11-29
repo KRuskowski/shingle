@@ -11,7 +11,7 @@ use wayland_client::{
   protocol::{
     wl_compositor::WlCompositor,
     wl_output::{self, WlOutput},
-    wl_surface,
+    wl_pointer, wl_surface,
   },
 };
 use wayland_protocols::{
@@ -1306,6 +1306,41 @@ fn a_wallpaper_mapped_later_stays_below_the_bottom_layer() {
     .map(|snapshot| snapshot.geometry.height)
     .collect::<Vec<_>>();
   assert_eq!(drawn, [40, 20]);
+  let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_layer_surface_without_the_keyboard_takes_the_pointer() {
+  let (mut compositor, path) = two_outputs();
+  let mut client = TestClient::connect(&mut compositor, &path);
+  let outputs = bind_outputs(&mut compositor, &mut client);
+  let seat = client.bind::<wayland_client::protocol::wl_seat::WlSeat>(7);
+  let _pointer = seat.get_pointer(&client.handle, ());
+  // The panel's keyboard interactivity is the default, none.
+  let (surface, layer) =
+    panel(&mut compositor, &mut client, Some(&outputs["HEADLESS-1"]));
+  let &(_, serial, _, _) = client.events.layer_configures.last().unwrap();
+  layer.ack_configure(serial);
+  client.attach_buffer(&mut compositor, &surface, 1280, 30);
+  client.events.pointer.clear();
+  crate::input::pointer_motion(&mut compositor.state, 100.0, 10.0);
+  crate::input::pointer_button(&mut compositor.state, 0x110, true);
+  crate::input::pointer_button(&mut compositor.state, 0x110, false);
+  client.roundtrip(&mut compositor);
+  let events = &client.events.pointer;
+  assert!(
+    events
+      .iter()
+      .any(|event| matches!(event, wl_pointer::Event::Enter { .. })),
+    "{events:?}"
+  );
+  assert_eq!(
+    events
+      .iter()
+      .filter(|event| matches!(event, wl_pointer::Event::Button { .. }))
+      .count(),
+    2
+  );
   let _ = std::fs::remove_file(path);
 }
 

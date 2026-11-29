@@ -1901,7 +1901,14 @@ fn pointer_allowed(state: &CompositorState, object: &ObjectId) -> bool {
   input_allowed(state, object)
     || (state.idle.lock_state() == LockState::Unlocked
       && state.surfaces.get(object).is_some_and(|surface| {
-        matches!(&surface.role, Role::Xwayland(role) if role.accepts_pointer())
+        match &surface.role {
+          Role::Xwayland(role) => role.accepts_pointer(),
+          // Every layer surface takes the pointer where its input region
+          // is, whatever its keyboard interactivity, as in wlroots: a
+          // panel or wallpaper without the keyboard still gets clicks.
+          Role::Layer(_) => true,
+          _ => false,
+        }
       }))
 }
 
