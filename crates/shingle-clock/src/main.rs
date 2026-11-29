@@ -236,11 +236,13 @@ fn run(arguments: Arguments) -> Result<(), String> {
   };
   eprintln!("shingle-clock: {}", widget.faces.description);
   let feeds = feed_options.and_then(|options| {
-    Feeds::start(options)
+    let (feeds, cached) = Feeds::start(options)
       .inspect_err(|error| {
         eprintln!("shingle-clock: cannot start fetching subscriptions: {error}")
       })
-      .ok()
+      .ok()?;
+    widget.set_feeds(cached);
+    Some(feeds)
   });
   client::run(
     widget,

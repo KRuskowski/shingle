@@ -399,8 +399,10 @@ pub struct Feeds {
 }
 
 impl Feeds {
-  /// Starts the fetch thread.
-  pub fn start(options: Options) -> io::Result<Self> {
+  /// Starts the fetch thread, after reading the subscriptions file and
+  /// the cache on this thread: their calendars, returned, show in the
+  /// first frame.
+  pub fn start(options: Options) -> io::Result<(Self, Vec<FeedCalendar>)> {
     let (sender, receiver) = mpsc::channel();
     let (wake, waker) = UnixStream::pair()?;
     wake.set_nonblocking(true)?;
@@ -414,13 +416,13 @@ impl Feeds {
         )
       })
       .ok();
+    let mut worker = Worker::new(options, Ureq::new());
+    worker.reload(shifted_now(0));
+    let cached = worker.snapshot();
     std::thread::Builder::new()
       .name("calendar-feeds".into())
-      .spawn(move || {
-        let worker = Worker::new(options, Ureq::new());
-        run(worker, &timer, watch.as_ref(), &sender, &waker)
-      })?;
-    Ok(Self { receiver, wake })
+      .spawn(move || run(worker, &timer, watch.as_ref(), &sender, &waker))?;
+    Ok((Self { receiver, wake }, cached))
   }
 
   /// The descriptor that becomes readable when calendars arrive.
@@ -436,7 +438,8 @@ impl Feeds {
   }
 }
 
-/// The thread's loop; it ends when the drawing thread is gone.
+/// The thread's loop, after the first reload; it ends when the drawing
+/// thread is gone.
 fn run<T: Transport>(
   mut worker: Worker<T>,
   timer: &Timer,
@@ -448,9 +451,6 @@ fn run<T: Transport>(
   let mut send = |worker: &Worker<T>| {
     sender.send(worker.snapshot()).is_ok() && waker.write_all(&[1]).is_ok()
   };
-  if worker.reload(now()) && !send(&worker) {
-    return;
-  }
   loop {
     if worker.fetch_due(&now) && !send(&worker) {
       return;
