@@ -40,13 +40,14 @@ impl ConfigStatus {
   }
 
   /// The IPC reply: `path` (or null), `generation`, `loaded` (whether
-  /// the last load was applied), `error` (or null) and `warnings`.
+  /// the last load was applied), `last-error` (or null; not `error`,
+  /// which marks a failed request in Wayfire IPC) and `warnings`.
   pub fn to_json(&self) -> Value {
     json!({
       "path": self.path.as_ref().map(|path| path.display().to_string()),
       "generation": self.generation,
       "loaded": self.error.is_none() && self.generation > 0,
-      "error": self.error,
+      "last-error": self.error,
       "warnings": self.warnings,
     })
   }
@@ -66,12 +67,12 @@ mod tests {
     assert_eq!(reply["generation"], 1);
     assert_eq!(reply["loaded"], true);
     assert_eq!(reply["path"], "/c/shingle.yaml");
-    assert_eq!(reply["error"], Value::Null);
+    assert_eq!(reply["last-error"], Value::Null);
     status.record(Path::new("/c/shingle.yaml"), Err("bad gap".into()));
     let reply = status.to_json();
     assert_eq!(reply["generation"], 2);
     assert_eq!(reply["loaded"], false);
-    assert_eq!(reply["error"], "bad gap");
+    assert_eq!(reply["last-error"], "bad gap");
     assert_eq!(reply["warnings"], json!(["line 1: x"]));
     status.record(Path::new("/c/shingle.yaml"), Ok(Vec::new()));
     assert_eq!(status.to_json()["loaded"], true);

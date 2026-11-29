@@ -3852,7 +3852,7 @@ mod tests {
       .record(std::path::Path::new("/c/s.yaml"), Err("no".into()));
     let reply = call(&mut state, "shingle/config-status", Value::Null);
     assert_eq!(reply["generation"], 1);
-    assert_eq!(reply["error"], "no");
+    assert_eq!(reply["last-error"], "no");
     assert_eq!(reply["path"], "/c/s.yaml");
   }
 
