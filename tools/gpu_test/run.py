@@ -248,8 +248,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
 # rehearsal_checks.GROUPS, first_frame_checks.GROUPS,
 # straddle_checks.GROUPS, expo_checks.GROUPS,
 # screenshot_checks.GROUPS, power_checks.GROUPS, idle_checks.GROUPS,
-# focus_across_checks.GROUPS, clock_checks.GROUPS and
-# clock_feed_checks.GROUPS, kept here so
+# focus_across_checks.GROUPS, clock_checks.GROUPS,
+# clock_feed_checks.GROUPS and wcm_checks.GROUPS, kept here so
 # that `--help` works without importing them.
 CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
@@ -262,7 +262,7 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'launcher', 'animate', 'animate-cost', 'lock', 'rehearsal',
                 'first-frame', 'straddle', 'expo', 'screenshot',
                 'power', 'power-keyboard', 'idle', 'focus-across', 'clock',
-                'clock-window', 'clock-feeds') + APP_GROUPS
+                'clock-window', 'clock-feeds', 'wcm') + APP_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
@@ -523,6 +523,8 @@ def main():
                       help='the shingle-shot the screenshot group runs')
   parser.add_argument('--clock', default='target/debug/shingle-clock',
                       help='the shingle-clock the clock group runs')
+  parser.add_argument('--wcm', default='target/debug/shingle-wcm',
+                      help='the shingle-wcm the wcm group runs')
   parser.add_argument('--captures', metavar='DIR',
                       help='save settled captures here')
   parser.add_argument('--wayfire-ini', metavar='PATH',
@@ -573,6 +575,7 @@ def main():
     environment['SHINGLE_LOCK_BINARY'] = os.path.abspath(options.lock)
     environment['SHINGLE_SHOT_BINARY'] = os.path.abspath(options.shot)
     environment['SHINGLE_CLOCK_BINARY'] = os.path.abspath(options.clock)
+    environment['SHINGLE_WCM_BINARY'] = os.path.abspath(options.wcm)
     report = os.path.join(work, REHEARSAL_REPORT)
     if options.wayfire_ini:
       environment[REHEARSAL_INI_VARIABLE] = os.path.abspath(
