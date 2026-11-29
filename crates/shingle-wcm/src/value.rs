@@ -138,6 +138,9 @@ pub fn set_text(
       };
       number(text, unit, &like)?
     }
+    // An empty colour unsets one that may be unset; Shingle refuses it
+    // for the others.
+    Editor::Color if text.is_empty() => Value::Null,
     Editor::Color => color(text)?,
     Editor::Colors => Value::Sequence(
       text
@@ -404,6 +407,28 @@ mod tests {
     assert_eq!(hex([1.0, 0.0, 0.0, 0.5]), "#FF000080");
     assert!(
       set_text(&config, "background_color", Editor::Color, "#12").is_err()
+    );
+    // The clock's colour may be unset; the others may not.
+    let green = set_text(
+      &config,
+      "clock_widget.clock_color",
+      Editor::Color,
+      "#B5E853",
+    )
+    .unwrap();
+    assert_eq!(
+      green.clock_widget.clock_color.map(hex).as_deref(),
+      Some("#B5E853")
+    );
+    let unset =
+      set_text(&green, "clock_widget.clock_color", Editor::Color, "").unwrap();
+    assert_eq!(unset.clock_widget.clock_color, None);
+    assert!(set_text(&config, "background_color", Editor::Color, "").is_err());
+    assert!(
+      crate::schema::COLOR_FALLBACKS
+        .iter()
+        .all(|(key, other)| read(&config, key).is_some()
+          && read(&config, other).is_some())
     );
     let colours = set_text(
       &config,

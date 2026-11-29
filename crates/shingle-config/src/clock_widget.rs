@@ -330,6 +330,14 @@ pub struct ClockWidgetConfig {
   /// The window mode's background, `[r, g, b, a]` in 0–1; default
   /// `#111111`, opaque.
   pub background: [f64; 4],
+  /// The window mode's space around the clock and calendar on each
+  /// side, as a fraction of the window's smaller side, 0–0.4; default
+  /// 0.12. The desktop mode uses `margins`.
+  pub padding: f64,
+  /// The colour of the clock's digits (and of the date above them),
+  /// `[r, g, b, a]` in 0–1; unset (`null`, the default) for `color`,
+  /// which the calendar keeps.
+  pub clock_color: Option<[f64; 4]>,
 }
 
 impl Default for ClockWidgetConfig {
@@ -355,12 +363,17 @@ impl Default for ClockWidgetConfig {
       panel: ClockPanel::None,
       refresh_minutes: 15,
       background: [17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 1.0],
+      padding: 0.12,
+      clock_color: None,
     }
   }
 }
 
 /// The largest margin accepted, in logical pixels.
 const MAX_MARGIN: i32 = 10_000;
+/// The largest window padding accepted: 0.4 of the smaller side on
+/// each side leaves a fifth for the clock and calendar.
+const MAX_PADDING: f64 = 0.4;
 /// The longest refresh interval accepted: a day.
 const MAX_REFRESH_MINUTES: u32 = 1440;
 
@@ -397,6 +410,19 @@ impl ClockWidgetConfig {
     }) {
       return invalid(
         "clock_widget.background components must be between 0 and 1",
+      );
+    }
+    if !self.padding.is_finite() || !(0.0..=MAX_PADDING).contains(&self.padding)
+    {
+      return invalid("clock_widget.padding must be between 0 and 0.4");
+    }
+    if self.clock_color.is_some_and(|colour| {
+      colour.iter().any(|component| {
+        !component.is_finite() || !(0.0..=1.0).contains(component)
+      })
+    }) {
+      return invalid(
+        "clock_widget.clock_color components must be between 0 and 1",
       );
     }
     if self.font.trim().is_empty() {
@@ -444,6 +470,14 @@ impl ClockWidgetConfig {
       "enabled" => self.enabled = boolean(value)?,
       "mode" => self.mode = value.parse()?,
       "background" => self.background = crate::parse_color(value)?,
+      "padding" => self.padding = number(value)?,
+      "clock_color" => {
+        self.clock_color = if value.trim().is_empty() {
+          None
+        } else {
+          Some(crate::parse_color(value)?)
+        }
+      }
       "output" => self.output = value.trim().to_owned(),
       "anchor" => self.anchor = value.parse()?,
       "margin_top" => self.margins.top = integer(value)?,
@@ -521,6 +555,15 @@ mod tests {
     assert_eq!(clock.mode, ClockMode::Desktop);
     assert!(!clock.show_date);
     assert_eq!(clock.clock_scale, None);
+    assert_eq!(clock.padding, 0.12);
+    assert_eq!(clock.clock_color, None);
+    let config = ShingleConfig::parse(
+      "clock_widget: {padding: 0, clock_color: [0, 1, 0, 1]}",
+      ConfigFormat::Yaml,
+    )
+    .unwrap();
+    assert_eq!(config.clock_widget.padding, 0.0);
+    assert_eq!(config.clock_widget.clock_color, Some([0.0, 1.0, 0.0, 1.0]));
     assert_eq!(clock.background[3], 1.0);
     let config = ShingleConfig::parse(
       "clock_widget: {mode: window, background: [0.1, 0.2, 0.3, 1]}",
@@ -545,6 +588,9 @@ mod tests {
       "clock_widget: {mode: tile}",
       "clock_widget: {clock_scale: 0.05}",
       "clock_widget: {clock_scale: 3}",
+      "clock_widget: {padding: 0.5}",
+      "clock_widget: {padding: -0.1}",
+      "clock_widget: {clock_color: [0, 2, 0, 1]}",
       "clock_widget: {background: [0, 0, 2, 1]}",
       "clock_widget: {refresh_minutes: 1441}",
     ] {
@@ -584,7 +630,8 @@ mod tests {
       "[shingle-clock]\nenabled = true\nanchor = top-left\nmargin_left = \
        30\ncolor = \\#B5E853FF\nseconds = true\nweek_numbers = yes\n\
        refresh_minutes = 5\nmode = window\nbackground = \\#202020\n\
-       show_date = true\nclock_scale = 0.5\n",
+       show_date = true\nclock_scale = 0.5\npadding = 0.2\n\
+       clock_color = \\#B5E853\n",
       ConfigFormat::Wayfire,
     )
     .unwrap();
@@ -597,6 +644,9 @@ mod tests {
     assert_eq!(clock.mode, ClockMode::Window);
     assert!(clock.show_date);
     assert_eq!(clock.clock_scale, Some(0.5));
+    assert_eq!(clock.padding, 0.2);
+    let green = clock.clock_color.unwrap();
+    assert!((green[0] - 181.0 / 255.0).abs() < 1e-9 && green[3] == 1.0);
     assert!((clock.background[0] - 32.0 / 255.0).abs() < 1e-9);
     assert!((clock.color[1] - 232.0 / 255.0).abs() < 1e-9);
     let (config, _) =

@@ -469,6 +469,11 @@ clock_widget:
   # file, mode 0600, never here; they are fetched this often.
   refresh_minutes: 15
   background: [0.067, 0.067, 0.067, 1.0]
+  # The window's space around the clock and calendar on each side, of
+  # its smaller side; the desktop uses margins.
+  padding: 0.12
+  # The digits' colour; null uses color, which the calendar keeps.
+  clock_color: null
 
 pointer:
   move_button: super+btn_left

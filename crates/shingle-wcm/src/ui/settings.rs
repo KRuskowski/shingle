@@ -306,7 +306,15 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
         .build()
     }
     Editor::Color => {
-      let rgba = value::as_rgba(&current).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+      // An unset colour shows the one it falls back to.
+      let fallback = crate::schema::COLOR_FALLBACKS
+        .iter()
+        .find(|(unset, _)| *unset == key)
+        .and_then(|(_, other)| value::read(&app.config, other))
+        .and_then(|other| value::as_rgba(&other));
+      let rgba = value::as_rgba(&current)
+        .or(fallback)
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
       let open = app.expanded.as_deref() == Some(key);
       Boxed::row()
         .spacing(8.0)

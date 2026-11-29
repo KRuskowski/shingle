@@ -1861,6 +1861,13 @@ pub const SECTIONS: &[Section] = &[
         "Window mode.",
         COLOR,
       ),
+      s(
+        "clock_widget.padding",
+        "Window padding",
+        "Space around the clock and calendar, of the window's smaller \
+         side. Window mode.",
+        slider(0.0, 40.0, 1.0, Unit::Percent),
+      ),
     ],
   },
   Section {
@@ -1902,6 +1909,12 @@ pub const SECTIONS: &[Section] = &[
         slider(100.0, 900.0, 100.0, Unit::None),
       ),
       s("clock_widget.color", "Colour", "", COLOR),
+      s(
+        "clock_widget.clock_color",
+        "Clock's colour",
+        "Empty uses the colour above; the calendar keeps it.",
+        COLOR,
+      ),
       s("clock_widget.twelve_hour", "12-hour clock", "", SWITCH),
       s("clock_widget.seconds", "Seconds", "", SWITCH),
       s(
@@ -1938,6 +1951,11 @@ pub const SECTIONS: &[Section] = &[
     ],
   },
 ];
+
+/// Colours that may be unset, and the setting whose colour they show
+/// then.
+pub const COLOR_FALLBACKS: &[(&str, &str)] =
+  &[("clock_widget.clock_color", "clock_widget.color")];
 
 /// The setting with `key` and its section.
 pub fn find(key: &str) -> Option<(&'static Section, &'static Setting)> {
