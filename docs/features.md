@@ -152,6 +152,22 @@ focus:
 
 In a Wayfire file the same are `[simple-tile] focus_highlight`, `focus_highlight_style`, `focus_highlight_pop_scale`, `focus_highlight_pop_tilt`, `focus_highlight_glow`, `focus_highlight_duration`, `focus_highlight_rest_alpha`, `focus_highlight_pulse_alpha`, `focus_highlight_pulse_duration`, `focus_highlight_width` and `focus_highlight_color`; WCM's Tiling page has them too ([design](design/wayfire-gaps.md#the-focus-pop-as-built)).
 
+### Dragging tiles
+
+A super+left drag (move's `activate`, simple-tile's `button_move`, or a frame's title bar) lifts the window: within 150 ms it shrinks to 0.92 of its size about the pointer, a soft shadow grows under it, and it tilts faintly with the drag's speed, springing flat when the pointer stops. A tile's image follows the pointer while its slot shows what is behind. The drop target is a translucent rounded outline that glides from candidate to candidate, and the tiles that the drop would move slide to where they would go, as a preview; the layout itself changes only on the drop. Dropping flies the window from the pointer into its tile in about 200 ms; dropping on nothing flies it back, and Esc cancels the drag and flies it back too (a floating window returns to where the drag started). A floating window keeps the lift and shadow without a target. Frames are drawn at the refresh rate while something moves and not at all when the drag is held still. The outline takes the colours of the preview it replaces, `[simple-tile] preview_base_color`, `preview_base_border` and `preview_border_width` for a drop on a tile and `[move]`'s for an edge snap. Wayfire has none of it.
+
+```yaml
+grid:
+  effects:
+    enabled: true
+    lift_scale: 0.92  # 0.5 to 1
+    tilt: 4.0         # degrees, 0 to 15
+    shadow: 28        # logical pixels, 0 to 64
+    spring: 200       # milliseconds, 0 jumps
+```
+
+In a Wayfire file the same are `[move] effects`, `effects_lift_scale`, `effects_tilt`, `effects_shadow` and `effects_spring`; `effects = false` gives Wayfire's flat drag back ([design](design/wayfire-gaps.md#prettier-tile-dragging-as-built)).
+
 ## Modifier-alone bindings
 
 A binding of modifiers without a key, `super` or `ctrl+alt` in YAML and `<super>` in a `wayfire.ini`, triggers when those modifiers are pressed and released with nothing else in between, as in Wayfire (src/core/seat/keyboard.cpp): the last modifier must be pressed while only modifier keys are held and no pointer button or touch point is down, no other key, button, scroll or touch may come before its release, and the release must come within `input.modifier_binding_timeout` milliseconds (`[input] modifier_binding_timeout`, default 400; 0 never cancels). The keys themselves still reach bindings and clients, so `super+p` is unaffected. Two things act on one: `keybindings.toggle_menu` (`[wayfire-shell] toggle_menu`, default `super`), which tells the active output's shell clients to toggle their menu ([Shell clients](#shell-clients)), and commands, which run once on the release; a common Wayfire setup is `binding_launcher = <super>` with a launcher command. Other bindings do not take a modifier alone. While the session is locked only `always` commands run, and neither runs while a client inhibits shortcuts.

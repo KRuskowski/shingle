@@ -131,6 +131,8 @@ Since `shingle-expo-float` (the operator's request of 2026-11-28) Expo draws its
 
 Since `shingle-focus-across` (the operator's request of 2026-11-29), as Shingle extras on by default, simple-tile's focus keys continue onto the neighbouring output when the active one has no tile that way, the move keys carry a tile across, and a slim outline marks the focused window, pulsing briefly on keyboard focus changes and costing no frames at rest ([status.md](status.md#with-real-clients), [design](design/wayfire-gaps.md#focus-across-outputs-as-built)). Since `shingle-focus-pop` the highlight is a brief pop instead, a slight growth in perspective, a swing in from the side entered and a soft glow, with nothing at rest, and it follows the window geometry without client-side shadows ([design](design/wayfire-gaps.md#the-focus-pop-as-built)). Open: the operator's look at it on their own monitors and keyboards.
 
+Since `shingle-drag-polish` (the operator's request of 2026-11-29), as a Shingle extra on by default, a super+left drag lifts the window, slightly smaller over a soft shadow and tilting faintly with the drag, the drop target is a rounded outline gliding between candidates while the tiles that would move make room, and a drop flies the window into its tile, Esc or a drop on nothing back to its place; `[move] effects = false` gives Wayfire's flat drag ([status.md](status.md#with-real-clients), [design](design/wayfire-gaps.md#prettier-tile-dragging-as-built)). Open: the operator's look at it natively on the NVIDIA workstation.
+
 ## 7. Soak tests and measurements
 
 Add long-running nested and native soak tests. Measure CPU, RSS, frame latency and GPU behaviour before making any resource or stability claims.
