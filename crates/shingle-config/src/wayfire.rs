@@ -44,6 +44,7 @@ const SECTIONS: &[&str] = &[
   "security-context-v1",
   "session",
   "session-lock",
+  "shingle-clock",
   "shortcuts-inhibit",
   "simple-tile",
   "switcher",
@@ -128,8 +129,10 @@ struct Unsupported {
 }
 
 /// Sections that belong to no plugin, whose options always apply:
-/// Wayfire's core sections, its objects and Shingle's own `[session]`.
-const CORE_SECTIONS: &[&str] = &["core", "input", "workarounds", "session"];
+/// Wayfire's core sections, its objects and Shingle's own `[session]`
+/// and `[shingle-clock]`.
+const CORE_SECTIONS: &[&str] =
+  &["core", "input", "workarounds", "session", "shingle-clock"];
 
 /// Defaults applied after the others, because they set a field that an
 /// earlier default of another plugin disables: `[wm-actions]
@@ -1260,6 +1263,11 @@ fn apply(
     }
     ("session", "path") => {
       config.session.path = Some(value.into());
+    }
+    // Shingle's own section for shingle-clock, which Wayfire ignores.
+    // Unknown options are ignored, as in every section.
+    ("shingle-clock", _) => {
+      config.clock_widget.wayfire_option(key, value)?;
     }
     ("window-rules", _) => {
       config.window_rules.push(value.to_owned().try_into()?);

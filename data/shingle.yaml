@@ -416,6 +416,32 @@ lock:
     speed: 1
   input_timeout: 5
 
+# The desktop clock and calendar widget, shingle-clock: big digits with
+# the date above and the month to their right, as tall as the digits, on
+# the bottom layer under the windows. enabled starts it with the session
+# (and restarts it if it crashes). anchor is center, top, bottom, left,
+# right or a corner such as top-right; margins apply to anchored edges.
+# size is the digits' height in logical pixels. color is [r, g, b, a] in
+# 0-1 (tclock's green is [0.71, 0.91, 0.33, 1]). date_format uses
+# strftime. Days with events in calendar_file (empty:
+# $XDG_DATA_HOME/shingle/calendar.ics) get a dot. panel is none or
+# frosted.
+clock_widget:
+  enabled: false
+  output: ""
+  anchor: center
+  margins: {top: 0, right: 0, bottom: 0, left: 0}
+  size: 120
+  font: Fira Mono
+  weight: 700
+  color: [1.0, 1.0, 1.0, 1.0]
+  twelve_hour: false
+  seconds: false
+  date_format: "%Y-%m-%d"
+  week_start: monday
+  week_numbers: false
+  panel: none
+
 pointer:
   move_button: super+btn_left
   resize_button: super+btn_right

@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 mod activator;
+mod clock_widget;
 mod config_watcher;
 mod easing;
 mod i3;
@@ -42,6 +43,9 @@ mod wayfire;
 mod wayfire_options;
 mod window_rule;
 
+pub use clock_widget::{
+  ClockAnchor, ClockMargins, ClockPanel, ClockWidgetConfig, WeekStart,
+};
 pub use config_watcher::ConfigWatcher;
 pub use easing::{AnimationDuration, Easing};
 pub use input_devices::{
@@ -273,6 +277,9 @@ pub struct ShingleConfig {
   /// options on top of the swaylock config, which Shingle itself does
   /// not read.
   pub lock: LockConfig,
+  /// The desktop clock and calendar widget, `shingle-clock`: whether
+  /// Shingle starts it, and the widget's own options.
+  pub clock_widget: ClockWidgetConfig,
   /// Wayfire's `[core] plugins`: when set, only the plugins of
   /// [`PLUGINS`] it names are on, and [`ShingleConfig::plugin_enabled`]
   /// says which. A Wayfire import always sets it; default unset, which
@@ -339,6 +346,7 @@ impl Default for ShingleConfig {
       screenshot: ScreenshotConfig::default(),
       power: PowerConfig::default(),
       lock: LockConfig::default(),
+      clock_widget: ClockWidgetConfig::default(),
       plugins: None,
       wayfire_values: WayfireValues::default(),
       format: ConfigFormat::Yaml,
@@ -604,6 +612,7 @@ impl ShingleConfig {
     self.launcher.validate()?;
     self.screenshot.validate()?;
     self.power.validate()?;
+    self.clock_widget.validate()?;
     input_devices::validate(&self.input_devices)?;
     if self.behavior.max_buffer_size == 0 {
       return Err(ConfigError::Invalid(
