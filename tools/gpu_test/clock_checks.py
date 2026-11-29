@@ -31,9 +31,16 @@ must open despite that one (the single-instance lock is per mode) while
 a second `--window` exits, be a view with app_id `shingle-clock` and
 title "Clock" tiled beside a `wl_probe` window, draw at its tile's size
 with the layout fitted inside over its background, redraw at the new
-size when the probe closes, neither draw nor wake over 20 quiet seconds
-(the fetch thread included), draw once at the next minute, and exit
-with status 0 when the view is closed.
+size when the probe closes, and with the clock 0.4 of the calendar's height and
+no date line by default. Its calendar is navigated with STIPC keys
+(Right, Page Down, Shift+Left, `]`, Home, Esc), wheel clicks of
+`stipc/feed_axis` (with Shift for years) and clicks on the arrows, the
+title (the year view of twelve months, captured) and a small month; the
+hand cursor shows over a target (`set_shape` in its `WAYLAND_DEBUG`),
+and a minute after the last input it returns to today's month. Then it
+must neither draw nor wake over 20 quiet seconds (the fetch thread
+included), draw once at the next minute, and exit with status 0 when
+the view is closed.
 
 `run.py --clock PATH` (default target/debug/shingle-clock) names the
 binary. Captures are kept as PNG files with `--captures DIR`. Signals
@@ -660,7 +667,7 @@ def clock_window_checks(results, binary, wl_probe, captures):
     xw.wait_for(lambda: shingle.view('probe'), timeout=15)
     client = checks.Client(
         shingle, [clock, '--window', '--trace', '--config', window_config],
-        'window-clock')
+        'window-clock', extra_environment={'WAYLAND_DEBUG': '1'})
     widget = Widget(client.log_path)
     view = xw.wait_for(lambda: shingle.view('shingle-clock'), timeout=15)
     results.check(
@@ -682,6 +689,7 @@ def clock_window_checks(results, binary, wl_probe, captures):
     _tiled(results, shingle, widget, captures)
     _retiled(results, shingle, widget, probe)
     probe = None
+    _navigation(results, shingle, widget, client, captures)
     _window_quiet(results, widget, client)
     shingle.call('window-rules/close-view',
                  {'id': shingle.view('shingle-clock')['id']})
@@ -754,6 +762,191 @@ def _retiled(results, shingle, widget, probe):
       json.dumps({'before': before, 'after': geometry,
                   'frame': frame and {key: frame[key] for key in
                                       ('reason', 'size', 'fit')}}))
+
+def shifted_month(year, month, delta):
+  """(year, month) `delta` months after `year`-`month`."""
+  index = year * 12 + month - 1 + delta
+  return [index // 12, index % 12 + 1]
+
+def target_centre(frame, name, origin):
+  """The output point at the middle of the draw's target `name`."""
+  for target in frame.get('targets') or []:
+    if target['target'] == name:
+      x, y, width, height = target['rect']
+      return (round(origin[0] + x + width / 2),
+              round(origin[1] + y + height / 2))
+  return None
+
+def cursor_shapes(debug):
+  """The shapes a `WAYLAND_DEBUG` log set, in order."""
+  return [int(shape) for shape in re.findall(
+      r'-> wp_cursor_shape_device_v1[@#]\d+\.set_shape\(\d+, (\d+)\)',
+      debug)]
+
+# wp_cursor_shape_device_v1's `default` and `pointer` (the hand).
+SHAPE_DEFAULT = 1
+SHAPE_POINTER = 4
+
+class Navigator:
+  """Feeds input to the windowed clock and waits for its next draw."""
+
+  def __init__(self, shingle, widget):
+    self.shingle = shingle
+    self.widget = widget
+    view = shingle.view('shingle-clock')
+    self.origin = (view['geometry']['x'], view['geometry']['y'])
+    self.inputs = []
+
+  def drawn(self, before, timeout=5):
+    """The first draw after index `before`, or None."""
+    return xw.wait_for(
+        lambda: (lambda frames: frames[before] if len(frames) > before
+                 else None)(self.widget.frames()), timeout=timeout)
+
+  def act(self, what, feed):
+    """Runs `feed` and returns the draw it caused, or None."""
+    before = len(self.widget.frames())
+    feed()
+    frame = self.drawn(before)
+    self.inputs.append((what, frame and (frame['month'], frame['view'],
+                                         frame['title'])))
+    return frame
+
+  def key(self, name, shift=False):
+    """A key press and release, with Shift held around it."""
+    def feed():
+      if shift:
+        self.shingle.call('stipc/feed_key',
+                          {'key': 'KEY_LEFTSHIFT', 'state': True})
+      for pressed in (True, False):
+        self.shingle.call('stipc/feed_key', {'key': name, 'state': pressed})
+      if shift:
+        self.shingle.call('stipc/feed_key',
+                          {'key': 'KEY_LEFTSHIFT', 'state': False})
+    return self.act(('shift+' if shift else '') + name, feed)
+
+  def wheel(self, steps, shift=False):
+    """Wheel clicks over the window."""
+    def feed():
+      if shift:
+        self.shingle.call('stipc/feed_key',
+                          {'key': 'KEY_LEFTSHIFT', 'state': True})
+      self.shingle.call('stipc/feed_axis', {'steps': steps})
+      if shift:
+        self.shingle.call('stipc/feed_key',
+                          {'key': 'KEY_LEFTSHIFT', 'state': False})
+    return self.act(f'{"shift+" if shift else ""}wheel {steps}', feed)
+
+  def click(self, target):
+    """A click on the last draw's `target`."""
+    point = target_centre(self.widget.last(), target, self.origin)
+    if point is None:
+      self.inputs.append((f'click {target}', 'no such target'))
+      return None
+
+    def feed():
+      self.shingle.call('stipc/move_cursor', {'x': point[0], 'y': point[1]})
+      self.shingle.call('stipc/feed_button',
+                        {'combo': 'BTN_LEFT', 'mode': 'full'})
+    return self.act(f'click {target}', feed)
+
+def _navigation(results, shingle, widget, client, captures):
+  """Keys, the wheel and clicks move the calendar; it comes back."""
+  # Inside one minute, so that no minute's draw comes between an input
+  # and its own.
+  time.sleep(wait_for_quiet_window(time.localtime().tm_sec, 25))
+  now = time.localtime()
+  today = [now.tm_year, now.tm_mon]
+  first = widget.last()
+  digits = first['digits_ink'][1] - first['digits_ink'][0]
+  grid = first['grid_ink'][1] - first['grid_ink'][0]
+  results.check(
+      'clock-window: the clock is 0.4 of the calendar\'s height, without '
+      'the date',
+      abs(digits / grid - 0.4) < 0.01 and first['date'] == '',
+      f'digits {digits:.1f}, calendar {grid:.1f}, date {first["date"]!r}')
+  view = shingle.view('shingle-clock')
+  shingle.call('window-rules/focus-view', {'id': view['id']})
+  # The pointer rests in the window's middle for the wheel.
+  geometry = view['geometry']
+  shingle.call('stipc/move_cursor', {
+      'x': geometry['x'] + geometry['width'] // 2,
+      'y': geometry['y'] + geometry['height'] - 5})
+  nav = Navigator(shingle, widget)
+
+  def month(delta):
+    return shifted_month(*today, delta)
+
+  steps = [
+      ('Right', nav.key('KEY_RIGHT'), month(1)),
+      ('Page Down', nav.key('KEY_PAGEDOWN'), month(2)),
+      ('Shift+Left', nav.key('KEY_LEFT', shift=True), month(-10)),
+      (']', nav.key('KEY_RIGHTBRACE'), month(2)),
+      ('Home', nav.key('KEY_HOME'), today),
+      ('wheel down', nav.wheel(1), month(1)),
+      ('wheel up twice', nav.wheel(-2), month(-1)),
+      ('Shift+wheel', nav.wheel(1, shift=True), month(11)),
+      ('t', nav.key('KEY_T'), today),
+      ('the next arrow', nav.click('Next'), month(1)),
+      ('the previous arrow', nav.click('Previous'), today),
+  ]
+  wrong = [(name, frame and frame['month'], expected)
+           for name, frame, expected in steps
+           if frame is None or frame['month'] != expected
+           or frame['view'] != 'month' or frame['reason'] != 'input']
+  results.check(
+      'clock-window: keys, wheel clicks and the arrows move it by months '
+      'and years',
+      not wrong, json.dumps({'wrong': wrong, 'inputs': nav.inputs}))
+  shapes = cursor_shapes(client.output())
+  results.check(
+      'clock-window: the hand cursor shows over an arrow and the arrow '
+      'elsewhere',
+      SHAPE_POINTER in shapes and SHAPE_DEFAULT in shapes,
+      f'shapes set {shapes}')
+  year = nav.click('Header')
+  ok = (year is not None and year['view'] == 'year'
+        and year['title'] == str(now.tm_year) and year['highlights'] == 1
+        and len([target for target in year['targets']
+                 if target['target'].startswith('Month')]) == 12)
+  area = rect_of(view['geometry'])
+  shot = captures.settled(
+      shingle, lambda shot: green_count(shot, area) > 1000, stable=True)
+  save(captures, shot, 'clock-window-year')
+  results.check(
+      'clock-window: a click on the title shows the year\'s twelve months '
+      'with this month marked',
+      ok and shot is not None,
+      json.dumps(year and {key: year[key] for key in
+                           ('view', 'title', 'highlights', 'month')}))
+  march = nav.click('Month(3)')
+  results.check(
+      'clock-window: a click on a small month opens it',
+      march is not None and march['view'] == 'month'
+      and march['month'] == [now.tm_year, 3],
+      json.dumps(march and march['month']))
+  nav.click('Header')
+  back = nav.key('KEY_ESC')
+  results.check(
+      'clock-window: Esc in the year view goes back to the month',
+      back is not None and back['view'] == 'month'
+      and back['month'] == [now.tm_year, 3],
+      json.dumps(nav.inputs[-2:]))
+  # A minute after the last input it shows today's month again.
+  drawn = len(widget.frames())
+  started = time.monotonic()
+  idle = xw.wait_for(
+      lambda: next((frame for frame in widget.frames()[drawn:]
+                    if frame['reason'] == 'idle'), None), timeout=75)
+  took = time.monotonic() - started
+  results.check(
+      'clock-window: a minute after the last input it returns to today\'s '
+      'month',
+      idle is not None and idle['month'] == today and idle['view'] == 'month'
+      and idle['today'] == now.tm_mday and 55 <= took <= 65,
+      json.dumps({'after': round(took, 1),
+                  'frame': idle and {key: idle[key] for key in
+                                     ('reason', 'month', 'today')}}))
 
 def _window_quiet(results, widget, client):
   """No draw and no wake-up of any thread inside a minute; one draw at

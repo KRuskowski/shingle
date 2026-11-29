@@ -150,5 +150,32 @@ class WindowModeTest(unittest.TestCase):
     self.assertFalse(clock_checks.purple(20, 230, 20))
     self.assertFalse(clock_checks.purple(26, 26, 26))
 
+class NavigationHelpersTest(unittest.TestCase):
+  """The navigation checks' helpers."""
+
+  def test_months_shift_across_years(self):
+    self.assertEqual(clock_checks.shifted_month(2026, 11, 2), [2027, 1])
+    self.assertEqual(clock_checks.shifted_month(2026, 11, -10), [2026, 1])
+    self.assertEqual(clock_checks.shifted_month(2026, 1, -1), [2025, 12])
+
+  def test_targets_map_to_output_points(self):
+    frame = {'targets': [
+        {'target': 'Next', 'rect': [100.0, 20.0, 10.0, 6.0]},
+        {'target': 'Month(3)', 'rect': [0.0, 0.0, 4.0, 4.0]}]}
+    self.assertEqual(clock_checks.target_centre(frame, 'Next', (640, 0)),
+                     (745, 23))
+    self.assertEqual(clock_checks.target_centre(frame, 'Month(3)', (0, 0)),
+                     (2, 2))
+    self.assertIsNone(clock_checks.target_centre(frame, 'Header', (0, 0)))
+    self.assertIsNone(clock_checks.target_centre({'targets': None}, 'Next',
+                                                 (0, 0)))
+
+  def test_cursor_shapes_come_from_wayland_debug(self):
+    debug = ('[1.0][rs] -> wp_cursor_shape_device_v1@12.set_shape(7, 1)\n'
+             '[1.1][rs] -> wl_surface@3.commit()\n'
+             '[1.2][rs] -> wp_cursor_shape_device_v1#12.set_shape(7, 4)\n')
+    self.assertEqual(clock_checks.cursor_shapes(debug), [1, 4])
+    self.assertEqual(clock_checks.cursor_shapes(''), [])
+
 if __name__ == '__main__':
   unittest.main()
