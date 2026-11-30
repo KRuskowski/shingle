@@ -185,7 +185,9 @@ impl Xwayland {
     let sockets = match DisplaySockets::bind_in(&settings.socket_base) {
       Ok(sockets) => sockets,
       Err(error) => {
-        eprintln!("shingle: cannot bind an X display, no XWayland: {error}");
+        crate::report!(
+          "shingle: cannot bind an X display, no XWayland: {error}"
+        );
         return None;
       }
     };
@@ -220,7 +222,7 @@ impl Xwayland {
     handle: &LoopHandle<'static, CompositorState>,
   ) {
     state.xwayland.display = Some(self.server.display_name());
-    eprintln!(
+    crate::report!(
       "shingle: X display {} ({})",
       self.server.display_name(),
       match self.server.mode() {
@@ -265,7 +267,7 @@ impl Xwayland {
     if target == state.xwayland.scale {
       return;
     }
-    eprintln!(
+    crate::report!(
       "shingle: X clients see the layout at scale {}",
       target.get()
     );
@@ -372,7 +374,7 @@ impl Xwayland {
       })
       .and_then(|()| xwm.restack(&stacking));
     if let Err(error) = result.and_then(|()| xwm.flush()) {
-      eprintln!("shingle: X window manager lost its connection: {error}");
+      crate::report!("shingle: X window manager lost its connection: {error}");
       self.drop_xwm(state, handle);
       return;
     }
@@ -393,7 +395,7 @@ impl Xwayland {
       selection::send(state, send);
     }
     if let Err(error) = xwm.pump_transfers().and_then(|()| xwm.flush()) {
-      eprintln!("shingle: X window manager lost its connection: {error}");
+      crate::report!("shingle: X window manager lost its connection: {error}");
       self.drop_xwm(state, handle);
     }
   }
@@ -425,7 +427,7 @@ impl Xwayland {
     let wayland = match self.server.start() {
       Ok(wayland) => wayland,
       Err(error) => {
-        eprintln!("shingle: cannot start Xwayland: {error}");
+        crate::report!("shingle: cannot start Xwayland: {error}");
         return;
       }
     };
@@ -442,7 +444,9 @@ impl Xwayland {
       }),
     );
     if let Err(error) = client {
-      eprintln!("shingle: cannot add Xwayland as a Wayland client: {error}");
+      crate::report!(
+        "shingle: cannot add Xwayland as a Wayland client: {error}"
+      );
       self.server.stop(STOP_GRACE);
       return;
     }
@@ -452,7 +456,7 @@ impl Xwayland {
     };
     let pid = process.pid();
     state.xwayland.pid = Some(pid);
-    eprintln!(
+    crate::report!(
       "shingle: started Xwayland (pid {pid}) on {}",
       self.server.display_name()
     );
@@ -482,7 +486,7 @@ impl Xwayland {
           .and_then(|fd| watch(handle, fd, Source::Readiness));
       }
       Ok(Readiness::Closed) => {
-        eprintln!("shingle: Xwayland closed its readiness pipe unready");
+        crate::report!("shingle: Xwayland closed its readiness pipe unready");
       }
       Ok(Readiness::Ready(number)) => {
         let Some(stream) = process.take_wm_stream() else {
@@ -491,7 +495,9 @@ impl Xwayland {
         let pid = process.pid();
         let name = self.server.display_name();
         if format!(":{number}") != name {
-          eprintln!("shingle: Xwayland reports display :{number}, not {name}");
+          crate::report!(
+            "shingle: Xwayland reports display :{number}, not {name}"
+          );
         }
         let bridged = selection::bridged(state);
         let started = X11Connection::connect(stream)
@@ -506,7 +512,7 @@ impl Xwayland {
             if let Some(cursor) = crate::cursor_shape::default_x_cursor(state)
               && let Err(error) = xwm.set_cursor(&cursor)
             {
-              eprintln!("shingle: cannot set the X root cursor: {error}");
+              crate::report!("shingle: cannot set the X root cursor: {error}");
             }
             self.xwm_source = watch(handle, xwm_fd(&xwm), Source::Xwm);
             self.xwm = Some(xwm);
@@ -516,18 +522,20 @@ impl Xwayland {
               self.xwm.as_mut().map_or(Ok(()), |xwm| xwm.flush())
             });
             if let Err(error) = written {
-              eprintln!("shingle: cannot write the X resources: {error}");
+              crate::report!("shingle: cannot write the X resources: {error}");
             }
           }
           Err(error) => {
-            eprintln!("shingle: X window manager failed, stopping: {error}");
+            crate::report!(
+              "shingle: X window manager failed, stopping: {error}"
+            );
             remove(handle, &mut self.exit_source);
             self.server.stop(STOP_GRACE);
             state.xwayland.pid = None;
             return;
           }
         }
-        eprintln!("shingle: Xwayland ready on {name}");
+        crate::report!("shingle: Xwayland ready on {name}");
         self.run_startup_script(state);
         state.ipc_events.push(json!({
             "event": "xwayland-ready",
@@ -536,7 +544,9 @@ impl Xwayland {
         }));
       }
       Err(error) => {
-        eprintln!("shingle: cannot read Xwayland's readiness pipe: {error}");
+        crate::report!(
+          "shingle: cannot read Xwayland's readiness pipe: {error}"
+        );
       }
     }
   }
@@ -554,7 +564,9 @@ impl Xwayland {
     ) {
       Ok(child) => state.children.push(child),
       Err(error) => {
-        eprintln!("shingle: cannot run the XWayland startup script: {error}");
+        crate::report!(
+          "shingle: cannot run the XWayland startup script: {error}"
+        );
       }
     }
   }
@@ -575,7 +587,9 @@ impl Xwayland {
         }
       }
       Err(error) => {
-        eprintln!("shingle: X window manager lost its connection: {error}");
+        crate::report!(
+          "shingle: X window manager lost its connection: {error}"
+        );
         self.drop_xwm(state, handle);
       }
     }
@@ -604,28 +618,28 @@ impl Xwayland {
         return;
       }
       Err(error) => {
-        eprintln!("shingle: cannot reap Xwayland: {error}");
+        crate::report!("shingle: cannot reap Xwayland: {error}");
         return;
       }
     };
     self.drop_xwm(state, handle);
     state.xwayland.pid = None;
     let ran = exited.ran_for.as_secs_f64();
-    eprintln!(
+    crate::report!(
       "shingle: Xwayland exited ({}) after {ran:.1} s",
       exited.status
     );
     match exited.restart {
       Restart::Now => {
-        eprintln!("shingle: restarting Xwayland");
+        crate::report!("shingle: restarting Xwayland");
         self.start(state, display, handle);
       }
       Restart::OnConnection => {
-        eprintln!("shingle: Xwayland restarts on the next X11 connection");
+        crate::report!("shingle: Xwayland restarts on the next X11 connection");
         self.watch_sockets(handle);
       }
       Restart::Never => {
-        eprintln!(
+        crate::report!(
           "shingle: not restarting Xwayland, which ran for {} s or less",
           server::MIN_RUN_FOR_RESTART.as_secs()
         );
@@ -704,7 +718,7 @@ fn watch(
   match inserted {
     Ok(token) => Some(token),
     Err(error) => {
-      eprintln!("shingle: cannot watch an XWayland descriptor: {error}");
+      crate::report!("shingle: cannot watch an XWayland descriptor: {error}");
       None
     }
   }

@@ -392,7 +392,7 @@ impl Frontend {
       let report =
         launch_saved(snapshot, &environment, self.discard_command_output);
       for error in &report.failed {
-        eprintln!("shingle: session restore launch failed: {error}");
+        shingle::report!("shingle: session restore launch failed: {error}");
       }
       for launched in report.launched {
         self.compositor.adopt_child(launched.child);
@@ -405,7 +405,7 @@ impl Frontend {
       self.discard_command_output,
     );
     for error in &autostart.failed {
-      eprintln!("shingle: {error}");
+      shingle::report!("shingle: {error}");
     }
     for child in autostart.children {
       self.compositor.adopt_child(child);
@@ -454,11 +454,11 @@ impl Frontend {
     let (feedback, importer) = match (decision, gpu.texture_importer()) {
       (Ok(feedback), Some(importer)) => (feedback, importer),
       (Err(reason), _) => {
-        eprintln!("shingle: {reason}");
+        shingle::report!("shingle: {reason}");
         return false;
       }
       (Ok(_), None) => {
-        eprintln!("shingle: no linux-dmabuf: the device cannot import");
+        shingle::report!("shingle: no linux-dmabuf: the device cannot import");
         return false;
       }
     };
@@ -466,7 +466,7 @@ impl Frontend {
     let device = feedback.main_device;
     match self.set_dmabuf_importer(feedback, Box::new(importer)) {
       Ok(()) => {
-        eprintln!(
+        shingle::report!(
           "shingle: linux-dmabuf version 5 on render node {}:{}, {pairs} \
            format and modifier pairs",
           dev_major(device),
@@ -476,7 +476,7 @@ impl Frontend {
         let capture =
           gpu.dmabuf().ok().and_then(crate::dmabuf::capture_formats);
         if let Some(capture) = &capture {
-          eprintln!(
+          shingle::report!(
             "shingle: captures into DMA-BUFs of {} formats",
             capture.formats.len()
           );
@@ -485,7 +485,7 @@ impl Frontend {
         true
       }
       Err(error) => {
-        eprintln!("shingle: no linux-dmabuf: {error}");
+        shingle::report!("shingle: no linux-dmabuf: {error}");
         false
       }
     }
@@ -498,10 +498,12 @@ impl Frontend {
       std::env::var_os("SHINGLE_SYNCOBJ").as_deref(),
     );
     match allowed.map(|()| self.compositor.enable_syncobj()) {
-      Err(reason) => eprintln!("shingle: {reason}"),
-      Ok(Ok(line)) => eprintln!("shingle: {line}"),
+      Err(reason) => shingle::report!("shingle: {reason}"),
+      Ok(Ok(line)) => shingle::report!("shingle: {line}"),
       Ok(Err(error)) => {
-        eprintln!("shingle: no linux-drm-syncobj, implicit sync only: {error}");
+        shingle::report!(
+          "shingle: no linux-drm-syncobj, implicit sync only: {error}"
+        );
       }
     }
   }
@@ -1147,7 +1149,7 @@ impl Frontend {
     self.retire_frames();
     self.turns.mark("retire");
     if let Err(error) = self.compositor.dispatch_pending() {
-      eprintln!("shingle: dispatch failed: {error}");
+      shingle::report!("shingle: dispatch failed: {error}");
       host.exit();
       return;
     }
@@ -1475,7 +1477,7 @@ impl Frontend {
     let snapshot = self.compositor.core().snapshot();
     self.compositor.stop_xwayland();
     if let Err(error) = session.finish(snapshot) {
-      eprintln!("shingle: failed to save session: {error}");
+      shingle::report!("shingle: failed to save session: {error}");
     }
   }
 
@@ -1549,7 +1551,7 @@ impl Frontend {
         true
       }
       Err(error) => {
-        eprintln!(
+        shingle::report!(
           "shingle: shm upload of surface {} failed: {error}",
           surface.get()
         );

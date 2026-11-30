@@ -465,7 +465,7 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for CompositorState {
         if let Some((output, index)) = activation
           && let Err(error) = state.switch_workspace_on(&output, index)
         {
-          eprintln!("shingle: workspace activation failed: {error}");
+          crate::report!("shingle: workspace activation failed: {error}");
         }
       }
       ext_workspace_manager_v1::Request::Stop => {

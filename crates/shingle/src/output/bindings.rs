@@ -77,7 +77,7 @@ pub(crate) fn run(state: &mut CompositorState, action: OutputAction) -> bool {
     OutputAction::ShowWset(index) => {
       let output = state.active_output.clone();
       super::wsets::select_wset(state, &output, WsetId(index))
-        .map_err(|error| eprintln!("shingle: wsets failed: {error}"))
+        .map_err(|error| crate::report!("shingle: wsets failed: {error}"))
         .is_ok()
     }
     OutputAction::SendToWset(index) => {
@@ -85,7 +85,7 @@ pub(crate) fn run(state: &mut CompositorState, action: OutputAction) -> bool {
         return false;
       };
       super::wsets::send_to_wset(state, window, WsetId(index))
-        .map_err(|error| eprintln!("shingle: wsets failed: {error}"))
+        .map_err(|error| crate::report!("shingle: wsets failed: {error}"))
         .is_ok()
     }
   }

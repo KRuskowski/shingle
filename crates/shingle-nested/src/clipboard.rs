@@ -57,7 +57,7 @@ pub(crate) fn share_with_host(
     return None;
   }
   let Some(socket) = socket else {
-    eprintln!(
+    shingle::report!(
       "shingle: the host is not a Wayland session; the clipboard is not \
        shared with it"
     );
@@ -70,7 +70,7 @@ pub(crate) fn share_with_host(
   match connected {
     Ok(clipboard) => Some(clipboard),
     Err(error) => {
-      eprintln!(
+      shingle::report!(
         "shingle: cannot reach the host at {} to share the clipboard: \
          {error}",
         socket.display()

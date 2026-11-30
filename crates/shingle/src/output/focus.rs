@@ -279,7 +279,7 @@ pub(crate) fn oswitch(
       &target,
       crate::output::MoveGeometry::Scale,
     ) {
-      eprintln!("shingle: moving a window to {target:?} failed: {error}");
+      crate::report!("shingle: moving a window to {target:?} failed: {error}");
     }
   }
   focus_output(state, &target);

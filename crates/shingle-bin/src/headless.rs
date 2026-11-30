@@ -93,7 +93,7 @@ pub fn run(
     .map(|snapshot| {
       let report = launch_saved(snapshot, &environment, discard_output);
       for error in &report.failed {
-        eprintln!("shingle: session restore launch failed: {error}");
+        shingle::report!("shingle: session restore launch failed: {error}");
       }
       report
         .launched
@@ -109,7 +109,7 @@ pub fn run(
     discard_output,
   );
   for error in &autostart.failed {
-    eprintln!("shingle: {error}");
+    shingle::report!("shingle: {error}");
   }
   session_children.extend(autostart.children);
   println!(

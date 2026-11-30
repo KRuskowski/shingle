@@ -201,7 +201,7 @@ pub(super) fn record_frame(
         .map_err(|error| error.to_string())
     });
   if let Err(error) = result {
-    eprintln!(
+    shingle::report!(
       "shingle: recording a frame of {} failed: {error}",
       info.output
     );

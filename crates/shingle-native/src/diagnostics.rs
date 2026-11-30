@@ -49,7 +49,7 @@ pub fn open_log(path: &Path) -> io::Result<()> {
 /// prefixed with `shingle: `.
 pub fn log(message: &str) {
   let line = format!("shingle: {message}");
-  eprintln!("{line}");
+  shingle::report!("{line}");
   write_file(&line);
 }
 

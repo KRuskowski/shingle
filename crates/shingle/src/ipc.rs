@@ -537,6 +537,7 @@ const SUPPORTED_METHODS: &[&str] = &[
   "scale/toggle_all",
   "shingle/config-status",
   "shingle/list-outputs",
+  "shingle/log",
   "shingle/quit",
   "simple-tile/get-layout",
   "simple-tile/set-layout",
@@ -2211,7 +2212,7 @@ fn stipc_key_binding(
     let environment = state.client_environment();
     match shingle_session::launch_command(command, &environment, false) {
       Ok(child) => state.children.push(child),
-      Err(error) => eprintln!("shingle: runtime command failed: {error}"),
+      Err(error) => crate::report!("shingle: runtime command failed: {error}"),
     }
   } else {
     trigger_runtime_binding(state, binding.id);
@@ -3625,6 +3626,7 @@ pub(crate) fn respond(state: &mut CompositorState, message: &Value) -> Value {
       json_ok()
     }
     "shingle/config-status" => state.config_status.to_json(),
+    "shingle/log" => crate::messages::to_json(&crate::messages::recent()),
     "shingle/list-outputs" => list_outputs_with_modes(state),
     _ if method.starts_with("vswitch/binding_")
       || method.starts_with("vswitch/with_win_")
@@ -3834,12 +3836,12 @@ mod tests {
   }
 
   #[test]
-  fn list_methods_reports_92_sorted_methods_with_input_devices() {
+  fn list_methods_reports_93_sorted_methods_with_input_devices() {
     let mut state = test_state();
     let reply = call(&mut state, "list-methods", Value::Null);
     let methods = reply["methods"].as_array().unwrap();
-    assert_eq!(methods.len(), 92);
-    assert_eq!(SUPPORTED_METHODS.len(), 92);
+    assert_eq!(methods.len(), 93);
+    assert_eq!(SUPPORTED_METHODS.len(), 93);
     assert!(SUPPORTED_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
     for method in [
       "input/list-devices",
@@ -3876,6 +3878,17 @@ mod tests {
       json!({option: "title is"}),
     );
     assert!(reply["error"].is_string(), "{reply}");
+  }
+
+  #[test]
+  fn the_log_reports_recent_messages() {
+    let mut state = test_state();
+    crate::report!("shingle: a message for the log test");
+    let reply = call(&mut state, "shingle/log", Value::Null);
+    let messages = reply["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|message| {
+      message["text"] == "shingle: a message for the log test"
+    }));
   }
 
   #[test]

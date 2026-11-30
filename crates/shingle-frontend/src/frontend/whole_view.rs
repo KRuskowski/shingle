@@ -363,7 +363,9 @@ pub(super) fn draw_image(
     })
     .collect::<Vec<_>>();
   if let Err(error) = target.draw_view(&texture, scale, &local) {
-    eprintln!("shingle: a view could not be drawn for its animation: {error}");
+    shingle::report!(
+      "shingle: a view could not be drawn for its animation: {error}"
+    );
     return None;
   }
   Some(ViewImage {

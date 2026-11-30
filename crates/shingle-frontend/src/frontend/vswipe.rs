@@ -173,7 +173,7 @@ impl Frontend {
       let index = target.1 as usize * columns as usize + target.0 as usize;
       self.compositor.focus_output(&output);
       if let Err(error) = self.compositor.switch_workspace(index) {
-        eprintln!("shingle: vswipe could not switch workspace: {error}");
+        shingle::report!("shingle: vswipe could not switch workspace: {error}");
       }
     }
     self.request_redraw_on(&output);

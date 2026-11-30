@@ -136,7 +136,7 @@ pub(crate) fn surface_destroyed(
 pub(crate) fn signal_release(point: &SyncPoint) {
   crate::trace::buffer(format_args!("syncobj release point={}", point.point));
   if let Err(error) = point.timeline.signal(point.point) {
-    eprintln!("shingle: cannot signal a syncobj release point: {error}");
+    crate::report!("shingle: cannot signal a syncobj release point: {error}");
   }
 }
 

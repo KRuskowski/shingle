@@ -97,7 +97,7 @@ impl Frontend {
     match shingle_session::launch_program(&program, &[], &environment) {
       Ok(child) => self.lock_client = Some(child),
       Err(error) => {
-        eprintln!("shingle: failed to start lock client: {error}")
+        shingle::report!("shingle: failed to start lock client: {error}")
       }
     }
   }
@@ -156,7 +156,7 @@ impl Frontend {
         .clone()
         .unwrap_or_else(shingle_config::default_path);
       for warning in &warnings {
-        eprintln!("shingle: {}: {warning}", path.display());
+        shingle::report!("shingle: {}: {warning}", path.display());
       }
       let keymap = config.input.load_keymap()?;
       self.compositor.apply_config(config.clone().into())?;
@@ -263,7 +263,7 @@ impl Frontend {
         self.request_redraw();
       }
       Err(error) => {
-        eprintln!("shingle: config reload failed: {error}");
+        shingle::report!("shingle: config reload failed: {error}");
         self
           .compositor
           .record_config_load(&path, Err(error.to_string()));

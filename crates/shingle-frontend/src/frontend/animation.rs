@@ -307,7 +307,9 @@ impl Frontend {
       match AnimationDuration::parse(text) {
         Ok(chosen) => duration = Some(chosen),
         Err(_) => {
-          eprintln!("shingle: invalid animation duration property {text:?}")
+          shingle::report!(
+            "shingle: invalid animation duration property {text:?}"
+          )
         }
       }
     }
@@ -319,7 +321,7 @@ impl Frontend {
       return (name, none);
     }
     if Effect::from_name(&name).is_none() {
-      eprintln!("shingle: unknown animation type {name:?}");
+      shingle::report!("shingle: unknown animation type {name:?}");
       return ("none".to_owned(), none);
     }
     let duration = duration.unwrap_or_else(|| config.default_duration(&name));

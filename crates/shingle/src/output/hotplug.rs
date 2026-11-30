@@ -361,7 +361,7 @@ pub(crate) fn restore(state: &mut CompositorState) {
       Ok(())
     };
     if let Err(error) = result {
-      eprintln!(
+      crate::report!(
         "shingle: restoring workspace set {} failed: {error}",
         wset.0
       );

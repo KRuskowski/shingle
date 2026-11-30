@@ -86,10 +86,12 @@ impl Frontend {
           // the current workarea.
           if let Err(error) = self.compositor.adopt_on_current_workspace(source)
           {
-            eprintln!("shingle: moving to the workspace failed: {error}");
+            shingle::report!(
+              "shingle: moving to the workspace failed: {error}"
+            );
           }
           if let Err(error) = self.compositor.snap_window(source, slot) {
-            eprintln!("shingle: grid snap failed: {error}");
+            shingle::report!("shingle: grid snap failed: {error}");
           }
         } else {
           let floating = self
@@ -110,7 +112,7 @@ impl Frontend {
             if let Err(error) =
               self.compositor.drop_window(source, target, direction)
             {
-              eprintln!("shingle: pointer move failed: {error}");
+              shingle::report!("shingle: pointer move failed: {error}");
             }
           } else {
             self.drop_on_output(source, floating);
@@ -120,7 +122,7 @@ impl Frontend {
               && let Err(error) =
                 self.compositor.settle_on_centre_workspace(source)
             {
-              eprintln!("shingle: settling the window failed: {error}");
+              shingle::report!("shingle: settling the window failed: {error}");
             }
           }
         }
@@ -314,7 +316,7 @@ impl Frontend {
           .adopt_command(child, line, !self.discard_command_output)
       }
       Err(error) => {
-        eprintln!("shingle: cannot run the command `{line}`: {error}")
+        shingle::report!("shingle: cannot run the command `{line}`: {error}")
       }
     }
   }
@@ -619,7 +621,7 @@ impl Frontend {
       if let Some(direction) = direction {
         self.focus_direction = Some(direction);
         if let Err(error) = self.compositor.focus_directional(direction) {
-          eprintln!("shingle: directional focus failed: {error}");
+          shingle::report!("shingle: directional focus failed: {error}");
         }
         self.save();
         return;
@@ -664,7 +666,7 @@ impl Frontend {
       if self.keybindings.toggle_fullscreen.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_fullscreen(window) {
-            eprintln!("shingle: fullscreen toggle failed: {error}");
+            shingle::report!("shingle: fullscreen toggle failed: {error}");
           }
           self.save();
         }
@@ -673,7 +675,7 @@ impl Frontend {
       if self.keybindings.toggle_sticky.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_sticky(window) {
-            eprintln!("shingle: sticky toggle failed: {error}");
+            shingle::report!("shingle: sticky toggle failed: {error}");
           }
           self.save();
         }
@@ -682,7 +684,7 @@ impl Frontend {
       if self.keybindings.always_on_top.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_always_on_top(window) {
-            eprintln!("shingle: always-on-top toggle failed: {error}");
+            shingle::report!("shingle: always-on-top toggle failed: {error}");
           }
           self.save();
         }
@@ -691,7 +693,9 @@ impl Frontend {
       if self.keybindings.always_on_bottom.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_always_on_bottom(window) {
-            eprintln!("shingle: always-on-bottom toggle failed: {error}");
+            shingle::report!(
+              "shingle: always-on-bottom toggle failed: {error}"
+            );
           }
           self.save();
         }
@@ -706,7 +710,7 @@ impl Frontend {
         if let Some(window) = self.compositor.focused_window()
           && let Err(error) = self.compositor.raise_window(window)
         {
-          eprintln!("shingle: raise failed: {error}");
+          shingle::report!("shingle: raise failed: {error}");
         }
         self.save();
         return;
@@ -715,7 +719,7 @@ impl Frontend {
         if let Some(window) = self.compositor.focused_window()
           && let Err(error) = self.compositor.lower_window(window)
         {
-          eprintln!("shingle: lower failed: {error}");
+          shingle::report!("shingle: lower failed: {error}");
         }
         self.save();
         return;
@@ -728,7 +732,7 @@ impl Frontend {
       if self.keybindings.toggle_maximized.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_maximized(window) {
-            eprintln!("shingle: maximize failed: {error}");
+            shingle::report!("shingle: maximize failed: {error}");
           }
           self.save();
         }
@@ -737,7 +741,7 @@ impl Frontend {
       if self.keybindings.toggle_tiling.matches(modifiers, key) {
         if let Some(window) = self.compositor.focused_window() {
           if let Err(error) = self.compositor.toggle_tiling(window) {
-            eprintln!("shingle: tiling toggle failed: {error}");
+            shingle::report!("shingle: tiling toggle failed: {error}");
           }
           self.save();
         }
@@ -757,7 +761,7 @@ impl Frontend {
             self.compositor.restore_snapped(window)
           };
           if let Err(error) = result {
-            eprintln!("shingle: grid action failed: {error}");
+            shingle::report!("shingle: grid action failed: {error}");
           }
           self.save();
         }
@@ -780,7 +784,7 @@ impl Frontend {
         match self.compositor.move_directional(direction) {
           Ok(true) => self.save(),
           Ok(false) => {}
-          Err(error) => eprintln!("shingle: move failed: {error}"),
+          Err(error) => shingle::report!("shingle: move failed: {error}"),
         }
         return;
       }
@@ -804,7 +808,7 @@ impl Frontend {
             10,
             self.minimum_extent,
           ) {
-            eprintln!("shingle: resize failed: {error}");
+            shingle::report!("shingle: resize failed: {error}");
           }
           self.save();
         }
@@ -812,21 +816,21 @@ impl Frontend {
       }
       if self.keybindings.workspace_last.matches(modifiers, key) {
         if let Err(error) = self.compositor.switch_to_last_workspace() {
-          eprintln!("shingle: last workspace switch failed: {error}");
+          shingle::report!("shingle: last workspace switch failed: {error}");
         }
         self.save();
         return;
       }
       if self.keybindings.workspace_move_last.matches(modifiers, key) {
         if let Err(error) = self.compositor.move_focused_to_last_workspace() {
-          eprintln!("shingle: move to last workspace failed: {error}");
+          shingle::report!("shingle: move to last workspace failed: {error}");
         }
         self.save();
         return;
       }
       if self.keybindings.workspace_send_last.matches(modifiers, key) {
         if let Err(error) = self.compositor.send_focused_to_last_workspace() {
-          eprintln!("shingle: send to last workspace failed: {error}");
+          shingle::report!("shingle: send to last workspace failed: {error}");
         }
         self.save();
         return;
@@ -853,7 +857,7 @@ impl Frontend {
           self.compositor.send_focused_relative(reverse)
         };
         if let Err(error) = result {
-          eprintln!("shingle: relative window send failed: {error}");
+          shingle::report!("shingle: relative window send failed: {error}");
         }
         self.save();
         return;
@@ -874,7 +878,9 @@ impl Frontend {
           self.compositor.switch_workspace_relative(reverse)
         };
         if let Err(error) = result {
-          eprintln!("shingle: relative workspace switch failed: {error}");
+          shingle::report!(
+            "shingle: relative workspace switch failed: {error}"
+          );
         }
         self.save();
         return;
@@ -901,7 +907,7 @@ impl Frontend {
           self.compositor.move_focused_relative(reverse)
         };
         if let Err(error) = result {
-          eprintln!("shingle: relative window move failed: {error}");
+          shingle::report!("shingle: relative window move failed: {error}");
         }
         self.save();
         return;
@@ -921,7 +927,9 @@ impl Frontend {
           }
         };
         if let Err(error) = result {
-          eprintln!("shingle: vswitch workspace binding failed: {error}");
+          shingle::report!(
+            "shingle: vswitch workspace binding failed: {error}"
+          );
         }
         self.save();
         return;
@@ -933,7 +941,7 @@ impl Frontend {
         .position(|binding| binding.matches(modifiers, key))
       {
         if let Err(error) = self.compositor.switch_workspace(index) {
-          eprintln!("shingle: workspace switch failed: {error}");
+          shingle::report!("shingle: workspace switch failed: {error}");
         }
         self.save();
         return;
@@ -945,7 +953,7 @@ impl Frontend {
         .position(|binding| binding.matches(modifiers, key))
       {
         if let Err(error) = self.compositor.move_focused_to_workspace(index) {
-          eprintln!("shingle: workspace move failed: {error}");
+          shingle::report!("shingle: workspace move failed: {error}");
         }
         self.save();
         return;

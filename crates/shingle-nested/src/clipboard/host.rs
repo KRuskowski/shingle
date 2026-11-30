@@ -529,7 +529,7 @@ impl<Id: Clone + PartialEq> HostClipboard<Id> {
         bridge.host_event(bound, nested, event);
       }
       if self.state.finished {
-        eprintln!(
+        shingle::report!(
           "shingle: the host's data-control device went; the clipboard is \
            no longer shared with the host"
         );
@@ -545,7 +545,7 @@ impl<Id: Clone + PartialEq> HostClipboard<Id> {
   /// once that there are none and goes idle.
   fn bind(&mut self) {
     let Some(choice) = choose(&self.state.globals) else {
-      eprintln!(
+      shingle::report!(
         "shingle: the host offers neither {EXT_MANAGER} nor {WLR_MANAGER}; \
          the clipboard is not shared with the host"
       );
@@ -588,7 +588,7 @@ impl<Id: Clone + PartialEq> HostClipboard<Id> {
       Manager::Ext(_) => EXT_MANAGER,
       Manager::Wlr(..) => WLR_MANAGER,
     };
-    eprintln!("shingle: sharing {kinds:?} with the host through {name}");
+    shingle::report!("shingle: sharing {kinds:?} with the host through {name}");
     self.bound = Some((
       Bound {
         protocol,

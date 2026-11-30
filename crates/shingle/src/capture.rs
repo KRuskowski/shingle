@@ -809,7 +809,7 @@ pub(crate) fn finish_into(
     Ok(()) if pending.buffer.is_alive() => ready(state, pending),
     Ok(()) => pending.frame.fail(Failure::Unknown),
     Err(error) => {
-      eprintln!("shingle: capture into a DMA-BUF failed: {error}");
+      crate::report!("shingle: capture into a DMA-BUF failed: {error}");
       pending.frame.fail(Failure::Unknown);
     }
   }
@@ -845,7 +845,7 @@ fn answer(
   match rgba.and_then(|rgba| pending.attachment.write_capture(&rgba)) {
     Ok(()) => ready(state, pending),
     Err(error) => {
-      eprintln!("shingle: capture failed: {error}");
+      crate::report!("shingle: capture failed: {error}");
       pending.frame.fail(Failure::Unknown);
     }
   }

@@ -476,7 +476,7 @@ impl App {
       clipboard.dispatch(compositor)
     };
     if let Err(error) = result {
-      eprintln!(
+      shingle::report!(
         "shingle: the connection to the host's clipboard failed: {error}"
       );
       clipboard.abandon(compositor);
@@ -519,7 +519,7 @@ impl App {
             ..Default::default()
           },
         ))?;
-        eprintln!("shingle: {}", gpu.dmabuf_summary());
+        shingle::report!("shingle: {}", gpu.dmabuf_summary());
         let target =
           WindowTarget::new(&gpu, surface, (size.width, size.height))?;
         self.gpu = Some(gpu);
@@ -592,14 +592,14 @@ impl App {
     }
     for output in std::mem::take(&mut self.host.opening) {
       if let Err(error) = self.open_window(event_loop, &output) {
-        eprintln!(
+        shingle::report!(
           "shingle: failed to open a window for {}: {error}",
           output.name()
         );
         if let Err(error) =
           self.frontend.compositor_mut().remove_output(&output)
         {
-          eprintln!("shingle: removing {}: {error}", output.name());
+          shingle::report!("shingle: removing {}: {error}", output.name());
         }
       }
     }
@@ -625,7 +625,7 @@ impl App {
       .window
       .set_cursor_position(PhysicalPosition::new(point.0, point.1))
     {
-      eprintln!("shingle: pointer warp failed: {error}");
+      shingle::report!("shingle: pointer warp failed: {error}");
     }
   }
 
@@ -655,7 +655,7 @@ impl App {
     };
     let scale = output_scale(&self.config, output.name(), scale);
     if let Err(error) = self.frontend.output_rescaled_on(&output, scale) {
-      eprintln!("shingle: rescaling {}: {error}", output.name());
+      shingle::report!("shingle: rescaling {}: {error}", output.name());
     }
   }
 
@@ -739,7 +739,7 @@ impl App {
     }
     self.focus.changed(id, false);
     if let Err(error) = self.frontend.compositor_mut().remove_output(&output) {
-      eprintln!("shingle: removing {}: {error}", output.name());
+      shingle::report!("shingle: removing {}: {error}", output.name());
     }
   }
 
@@ -757,7 +757,7 @@ impl App {
       .collect::<Vec<_>>();
     for (output, scale, size) in sizes {
       if let Err(error) = self.frontend.output_rescaled_on(&output, scale) {
-        eprintln!(
+        shingle::report!(
           "shingle: rescaling {} after a reload: {error}",
           output.name()
         );
@@ -767,7 +767,7 @@ impl App {
           .frontend
           .output_resized_on(&output, size.width, size.height)
       {
-        eprintln!(
+        shingle::report!(
           "shingle: resizing {} after a reload: {error}",
           output.name()
         );
@@ -782,7 +782,7 @@ impl ApplicationHandler for App {
       return;
     }
     if let Err(error) = self.start(event_loop) {
-      eprintln!("shingle: failed to start nested: {error}");
+      shingle::report!("shingle: failed to start nested: {error}");
       event_loop.exit();
     }
   }
@@ -825,7 +825,10 @@ impl ApplicationHandler for App {
             .frontend
             .output_resized_on(&output, size.width, size.height)
         {
-          eprintln!("shingle: failed to resize {}: {error}", output.name());
+          shingle::report!(
+            "shingle: failed to resize {}: {error}",
+            output.name()
+          );
           event_loop.exit();
         }
       }
@@ -842,7 +845,10 @@ impl ApplicationHandler for App {
         let mut target = WindowOutput { gpu, window };
         let result = self.frontend.render(&mut self.host, &output, &mut target);
         if let Err(error) = result {
-          eprintln!("shingle: render of {} failed: {error}", output.name());
+          shingle::report!(
+            "shingle: render of {} failed: {error}",
+            output.name()
+          );
           event_loop.exit();
         }
       }
@@ -1079,7 +1085,7 @@ pub fn run(
     proxy.send_event(()).is_ok()
   }) {
     Ok(waker) => app.waker = Some(waker),
-    Err(error) => eprintln!(
+    Err(error) => shingle::report!(
       "shingle: clients wait for the 16 ms poll, no waker thread: {error}"
     ),
   }

@@ -422,7 +422,7 @@ fn copy_cursor(
     return;
   };
   if let Err(error) = attachment.write_capture(&image) {
-    eprintln!("shingle: cursor capture failed: {error}");
+    crate::report!("shingle: cursor capture failed: {error}");
     frame.failed(
       ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints,
     );

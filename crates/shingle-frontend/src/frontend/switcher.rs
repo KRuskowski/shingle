@@ -163,7 +163,7 @@ impl Frontend {
     if let Some(window) = raise
       && let Err(error) = self.compositor.raise_window(window)
     {
-      eprintln!("shingle: switcher raise failed: {error}");
+      shingle::report!("shingle: switcher raise failed: {error}");
     }
     self.request_redraw();
     if held.is_none() && modifiers_empty(modifiers) {
@@ -261,7 +261,7 @@ impl Frontend {
     if let Some(selected) = selected
       && let Err(error) = self.compositor.raise_window(selected)
     {
-      eprintln!("shingle: fast-switcher raise failed: {error}");
+      shingle::report!("shingle: fast-switcher raise failed: {error}");
     }
     self.request_redraw();
   }
@@ -303,11 +303,11 @@ impl Frontend {
         .is_ok_and(|info| info.state.minimized)
         && let Err(error) = self.compositor.set_minimized(window, false)
       {
-        eprintln!("shingle: switcher restore failed: {error}");
+        shingle::report!("shingle: switcher restore failed: {error}");
       }
       self.compositor.focus_window(window);
       if let Err(error) = self.compositor.raise_window(window) {
-        eprintln!("shingle: fast-switcher focus failed: {error}");
+        shingle::report!("shingle: fast-switcher focus failed: {error}");
       }
     }
     self.save();

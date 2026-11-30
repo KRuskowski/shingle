@@ -91,7 +91,7 @@ impl ClockWidget {
     match spawn() {
       Ok(process) => self.running = Some(process),
       Err(error) => {
-        eprintln!(
+        shingle::report!(
           "shingle: cannot start shingle-clock ({error}); trying again in \
            a minute"
         );
@@ -119,13 +119,13 @@ impl ClockWidget {
       match process.try_wait() {
         Ok(None) => {}
         Ok(Some(status)) if status.success() => {
-          eprintln!("shingle: shingle-clock exited");
+          shingle::report!("shingle: shingle-clock exited");
           self.running = None;
         }
         Ok(Some(status)) => {
           let started = self.started.unwrap_or(now);
           let at = (started + RESTART_INTERVAL).max(now);
-          eprintln!(
+          shingle::report!(
             "shingle: shingle-clock failed ({status}); restarting it in \
              {} s",
             at.duration_since(now).as_secs()
@@ -134,7 +134,7 @@ impl ClockWidget {
           self.restart_at = Some(at);
         }
         Err(error) => {
-          eprintln!("shingle: cannot wait for shingle-clock: {error}");
+          shingle::report!("shingle: cannot wait for shingle-clock: {error}");
           self.running = None;
         }
       }

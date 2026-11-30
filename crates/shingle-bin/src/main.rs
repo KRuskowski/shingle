@@ -121,7 +121,7 @@ fn start(
     .clone()
     .unwrap_or_else(shingle_config::default_path);
   for warning in warnings {
-    eprintln!("shingle: {}: {warning}", path.display());
+    shingle::report!("shingle: {}: {warning}", path.display());
   }
   match selection.backend {
     Backend::Nested => {
@@ -200,15 +200,16 @@ fn main() -> ExitCode {
       ExitCode::from(status)
     }
     Plan::Start(selection, options) => {
-      eprintln!(
+      shingle::report!(
         "shingle: using the {} backend ({})",
-        selection.backend, selection.reason
+        selection.backend,
+        selection.reason
       );
       if selection.backend == Backend::Native
         && let Some(backend) =
           shingle_native::seat_backend_override(|name| std::env::var_os(name))
       {
-        eprintln!(
+        shingle::report!(
           "shingle: opening the seat through {backend}, the session's \
            manager (set LIBSEAT_BACKEND to choose another)"
         );
@@ -219,7 +220,7 @@ fn main() -> ExitCode {
       match start(&selection, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-          eprintln!("shingle: {error}");
+          shingle::report!("shingle: {error}");
           ExitCode::from(failure_status(error.as_ref()))
         }
       }

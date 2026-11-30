@@ -204,7 +204,7 @@ impl Bridge {
           self.watches.insert(key, token);
         }
         Err(error) => {
-          eprintln!("shingle: cannot watch a selection transfer: {error}");
+          crate::report!("shingle: cannot watch a selection transfer: {error}");
         }
       }
     }

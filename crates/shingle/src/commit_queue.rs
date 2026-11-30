@@ -212,7 +212,7 @@ pub(crate) fn commit(state: &mut CompositorState, object: &ObjectId) {
     match source.blockers(object, &surface.pending) {
       Ok(more) => blockers.extend(more),
       Err(message) => {
-        eprintln!("shingle: cannot wait for a commit: {message}");
+        crate::report!("shingle: cannot wait for a commit: {message}");
         post_no_memory(&surface.resource, &message);
         return;
       }

@@ -580,7 +580,7 @@ pub(crate) fn relayout(state: &mut CompositorState) -> Vec<OutputId> {
   }
   if !moved.is_empty() && state.xwayland.display.is_some() {
     for warning in negative_positions(state.outputs.iter()) {
-      eprintln!("shingle: output layout: {warning}");
+      crate::report!("shingle: output layout: {warning}");
     }
   }
   moved
@@ -609,7 +609,7 @@ pub(crate) fn warn_layout(state: &mut CompositorState) -> Vec<&'static str> {
   state.outputs.checked_layout = Some(rects);
   let warnings = shingle_config::layout_warnings(&layout);
   for warning in &warnings {
-    eprintln!("shingle: output layout: {warning}");
+    crate::report!("shingle: output layout: {warning}");
   }
   warnings
 }
@@ -703,7 +703,7 @@ pub(crate) fn claim_parked(
     Ok(())
   })();
   if let Err(error) = result {
-    eprintln!("shingle: restoring the windows of {id:?} failed: {error}");
+    crate::report!("shingle: restoring the windows of {id:?} failed: {error}");
   }
   if let Some(wset) = state.core.wset_of(id) {
     crate::ipc::output_wset_changed(state, id, wset);

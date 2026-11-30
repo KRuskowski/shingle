@@ -289,12 +289,12 @@ mod tests {
     let node = match RenderNode::open(RENDER_NODE) {
       Ok(node) => node,
       Err(error) => {
-        eprintln!("skipped: no render node 226:128: {error}");
+        crate::report!("skipped: no render node 226:128: {error}");
         return None;
       }
     };
     if let Err(error) = node.check_syncobj() {
-      eprintln!("skipped: {}: {error}", node.path().display());
+      crate::report!("skipped: {}: {error}", node.path().display());
       return None;
     }
     Some(Arc::new(node))

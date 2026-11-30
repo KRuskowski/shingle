@@ -356,7 +356,7 @@ fn start_on_output(
   created: bool,
 ) {
   let Some(output) = named_output(state, name) else {
-    eprintln!("shingle: window-rules: no output matches {name:?}");
+    crate::report!("shingle: window-rules: no output matches {name:?}");
     return;
   };
   if state
@@ -372,7 +372,7 @@ fn start_on_output(
     &output,
     crate::output::MoveGeometry::Scale,
   ) {
-    eprintln!("shingle: window-rules: start_on_output failed: {error}");
+    crate::report!("shingle: window-rules: start_on_output failed: {error}");
     return;
   }
   if created && output != state.active_output {

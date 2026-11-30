@@ -180,7 +180,7 @@ pub fn run(
   if let Some(path) = diagnostics::log_path(|name| std::env::var_os(name))
     && let Err(error) = diagnostics::open_log(&path)
   {
-    eprintln!("shingle: cannot write {}: {error}", path.display());
+    shingle::report!("shingle: cannot write {}: {error}", path.display());
   }
   let mut session = LibSeatSession::open()?;
   wait_for_enable(&mut session, ENABLE_TIMEOUT, &Instant::now)?;

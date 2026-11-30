@@ -121,7 +121,7 @@ impl Frontend {
         {
           Ok(()) => changed = true,
           Err(error) => {
-            eprintln!("shingle: Expo window move failed: {error}")
+            shingle::report!("shingle: Expo window move failed: {error}")
           }
         }
       }
@@ -136,7 +136,7 @@ impl Frontend {
         Err(error) => {
           state.selected =
             self.compositor.current_workspace_index().unwrap_or(0);
-          eprintln!("shingle: Expo workspace switch failed: {error}");
+          shingle::report!("shingle: Expo workspace switch failed: {error}");
         }
       }
     }

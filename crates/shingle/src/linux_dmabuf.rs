@@ -358,7 +358,7 @@ fn send_feedback(state: &CompositorState, feedback: &ZwpLinuxDmabufFeedbackV1) {
     return;
   };
   let Some(fd) = dmabuf.table.client_fd() else {
-    eprintln!("shingle: no descriptor for the DMA-BUF format table");
+    crate::report!("shingle: no descriptor for the DMA-BUF format table");
     return;
   };
   feedback.format_table(fd.as_fd(), dmabuf.table.size);
@@ -743,7 +743,7 @@ fn create(
       if let Some(dmabuf) = &mut state.dmabuf
         && dmabuf.logged.insert(client.id())
       {
-        eprintln!("shingle: DMA-BUF import failed: {message}");
+        crate::report!("shingle: DMA-BUF import failed: {message}");
       }
       match request {
         Create::Event => resource.failed(),
@@ -846,7 +846,7 @@ fn fence_wait(
   match waited {
     Ok(wait) => Some(wait),
     Err(error) => {
-      eprintln!("shingle: cannot wait for a DMA-BUF fence: {error}");
+      crate::report!("shingle: cannot wait for a DMA-BUF fence: {error}");
       None
     }
   }

@@ -60,11 +60,11 @@ pub fn run(
   outputs: u32,
 ) -> Result<(), Box<dyn Error>> {
   let gpu = open_gpu()?;
-  eprintln!(
+  shingle::report!(
     "shingle: rendering offscreen on {}",
     gpu.adapter().get_info().name
   );
-  eprintln!("shingle: {}", gpu.dmabuf_summary());
+  shingle::report!("shingle: {}", gpu.dmabuf_summary());
   let mut frontend = Frontend::new(config, spawn, config_path, ipc_path)?;
   add_outputs(frontend.compositor_mut(), outputs)?;
   register_stipc_devices(frontend.compositor_mut());
@@ -244,7 +244,7 @@ impl ErrorLog {
     if self.last.as_deref() == Some(error) {
       return false;
     }
-    eprintln!("shingle: offscreen frame failed: {error}");
+    shingle::report!("shingle: offscreen frame failed: {error}");
     self.last = Some(error.to_owned());
     true
   }
@@ -417,7 +417,9 @@ impl OffscreenOutput<'_> {
     match OffscreenTarget::new(self.gpu, width, height) {
       Ok(target) => self.output.target = Some(target),
       Err(error) => {
-        eprintln!("shingle: no {width}x{height} offscreen target: {error}");
+        shingle::report!(
+          "shingle: no {width}x{height} offscreen target: {error}"
+        );
       }
     }
   }
@@ -681,7 +683,7 @@ mod tests {
     match open_gpu() {
       Ok(gpu) => Some(gpu),
       Err(RenderError::RequestAdapter(error)) => {
-        eprintln!("skipping, no GPU adapter: {error}");
+        shingle::report!("skipping, no GPU adapter: {error}");
         None
       }
       Err(error) => panic!("GPU context failed: {error}"),

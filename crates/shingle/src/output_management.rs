@@ -949,7 +949,7 @@ fn apply_locally(
         placed.push((change.output, change.placement, physical));
       }
       Err(error) => {
-        eprintln!("shingle: turning an output on failed: {error}");
+        crate::report!("shingle: turning an output on failed: {error}");
         ok = false;
       }
     }

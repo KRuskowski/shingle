@@ -154,7 +154,7 @@ impl DmabufTextures {
     match self.import(buffer) {
       Ok(texture) => Some(texture),
       Err(error) => {
-        eprintln!(
+        shingle::report!(
           "shingle: importing DMA-BUF {} again failed: {error}",
           buffer.serial
         );

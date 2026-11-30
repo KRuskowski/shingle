@@ -237,7 +237,7 @@ impl Children {
       false
     });
     for line in &logged {
-      eprintln!("{line}");
+      crate::report!("{line}");
     }
     logged
   }

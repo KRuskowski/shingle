@@ -175,16 +175,16 @@ pub(crate) fn apply(state: &mut CompositorState, wanted: ProtocolPlugins) {
     }
     if on {
       plugin.set_in(&mut state.protocol_plugins, true);
-      eprintln!("shingle: loaded plugin {}", plugin.name());
+      crate::report!("shingle: loaded plugin {}", plugin.name());
       if let Some(handle) = &handle {
         create(state, handle, plugin);
       }
     } else if plugin.unloadable() {
       plugin.set_in(&mut state.protocol_plugins, false);
-      eprintln!("shingle: unloaded plugin {}", plugin.name());
+      crate::report!("shingle: unloaded plugin {}", plugin.name());
       retire(state, plugin);
     } else {
-      eprintln!(
+      crate::report!(
         "shingle: plugin {} stays loaded until Shingle restarts, as in \
          Wayfire",
         plugin.name()

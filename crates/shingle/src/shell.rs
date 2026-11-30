@@ -1934,7 +1934,7 @@ pub(crate) fn fullscreen_on(
     &id,
     crate::output::MoveGeometry::Scale,
   ) {
-    eprintln!("shingle: fullscreen on {id:?} failed: {error}");
+    crate::report!("shingle: fullscreen on {id:?} failed: {error}");
   }
 }
 

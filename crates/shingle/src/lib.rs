@@ -82,6 +82,7 @@ mod linux_dmabuf;
 mod linux_drm_syncobj;
 #[cfg(test)]
 mod lock_tests;
+pub mod messages;
 mod modifier_binding;
 mod object_counts;
 mod output;
@@ -2355,7 +2356,7 @@ impl Compositor {
       shingle_config::XwaylandMode::Disabled => None,
     };
     if running != wanted {
-      eprintln!(
+      crate::report!(
         "shingle: xwayland.mode is now {}; restart Shingle to apply it",
         settings.mode
       );
@@ -4073,7 +4074,10 @@ impl Compositor {
       .get(&OutputId::new(name.clone()))
       .is_some()
     {
-      eprintln!("shingle: renaming {} to {name} failed: taken", id.as_str());
+      crate::report!(
+        "shingle: renaming {} to {name} failed: taken",
+        id.as_str()
+      );
       return;
     }
     if let Some(output) = self.state.outputs.get_mut(&id) {
@@ -4082,7 +4086,9 @@ impl Compositor {
     let id = match output::rename(&mut self.state, &id, &name) {
       Ok(id) => id,
       Err(error) => {
-        eprintln!("shingle: renaming the output to {name} failed: {error}");
+        crate::report!(
+          "shingle: renaming the output to {name} failed: {error}"
+        );
         return;
       }
     };
@@ -4090,7 +4096,7 @@ impl Compositor {
     let physical = output::physical_size(&self.state, &id);
     if let Err(error) = output::place(&mut self.state, &id, placement, physical)
     {
-      eprintln!("shingle: placing output {name} failed: {error}");
+      crate::report!("shingle: placing output {name} failed: {error}");
     }
   }
 
@@ -4519,7 +4525,9 @@ impl Compositor {
             continue;
           }
           Err(error) => {
-            eprintln!("shingle: sandbox listener {id} accept failed: {error}");
+            crate::report!(
+              "shingle: sandbox listener {id} accept failed: {error}"
+            );
             break;
           }
         };
@@ -4670,7 +4678,9 @@ impl ClientData for ClientDataImpl {
   fn disconnected(&self, client: ClientId, reason: DisconnectReason) {
     // Xwayland exits with its connection; the pidfd reports that.
     if self.xwayland {
-      eprintln!("shingle: Xwayland's Wayland connection closed: {reason:?}");
+      crate::report!(
+        "shingle: Xwayland's Wayland connection closed: {reason:?}"
+      );
     }
     if let Ok(mut clients) = self.disconnected.lock() {
       clients.push(client);

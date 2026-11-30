@@ -106,9 +106,9 @@ fn size_from_x(
 pub(crate) fn apply(state: &mut CompositorState, event: XwmEvent) {
   match event {
     XwmEvent::RequestFailed(error) => {
-      eprintln!("shingle: X request failed: {error}");
+      crate::report!("shingle: X request failed: {error}");
     }
-    XwmEvent::Notice(notice) => eprintln!("shingle: {notice}"),
+    XwmEvent::Notice(notice) => crate::report!("shingle: {notice}"),
     XwmEvent::Mapped { window, info } => {
       let entry = state
         .xwayland

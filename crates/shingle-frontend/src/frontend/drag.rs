@@ -206,7 +206,7 @@ pub(super) fn report_resize_failure(
   if std::mem::replace(failed, true) {
     return false;
   }
-  eprintln!("shingle: pointer resize failed: {error}");
+  shingle::report!("shingle: pointer resize failed: {error}");
   true
 }
 
@@ -287,7 +287,10 @@ impl Frontend {
       .compositor
       .move_window_to_output(source, &output, geometry)
     {
-      eprintln!("shingle: dropping on {} failed: {error}", output.name());
+      shingle::report!(
+        "shingle: dropping on {} failed: {error}",
+        output.name()
+      );
     }
   }
 
@@ -416,7 +419,7 @@ impl Frontend {
       self.compositor.switch_workspace(target)
     })();
     if let Err(error) = result {
-      eprintln!("shingle: drag workspace switch failed: {error}");
+      shingle::report!("shingle: drag workspace switch failed: {error}");
     }
     self.save();
     self.update_drop_preview(source);
@@ -515,7 +518,7 @@ impl Frontend {
         ((x - *last_x).round() as i32, (y - *last_y).round() as i32)
       };
       if released && let Err(error) = self.compositor.restore_snapped(*source) {
-        eprintln!("shingle: snap-off failed: {error}");
+        shingle::report!("shingle: snap-off failed: {error}");
       }
       let moved = if snap_off_origin.is_some() {
         false
@@ -528,7 +531,7 @@ impl Frontend {
         ) {
           Ok(changed) => changed,
           Err(error) => {
-            eprintln!("shingle: pointer move failed: {error}");
+            shingle::report!("shingle: pointer move failed: {error}");
             false
           }
         }
@@ -703,7 +706,7 @@ impl Frontend {
         self.join_views,
       )
     {
-      eprintln!("shingle: cancelling the move failed: {error}");
+      shingle::report!("shingle: cancelling the move failed: {error}");
     }
     self.drag_cancelled = true;
     self.save();

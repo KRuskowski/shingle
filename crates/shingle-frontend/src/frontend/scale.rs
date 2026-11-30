@@ -274,7 +274,7 @@ impl Frontend {
         if info.state.minimized
           && let Err(error) = self.compositor.set_minimized(window, false)
         {
-          eprintln!("shingle: scale restore failed: {error}");
+          shingle::report!("shingle: scale restore failed: {error}");
         }
         let (width, _) = self.compositor.workspace_grid_dimensions();
         let workspace = info.location.workspace.y as usize * width as usize
@@ -287,14 +287,16 @@ impl Frontend {
           match self.compositor.switch_workspace(workspace) {
             Ok(()) => state.all_workspaces = false,
             Err(error) => {
-              eprintln!("shingle: scale workspace switch failed: {error}")
+              shingle::report!(
+                "shingle: scale workspace switch failed: {error}"
+              )
             }
           }
         }
       }
       self.compositor.focus_window(window);
       if let Err(error) = self.compositor.raise_window(window) {
-        eprintln!("shingle: scale focus failed: {error}");
+        shingle::report!("shingle: scale focus failed: {error}");
       }
     }
     self.begin_scale_exit(state);
@@ -315,7 +317,7 @@ impl Frontend {
       && let Err(error) =
         self.compositor.switch_workspace(state.initial_workspace)
     {
-      eprintln!("shingle: scale workspace restore failed: {error}");
+      shingle::report!("shingle: scale workspace restore failed: {error}");
     }
     if let Some(window) = state.initial_focus
       && self
@@ -326,7 +328,7 @@ impl Frontend {
     {
       self.compositor.focus_window(window);
       if let Err(error) = self.compositor.raise_window(window) {
-        eprintln!("shingle: scale cancellation focus failed: {error}");
+        shingle::report!("shingle: scale cancellation focus failed: {error}");
       }
     }
     self.begin_scale_exit(state);
@@ -596,7 +598,7 @@ impl Frontend {
         .map(|_| ())
     };
     if let Err(error) = result {
-      eprintln!("shingle: Scale workspace navigation failed: {error}");
+      shingle::report!("shingle: Scale workspace navigation failed: {error}");
     } else {
       self.apply_scale_filter();
       self.save();
