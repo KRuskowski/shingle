@@ -400,6 +400,16 @@ const ANCHORS: &[&str] = &[
   "bottom-left",
   "bottom-right",
 ];
+const TRANSFORMS: &[&str] = &[
+  "normal",
+  "90",
+  "180",
+  "270",
+  "flipped",
+  "90_flipped",
+  "180_flipped",
+  "270_flipped",
+];
 const WEEKDAYS: &[&str] = &[
   "monday",
   "tuesday",
@@ -599,6 +609,50 @@ pub const SECTIONS: &[Section] = &[
       ),
     ],
   },
+  Section {
+    page: Page::Monitors,
+    title: "Outputs without their own entry",
+    settings: &[
+      s(
+        "output.mode",
+        "Mode",
+        "auto, highrr, highres, off or WIDTHxHEIGHT@HZ.",
+        Editor::Text("auto"),
+      ),
+      s(
+        "output.position",
+        "Position",
+        "auto, or X,Y in the layout.",
+        Editor::Text("auto"),
+      ),
+      s(
+        "output.scale",
+        "Scale",
+        "",
+        slider(0.5, 3.0, 0.05, Unit::Factor),
+      ),
+      s(
+        "output.transform",
+        "Rotation",
+        "Counter-clockwise, as Wayland turns outputs.",
+        Editor::Choice(TRANSFORMS),
+      ),
+      s("output.vrr", "Variable refresh rate", "", SWITCH),
+      s(
+        "output.width",
+        "Nested window width",
+        "The nested window and the headless output, unless the mode \
+         names a size.",
+        Editor::Number { unit: Unit::Px },
+      ),
+      s(
+        "output.height",
+        "Nested window height",
+        "",
+        Editor::Number { unit: Unit::Px },
+      ),
+    ],
+  },
   // Tiling.
   Section {
     page: Page::Tiling,
@@ -698,6 +752,44 @@ pub const SECTIONS: &[Section] = &[
         "Snap preview border width",
         "",
         px(20.0),
+      ),
+    ],
+  },
+  Section {
+    page: Page::Tiling,
+    title: "Dragging windows",
+    settings: &[
+      s(
+        "grid.effects.enabled",
+        "Lift dragged windows",
+        "The window shrinks a little, casts a shadow and tilts with the \
+         drag; the drop target glides. Off, a drag looks as in Wayfire.",
+        SWITCH,
+      ),
+      s(
+        "grid.effects.lift_scale",
+        "Size while lifted",
+        "Of the window's own size.",
+        slider(0.5, 1.0, 0.01, Unit::Percent),
+      ),
+      s(
+        "grid.effects.tilt",
+        "Tilt",
+        "The most the drag's speed tilts the window.",
+        slider(0.0, 15.0, 0.5, Unit::Degrees),
+      ),
+      s(
+        "grid.effects.shadow",
+        "Shadow",
+        "How far it reaches past the window.",
+        px(64.0),
+      ),
+      s(
+        "grid.effects.spring",
+        "Settle",
+        "The drop's flight, the target's glide and the tiles making \
+         room; 0 jumps.",
+        ms(2000.0),
       ),
     ],
   },
@@ -1952,6 +2044,44 @@ pub const SECTIONS: &[Section] = &[
   },
 ];
 
+/// Parts of the config that pages of their own edit rather than rows:
+/// the key, or the start of keys, and the page.
+pub const OWN_PAGES: &[(&str, Page)] = &[
+  ("keybindings", Page::Keys),
+  ("pointer", Page::Keys),
+  ("oswitch", Page::Keys),
+  ("vswitch.workspace_bindings", Page::Keys),
+  ("vswitch.workspace_bindings_win", Page::Keys),
+  ("vswitch.bindings_win", Page::Keys),
+  ("expo.workspace_bindings", Page::Keys),
+  ("wsets.wsets_bindings", Page::Keys),
+  ("wsets.send_window_bindings", Page::Keys),
+  ("commands", Page::Commands),
+  ("autostart", Page::Commands),
+  ("window_rules", Page::Rules),
+  ("outputs", Page::Monitors),
+];
+
+/// Options WCM deliberately has no row for, and why. A unit test fails
+/// for any other option of Shingle's YAML that no row or page edits.
+pub const HIDDEN: &[(&str, &str)] = &[
+  (
+    "input_devices",
+    "Per-device sections keyed by device name or udev property; the \
+     Keyboard & mouse page sets what every device gets.",
+  ),
+  (
+    "plugins",
+    "Wayfire's plugin list; the switches of a page of its own are to \
+     come.",
+  ),
+  (
+    "lock.options",
+    "swaylock's own options by name, a free map passed through to \
+     shingle-lock.",
+  ),
+];
+
 /// Colours that may be unset, and the setting whose colour they show
 /// then.
 pub const COLOR_FALLBACKS: &[(&str, &str)] =
@@ -1995,6 +2125,85 @@ mod tests {
     }
     assert_eq!(Page::named("keybindings"), Some(Page::Keys));
     assert_eq!(Page::named("nope"), None);
+  }
+
+  /// Every option of the YAML, by dot-separated key: lists and maps of
+  /// entries are one option.
+  fn options(node: &serde_yaml::Value, prefix: &str, out: &mut Vec<String>) {
+    match node {
+      serde_yaml::Value::Mapping(map) if !map.is_empty() => {
+        for (key, value) in map {
+          let key = key.as_str().expect("YAML keys are names");
+          let next = if prefix.is_empty() {
+            key.to_owned()
+          } else {
+            format!("{prefix}.{key}")
+          };
+          options(value, &next, out);
+        }
+      }
+      _ => out.push(prefix.to_owned()),
+    }
+  }
+
+  #[test]
+  fn every_option_has_a_row_or_a_page_or_is_hidden_on_purpose() {
+    let mut config = shingle_config::ShingleConfig::default();
+    // Optional sections the default leaves out.
+    config.plugins = Some(Vec::new());
+    let tree = crate::value::tree(&config);
+    let mut keys = Vec::new();
+    options(&tree, "", &mut keys);
+    let easings = all()
+      .filter_map(|(_, setting)| match setting.editor {
+        Editor::Duration { easing, .. } => easing,
+        _ => None,
+      })
+      .collect::<Vec<_>>();
+    let bindings = crate::keys::inventory(&config)
+      .into_iter()
+      .map(|entry| entry.id)
+      .collect::<Vec<_>>();
+    let under = |key: &str, start: &str| {
+      key == start || key.starts_with(&format!("{start}."))
+    };
+    let mut missing = Vec::new();
+    for key in &keys {
+      let page = OWN_PAGES.iter().find(|(start, _)| under(key, start));
+      let covered = find(key).is_some()
+        || easings.contains(&key.as_str())
+        || HIDDEN.iter().any(|(hidden, _)| under(key, hidden))
+        || page.is_some();
+      if !covered {
+        missing.push(key.clone());
+      }
+      // The Keys page lists every single binding by its key.
+      if let Some((_, Page::Keys)) = page
+        && !crate::value::get(&tree, key).is_some_and(|value| {
+          value.is_sequence() && value.as_sequence().is_some_and(Vec::is_empty)
+        })
+      {
+        assert!(
+          bindings.iter().any(|id| under(id, key)),
+          "{key} is not on the Keys page"
+        );
+      }
+    }
+    assert!(
+      missing.is_empty(),
+      "options without a WCM row; add them to schema::SECTIONS, or to \
+       HIDDEN with the reason: {missing:?}"
+    );
+    let listed = OWN_PAGES
+      .iter()
+      .map(|(key, _)| *key)
+      .chain(HIDDEN.iter().map(|(key, _)| *key));
+    for key in listed {
+      assert!(
+        keys.iter().any(|option| under(option, key)),
+        "{key} is listed but is no option"
+      );
+    }
   }
 
   #[test]
