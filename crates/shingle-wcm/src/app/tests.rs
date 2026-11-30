@@ -142,6 +142,85 @@ fn a_changed_row_has_a_dot_and_resets_alone() {
 }
 
 #[test]
+fn the_keyboard_moves_through_the_sidebar_and_the_rows() {
+  let (mut app, path) = app();
+  lay_out(&mut app, 1100.0, 780.0);
+  let tab = |app: &mut App| {
+    app.key(&key(Named::Tab, None));
+    lay_out(app, 1100.0, 780.0);
+  };
+  tab(&mut app);
+  assert_eq!(app.nav.as_deref(), Some("page:general"));
+  app.key(&key(Named::Down, None));
+  lay_out(&mut app, 1100.0, 780.0);
+  assert_eq!(app.page, Page::Monitors);
+  assert_eq!(app.nav.as_deref(), Some("page:monitors"));
+  app.key(&key(Named::Down, None));
+  app.key(&key(Named::Up, None));
+  app.key(&key(Named::Down, None));
+  lay_out(&mut app, 1100.0, 780.0);
+  assert_eq!(app.page, Page::Tiling);
+  // Shift+Tab from the first target wraps to the last.
+  app.nav = None;
+  app.modifiers = vec![Modifier::Shift];
+  tab(&mut app);
+  app.modifiers.clear();
+  assert!(app.nav.is_some());
+  // Search jumps into a duration's field; Tab goes on to its curve and
+  // Enter plays it.
+  app.key(&key(Named::Escape, None));
+  app.key(&key(Named::Escape, None));
+  assert_eq!((app.focus.as_deref(), app.nav.as_deref()), (None, None));
+  app.key(&key(Named::Other, Some("/")));
+  typed(&mut app, "tile animation");
+  app.key(&key(Named::Enter, None));
+  lay_out(&mut app, 1100.0, 780.0);
+  assert_eq!(
+    app.focus.as_deref(),
+    Some("field:tiling.animation_duration")
+  );
+  tab(&mut app);
+  assert_eq!(
+    app.nav.as_deref(),
+    Some("preview:tiling.animation_duration")
+  );
+  assert_eq!(app.focus, None, "the field let go");
+  app.key(&key(Named::Enter, None));
+  assert!(app.preview.is_some());
+  // Down goes to the next row; Space flips a switch there.
+  for _ in 0..20 {
+    if app.nav.as_deref() == Some("toggle:tiling.keep_fullscreen_on_adjacent") {
+      break;
+    }
+    app.modifiers = vec![Modifier::Shift];
+    tab(&mut app);
+  }
+  app.modifiers.clear();
+  assert_eq!(
+    app.nav.as_deref(),
+    Some("toggle:tiling.keep_fullscreen_on_adjacent")
+  );
+  let before = on_disk(&path).tiling.keep_fullscreen_on_adjacent;
+  app.key(&key(Named::Other, Some(" ")));
+  assert_ne!(on_disk(&path).tiling.keep_fullscreen_on_adjacent, before);
+  lay_out(&mut app, 1100.0, 780.0);
+  app.key(&key(Named::Down, None));
+  lay_out(&mut app, 1100.0, 780.0);
+  assert_eq!(app.nav.as_deref(), Some("slider:tiling.minimum_extent"));
+  let extent = on_disk(&path).tiling.minimum_extent;
+  app.key(&key(Named::Right, None));
+  assert_eq!(on_disk(&path).tiling.minimum_extent, extent + 1);
+  app.key(&key(Named::Left, None));
+  app.key(&key(Named::Left, None));
+  assert_eq!(on_disk(&path).tiling.minimum_extent, extent - 1);
+  // A ring is drawn around it.
+  let widget = ui::build(&app, 1100.0, 780.0, &Estimate);
+  assert!(matches!(widget, gloomy_core::Widget::Container { .. }));
+  app.key(&key(Named::Escape, None));
+  assert_eq!(app.nav, None);
+}
+
+#[test]
 fn undo_and_redo_write_the_file_too() {
   let (mut app, path) = app();
   let defaults = ShingleConfig::default().workspaces;

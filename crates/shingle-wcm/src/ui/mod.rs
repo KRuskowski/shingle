@@ -53,6 +53,7 @@ impl Ctx<'_> {
   /// Whether the pointer is over target `action`.
   pub fn hovered(&self, action: &str) -> bool {
     self.app.hover.as_deref() == Some(action)
+      || self.app.nav.as_deref() == Some(action)
   }
 
   /// Whether target `action` is being dragged.
@@ -148,7 +149,42 @@ pub fn build(app: &App, width: f32, height: f32, m: &dyn Measure) -> Widget {
   if let Some(overlay) = overlay(&ctx, width, height) {
     root = root.child(overlay);
   }
+  if let Some(ring) = focus_ring(app) {
+    root = root.child(ring);
+  }
   root.build()
+}
+
+/// A ring around the keyboard's target, where the last layout put it,
+/// moved by any scrolling since.
+fn focus_ring(app: &App) -> Option<Widget> {
+  let nav = app.nav.as_deref()?;
+  let hit = app.layout.all.iter().find(|hit| hit.action == nav)?;
+  let mut area = hit.area;
+  if hit.content {
+    area.y += app.layout.scroll - app.scroll;
+    let viewport = app.layout.viewport;
+    if area.y < viewport.y
+      || area.y + area.height > viewport.y + viewport.height
+    {
+      return None;
+    }
+  }
+  Some(
+    Boxed::row()
+      .at(
+        area.x - 3.0,
+        area.y - 3.0,
+        area.width + 6.0,
+        area.height + 6.0,
+      )
+      .style(
+        BoxStyle::default()
+          .with_border(theme::white(0.7), 1.5)
+          .with_radius(theme::RADIUS + 3.0),
+      )
+      .build(),
+  )
 }
 
 /// The pages, with icons and names.

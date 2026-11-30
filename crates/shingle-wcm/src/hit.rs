@@ -55,6 +55,8 @@ pub struct Hit {
   pub area: Area,
   /// The part of it that can be hit.
   pub visible: Area,
+  /// Whether it is in the scrolled content.
+  pub content: bool,
 }
 
 /// What layout produced.
@@ -62,6 +64,11 @@ pub struct Hit {
 pub struct Layout {
   /// Targets in drawing order; later ones are on top.
   pub hits: Vec<Hit>,
+  /// Every target in drawing order, scrolled out of view or not, for
+  /// the keyboard; `visible` is empty for one out of view.
+  pub all: Vec<Hit>,
+  /// How far the content was scrolled when this was collected.
+  pub scroll: f32,
   /// Setting rows by key, in content coordinates (before scrolling).
   pub rows: Vec<(String, Area)>,
   /// The scrolled content's viewport in window coordinates.
@@ -94,8 +101,11 @@ impl Layout {
 /// Collects the layout of `root`, laid out, with the content scrolled
 /// down by `scroll`.
 pub fn collect(root: &Widget, scroll: f32, window: Area) -> Layout {
-  let mut layout = Layout::default();
-  walk(root, (0.0, 0.0), window, scroll, &mut layout);
+  let mut layout = Layout {
+    scroll,
+    ..Layout::default()
+  };
+  walk(root, (0.0, 0.0), window, scroll, false, &mut layout);
   layout
 }
 
@@ -104,6 +114,7 @@ fn walk(
   origin: (f32, f32),
   clip: Area,
   scroll: f32,
+  content: bool,
   layout: &mut Layout,
 ) {
   let Widget::Container {
@@ -125,15 +136,20 @@ fn walk(
   };
   let mut child_origin = (area.x, area.y);
   let mut clip = clip;
+  let mut content = content;
   if let Some(id) = id {
-    if let Some(action) = id.strip_prefix(HIT)
-      && let Some(visible) = area.clipped(&clip)
-    {
-      layout.hits.push(Hit {
+    if let Some(action) = id.strip_prefix(HIT) {
+      let visible = area.clipped(&clip);
+      let hit = Hit {
         action: action.to_owned(),
         area,
-        visible,
-      });
+        visible: visible.unwrap_or_default(),
+        content,
+      };
+      if visible.is_some() {
+        layout.hits.push(hit.clone());
+      }
+      layout.all.push(hit);
     }
     if let Some(key) = id.strip_prefix(ROW) {
       let y = area.y - layout.viewport.y + scroll;
@@ -151,10 +167,11 @@ fn walk(
         + padding;
       clip = area.clipped(&clip).unwrap_or_default();
       child_origin.1 -= scroll;
+      content = true;
     }
   }
   for child in children {
-    walk(child, child_origin, clip, scroll, layout);
+    walk(child, child_origin, clip, scroll, content, layout);
   }
 }
 
@@ -215,5 +232,13 @@ mod tests {
     assert_eq!(inside.visible.y, 20.0);
     assert_eq!(scrolled.hit(10.0, 15.0).unwrap().action, "top");
     assert_eq!(scrolled.rows[0].1.y, 30.0, "rows ignore scrolling");
+    // The keyboard reaches targets scrolled out of view too.
+    let far = collect(&root, 0.0, window);
+    assert_eq!(far.all.len(), 2);
+    assert!(far.all[1].content && !far.all[0].content);
+    let gone = collect(&root, 200.0, window);
+    assert!(gone.find("inside").is_none());
+    assert_eq!(gone.all.len(), 2);
+    assert_eq!(gone.scroll, 200.0);
   }
 }

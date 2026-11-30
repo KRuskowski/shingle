@@ -21,7 +21,7 @@ use shingle_config::{Binding, Modifier, ShingleConfig};
 use crate::{
   document::Document,
   history::History,
-  hit::{Area, Layout},
+  hit::{Area, Hit, Layout},
   ipc::Ipc,
   keys,
   monitors::{self, Fit, Monitor, Source, Trial},
@@ -236,6 +236,9 @@ pub struct App {
   pub search_selected: usize,
   /// The field with the keyboard: `search`, `picker` or `field:KEY`.
   pub focus: Option<String>,
+  /// The target Tab and the arrows moved to, which Enter or Space
+  /// activates.
+  pub nav: Option<String>,
   /// The buffer of the focused setting field.
   pub edit: TextEdit,
   /// Why the last value typed into a setting was refused, by key.
@@ -337,6 +340,7 @@ impl App {
       search: TextEdit::default(),
       search_selected: 0,
       focus: None,
+      nav: None,
       edit: TextEdit::default(),
       errors: BTreeMap::new(),
       pending: BTreeMap::new(),
@@ -668,6 +672,7 @@ impl App {
             Editor::Switch | Editor::Choice(_) | Editor::Binding
           ) {
             self.focus_field(key);
+            self.nav = Some(format!("field:{key}"));
           }
         }
       }
@@ -1737,6 +1742,7 @@ impl App {
 
   /// A button went down at (`x`, `y`).
   pub fn pointer_pressed(&mut self, x: f32, y: f32) {
+    self.nav = None;
     let hit = self.layout.hit(x, y).cloned();
     self.pressed = hit.as_ref().map(|hit| hit.action.clone());
     let Some(hit) = hit else {
@@ -1854,11 +1860,22 @@ impl App {
       self.picker_key(input);
       return;
     }
+    let shift = self.modifiers.contains(&Modifier::Shift);
     match self.focus.clone().as_deref() {
+      Some("search") if input.named == Named::Tab => {
+        self.focus = None;
+        self.nav = Some("search".into());
+        self.nav_step(!shift);
+      }
       Some("search") => self.search_key(input, control),
       Some(field) if field.starts_with("field:") => match input.named {
         Named::Escape => self.cancel_focus(),
-        Named::Enter | Named::Tab => self.commit_focus(),
+        Named::Enter => self.commit_focus(),
+        Named::Tab => {
+          self.commit_focus();
+          self.nav = Some(field.to_owned());
+          self.nav_step(!shift);
+        }
         _ => {
           if let Some(edit) = edit_of(input, control) {
             self.edit.apply(edit);
@@ -1958,7 +1975,19 @@ impl App {
       (true, Some("z"), _) if shift => self.redo(),
       (true, Some("z"), _) => self.undo(),
       (true, Some("y"), _) => self.redo(),
-      (_, _, Named::Escape) => self.expanded = None,
+      (_, _, Named::Escape) if self.expanded.is_some() => self.expanded = None,
+      (_, _, Named::Escape) => self.nav = None,
+      (_, _, Named::Tab) => self.nav_step(!shift),
+      (_, _, Named::Enter) if self.nav.is_some() => self.nav_activate(),
+      (false, Some(" "), Named::Other) if self.nav.is_some() => {
+        self.nav_activate()
+      }
+      (_, _, Named::Up | Named::Down) if self.nav.is_some() => {
+        self.nav_vertical(input.named == Named::Down)
+      }
+      (_, _, Named::Left | Named::Right) if self.nav.is_some() => {
+        self.nav_horizontal(input.named == Named::Right)
+      }
       // Enter on a binding search jumped to records it.
       (_, _, Named::Enter) if self.page == Page::Keys => {
         let flashed = self.flash.as_ref().map(|(id, _)| id.clone());
@@ -1986,6 +2015,186 @@ impl App {
       }
       _ => {}
     }
+  }
+}
+
+impl App {
+  /// The targets Tab moves through, in order: those of an open prompt
+  /// alone, else every target but the backdrops.
+  fn navigable(&self) -> Vec<Hit> {
+    let all = &self.layout.all;
+    let start = all
+      .iter()
+      .position(|hit| hit.action == "overlay")
+      .map_or(0, |overlay| overlay + 1);
+    all[start..]
+      .iter()
+      .filter(|hit| !matches!(hit.action.as_str(), "overlay" | "canvas"))
+      .cloned()
+      .collect()
+  }
+
+  /// Moves the keyboard to the next target, or the previous one.
+  pub fn nav_step(&mut self, forward: bool) {
+    let targets = self.navigable();
+    let count = targets.len();
+    if count == 0 {
+      return;
+    }
+    let current = self
+      .nav
+      .as_ref()
+      .and_then(|nav| targets.iter().position(|hit| hit.action == *nav));
+    let next = match (current, forward) {
+      (Some(index), true) => (index + 1) % count,
+      (Some(index), false) => (index + count - 1) % count,
+      (None, true) => 0,
+      (None, false) => count - 1,
+    };
+    self.nav_to(&targets[next]);
+  }
+
+  /// Puts the keyboard on `hit`, scrolled into view; a text field takes
+  /// the keyboard for typing at once.
+  fn nav_to(&mut self, hit: &Hit) {
+    self.nav = Some(hit.action.clone());
+    if hit.content {
+      let viewport = self.layout.viewport;
+      let top = hit.area.y - viewport.y + self.layout.scroll;
+      let bottom = top + hit.area.height;
+      if top < self.scroll + 8.0 {
+        self.scroll = top - 24.0;
+      } else if bottom > self.scroll + viewport.height - 8.0 {
+        self.scroll = bottom - viewport.height + 24.0;
+      }
+      self.scroll = self.scroll.clamp(0.0, self.layout.max_scroll());
+    }
+    if let Some(key) = hit.action.strip_prefix("field:") {
+      self.focus_field(key);
+    } else if hit.action == "search" {
+      self.commit_focus();
+      self.focus = Some("search".into());
+    }
+    self.emit(json!({"event": "nav", "target": hit.action}));
+  }
+
+  /// What Enter or Space does on the keyboard's target: what a click
+  /// does, and a slider gives its field the keyboard.
+  pub fn nav_activate(&mut self) {
+    let Some(action) = self.nav.clone() else {
+      return;
+    };
+    if let Some(key) = action.strip_prefix("slider:") {
+      self.focus_field(key);
+      self.nav = Some(format!("field:{key}"));
+    } else if action == "search" {
+      self.focus = Some("search".into());
+    } else {
+      self.emit(json!({"event": "activate", "target": action}));
+      self.activate(&action);
+    }
+  }
+
+  /// Up or Down: the next page in the sidebar, else the first target of
+  /// the row above or below.
+  fn nav_vertical(&mut self, down: bool) {
+    let Some(action) = self.nav.clone() else {
+      return;
+    };
+    if let Some(name) = action.strip_prefix("page:") {
+      let pages = Page::ALL;
+      let index = pages.iter().position(|page| page.name() == name);
+      let next = match (index, down) {
+        (Some(index), true) => pages.get(index + 1),
+        (Some(index), false) => index.checked_sub(1).and_then(|i| pages.get(i)),
+        (None, _) => None,
+      };
+      if let Some(page) = next {
+        self.search = TextEdit::default();
+        self.show_page(*page);
+        self.nav = Some(format!("page:{}", page.name()));
+      }
+      return;
+    }
+    let targets = self.navigable();
+    let Some(current) = targets.iter().position(|hit| hit.action == action)
+    else {
+      return;
+    };
+    let row_of = |hit: &Hit| {
+      let y = hit.area.y - self.layout.viewport.y + self.layout.scroll;
+      self
+        .layout
+        .rows
+        .iter()
+        .filter(|(_, area)| area.y <= y && y < area.y + area.height)
+        .map(|(row, _)| row.clone())
+        .next_back()
+    };
+    let here = row_of(&targets[current]);
+    let found = if down {
+      targets[current + 1..]
+        .iter()
+        .find(|hit| hit.content && row_of(hit) != here)
+    } else {
+      // The first target of the row above.
+      let above = targets[..current]
+        .iter()
+        .rev()
+        .find(|hit| hit.content && row_of(hit) != here)
+        .map(row_of);
+      above.and_then(|above| {
+        targets[..current]
+          .iter()
+          .find(|hit| hit.content && row_of(hit) == above)
+      })
+    };
+    if let Some(hit) = found.cloned() {
+      self.nav_to(&hit);
+    }
+  }
+
+  /// Left or Right: a slider steps its value, anything else moves to
+  /// the target beside it.
+  fn nav_horizontal(&mut self, right: bool) {
+    let Some(action) = self.nav.clone() else {
+      return;
+    };
+    let Some(key) = action.strip_prefix("slider:") else {
+      self.nav_step(right);
+      return;
+    };
+    let current =
+      value::read(&self.config, key).and_then(|value| value::as_f64(&value));
+    let (min, max, step, unit) = match editor_for(key) {
+      Editor::Slider {
+        min,
+        max,
+        step,
+        unit,
+      }
+      | Editor::Optional {
+        min,
+        max,
+        step,
+        unit,
+        ..
+      } => (min, max, step, unit),
+      Editor::Duration { max, .. } => (
+        0.0,
+        max,
+        if max > 2000.0 { 50.0 } else { 10.0 },
+        schema::Unit::Ms,
+      ),
+      _ => return,
+    };
+    let Some(current) = current else {
+      return;
+    };
+    let shown = unit.shown(current);
+    let next = if right { shown + step } else { shown - step };
+    let next = ((next - min) / step).round() * step + min;
+    self.set_text(key, &value::format_number(next.clamp(min, max)));
   }
 }
 
