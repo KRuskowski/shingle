@@ -41,6 +41,13 @@ docs/design/wcm.md, "Verification". The group `wcm`:
   kept as `wcm-page-NAME.png`.
 - Without IPC, WCM's window reads the outputs over wlr-output-management
   (trace source `wayland`), both of them by name.
+- Scale (Decision 35): `--screenshot --scale` at 1, 1.5 and 2 draws
+  every sidebar icon beside its label (tools/gpu_test/wcm_scale.py),
+  kept as `wcm-scale-S.png`. Then a second offscreen Shingle with a
+  1920x1080 output at scale 1.5 (2880x1620 pixels) runs WCM's window: it sees scale 1.5 and
+  a capture has its icons beside their labels (`wcm-window-1.5.png`);
+  `output/scale` set to 2 over IPC makes WCM rasterize and place them
+  for 2, and the next capture lines up too (`wcm-window-2.png`).
 
 `run.py --wcm PATH` (default target/debug/shingle-wcm) names the
 binary, run on lavapipe. Signals go through `run.signal_checked`, via
@@ -54,6 +61,7 @@ import time
 
 import checks
 import launcher_checks
+import wcm_scale
 
 xw = checks.xw
 GROUPS = ('wcm',)
@@ -252,6 +260,7 @@ def wcm_checks(results, binary, wl_probe, captures):
       client = None
     _pages(results, shingle, wcm, captures)
     _wayland_outputs(results, shingle, wcm, outputs)
+    _scaled_screenshots(results, wcm, captures)
   finally:
     if client is not None:
       client.client.stop()
@@ -260,6 +269,7 @@ def wcm_checks(results, binary, wl_probe, captures):
     stopped = shingle.stop()
   results.check('wcm: SIGTERM ends Shingle with status 0', stopped == 0,
                 f'status {stopped}')
+  _scaled_window(results, binary, wcm, captures)
 
 def _screenshot(results, shingle, wcm, captures, outputs):
   """The Monitors page drawn headlessly from the live outputs."""
@@ -643,5 +653,98 @@ def _wayland_outputs(results, shingle, wcm, outputs):
       client.exited(10)
   finally:
     client.stop()
+
+def _scaled_screenshots(results, wcm, captures):
+  """Icons beside their labels in headless screenshots at 1, 1.5 and 2."""
+  environment = {key: value for key, value in os.environ.items()
+                 if key not in checks.run.STRIPPED_VARIABLES}
+  environment['VK_ICD_FILENAMES'] = checks.LAVAPIPE
+  for scale in (1, 1.5, 2):
+    path = os.path.join(FILES, f'scale-{scale}.png')
+    try:
+      done = subprocess.run(
+          [wcm, '--page', 'effects', '--size', '1000x700', '--scale',
+           str(scale), '--screenshot', path],
+          env=environment, capture_output=True, text=True, timeout=120,
+          stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+      results.check(f'wcm: --screenshot --scale {scale} ends', False,
+                    'timed out')
+      continue
+    ok, evidence = False, {'status': done.returncode}
+    if done.returncode == 0 and os.path.exists(path):
+      with open(path, 'rb') as file:
+        image = wcm_scale.read_png(file.read())
+      ok, evidence = wcm_scale.aligned(image, 0, 0, image.height, scale, 20)
+      evidence['size'] = [image.width, image.height]
+      ok = ok and image.width == round(1000 * scale)
+      if captures.directory:
+        os.makedirs(captures.directory, exist_ok=True)
+        with open(os.path.join(captures.directory,
+                               f'wcm-scale-{scale}.png'), 'wb') as copy:
+          with open(path, 'rb') as source:
+            copy.write(source.read())
+    results.check(
+        f'wcm: --screenshot --scale {scale} draws all 20 sidebar icons '
+        'beside their labels',
+        ok, json.dumps(evidence))
+
+def _window_aligned(shingle, captures, scale, name):
+  """Whether a capture of WCM's view at `scale` has its icons beside
+  their labels, waiting for it; and the evidence."""
+  found = [False, {}]
+
+  def check(shot):
+    view = view_titled(shingle, TITLE)
+    if shot is None or view is None:
+      return False
+    geometry = view['geometry']
+    found[:] = wcm_scale.aligned(
+        shot, geometry['x'] * scale, int(geometry['y'] * scale),
+        int((geometry['y'] + geometry['height']) * scale), scale, 19)
+    return found[0]
+
+  shot = captures.settled(shingle, check, timeout=30)
+  launcher_checks.save_png(captures, shot, name)
+  return found[0], found[1]
+
+def _scaled_window(results, binary, wcm, captures):
+  """WCM's window on an output at scale 1.5, then 2."""
+  config = dict(checks.BASE_CONFIG)
+  config['output'] = {'width': 1920, 'height': 1080, 'scale': 1.5}
+  shingle = checks.Shingle(binary, 'wcm-scale', config)
+  client = None
+  try:
+    client = Wcm(shingle, wcm)
+    view = xw.wait_for(lambda: view_titled(shingle, TITLE), timeout=30)
+    scaled = client.wait(lambda event: event.get('event') == 'scale'
+                         and event.get('scale') == 1.5, timeout=20)
+    ok, evidence = (False, {}) if view is None else _window_aligned(
+        shingle, captures, 1.5, 'wcm-window-1.5')
+    results.check(
+        'wcm: on an output at scale 1.5 the window draws at 1.5 with every '
+        'sidebar icon beside its label',
+        view is not None and scaled is not None and ok,
+        json.dumps({'scale': scaled, 'evidence': evidence,
+                    'tail': checks.tail(client.client.output())}))
+    count = len(client.events())
+    shingle.call('wayfire/set-config-options', {'output/scale': '2'})
+    rescaled = client.wait_new(count, lambda event: event.get('event') ==
+                               'scale' and event.get('scale') == 2,
+                               timeout=20)
+    ok, evidence = _window_aligned(shingle, captures, 2, 'wcm-window-2')
+    results.check(
+        'wcm: the output\'s scale changed to 2 makes WCM draw its icons '
+        'again for 2, beside their labels',
+        rescaled is not None and ok,
+        json.dumps({'scale': rescaled, 'evidence': evidence}))
+    if view is not None:
+      shingle.call('window-rules/close-view', {'id': view['id']})
+      if client.client.exited(10) is not None:
+        client = None
+  finally:
+    if client is not None:
+      client.client.stop()
+    shingle.stop()
 
 CHECKS = {'wcm': wcm_checks}
