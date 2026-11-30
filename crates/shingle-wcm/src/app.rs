@@ -532,7 +532,7 @@ impl App {
   }
 
   /// Prints a JSON line for the harness.
-  fn emit(&self, event: serde_json::Value) {
+  pub fn emit(&self, event: serde_json::Value) {
     if self.trace {
       println!("{event}");
     }

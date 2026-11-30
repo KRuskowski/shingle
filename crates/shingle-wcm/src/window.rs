@@ -36,7 +36,10 @@ struct Window {
   pointer: (f32, f32),
   dirty: bool,
   built: Option<Instant>,
-  icons: bool,
+  /// The scale the icons were rasterized for, if they were.
+  icons: Option<f32>,
+  /// The scroll the icons were placed for.
+  placed_scroll: f32,
 }
 
 /// Opens the window and runs until it is closed.
@@ -48,7 +51,8 @@ pub fn run(app: App) -> Result<()> {
     pointer: (0.0, 0.0),
     dirty: true,
     built: None,
-    icons: false,
+    icons: None,
+    placed_scroll: 0.0,
   }));
   let cursor = state.clone();
   let mouse = state.clone();
@@ -102,17 +106,26 @@ pub fn run(app: App) -> Result<()> {
     .on_draw(move |window, context| {
       let mut state = draw.borrow_mut();
       let state = &mut *state;
-      if !state.icons {
-        let scale = window.window.scale_factor() as f32;
+      // The scale Gloomy draws at, which follows ScaleFactorChanged
+      // through the resize that comes with it.
+      let scale = window.renderer.scale_factor;
+      if state.icons != Some(scale) {
+        // Rasterized again at the new size, so that they stay sharp.
         let textures = icons::textures(context.device, context.queue, scale);
         icons::register(&mut window.renderer, textures);
-        state.icons = true;
+        state.icons = Some(scale);
+        state.dirty = true;
+        state
+          .app
+          .emit(serde_json::json!({"event": "scale", "scale": scale}));
       }
       let now = Instant::now();
       state.app.tick(now);
       let size = window.renderer.size();
       let stale = state.built.is_none_or(|built| now - built >= REFRESH);
-      if state.dirty || stale || state.app.animating(now) {
+      // Icons are placed for one scroll; another needs a new layout.
+      let moved = state.placed_scroll != state.app.scroll;
+      if state.dirty || stale || moved || state.app.animating(now) {
         let measure: &TextRenderer = window.renderer.text();
         state.ui = ui::build(&state.app, size.x, size.y, measure);
         compute_layout(&mut state.ui, 0.0, 0.0, size.x, size.y);
@@ -127,6 +140,8 @@ pub fn run(app: App) -> Result<()> {
           let layout = hit::collect(&state.ui, state.app.scroll, area);
           state.app.laid_out(layout);
         }
+        ui::scale::place_icons(&mut state.ui, state.app.scroll, scale);
+        state.placed_scroll = state.app.scroll;
         let (x, y) = state.pointer;
         state.app.hover =
           state.app.layout.hit(x, y).map(|hit| hit.action.clone());

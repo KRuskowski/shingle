@@ -148,12 +148,15 @@ fn screenshots(options: &Options) -> Result<()> {
   let ipc = options.ipc.clone().map(|path| Ipc { path });
   let mut app = App::new(document, config, ipc);
   app.trace = options.trace;
+  // The size is logical; the image has it times the scale.
+  let scale = options.scale;
   let mut renderer = HeadlessRenderer::new(HeadlessConfig {
-    width,
-    height,
+    width: (width as f32 * scale).round() as u32,
+    height: (height as f32 * scale).round() as u32,
+    scale_factor: scale,
     ..HeadlessConfig::default()
   })?;
-  let textures = icons::textures(renderer.device(), renderer.queue(), 1.0);
+  let textures = icons::textures(renderer.device(), renderer.queue(), scale);
   icons::register(renderer.renderer_mut(), textures);
   let pages: Vec<(Page, PathBuf)> = match &options.mode {
     Mode::Screenshot(path) => {
@@ -183,6 +186,24 @@ fn screenshots(options: &Options) -> Result<()> {
     interaction
       .scroll_offsets
       .insert(ui::kit::CONTENT.to_owned(), Vec2::new(0.0, app.scroll));
+    // Laid out as Gloomy will, so that its own layout finds this one
+    // cached, with the icons placed in device pixels.
+    let (logical_width, logical_height) = (
+      (width as f32 * scale).round() / scale,
+      (height as f32 * scale).round() / scale,
+    );
+    if let gloomy_core::Widget::Container { bounds, .. } = &mut widget {
+      bounds.width = logical_width;
+      bounds.height = logical_height;
+    }
+    gloomy_core::compute_layout(
+      &mut widget,
+      0.0,
+      0.0,
+      logical_width,
+      logical_height,
+    );
+    ui::scale::place_icons(&mut widget, app.scroll, scale);
     renderer.save_screenshot(&mut widget, &path, Some(&interaction), None)?;
     println!("Saved screenshot: {}", path.display());
   }
@@ -198,6 +219,7 @@ struct Options {
   mode: Mode,
   page: Option<Page>,
   size: (u32, u32),
+  scale: f32,
   search: Option<String>,
   trace: bool,
 }
@@ -219,6 +241,7 @@ impl Options {
   ) -> Result<Option<Self>> {
     let mut options = Self {
       size: (1100, 780),
+      scale: 1.0,
       ..Self::default()
     };
     let mut arguments = arguments.into_iter();
@@ -260,6 +283,16 @@ impl Options {
             .ok_or_else(|| anyhow::anyhow!("--size takes WxH, not {size}"))?;
         }
         Some("--search") => options.search = Some(next("--search")?),
+        Some("--scale") => {
+          let scale = next("--scale")?;
+          options.scale = scale
+            .parse::<f32>()
+            .ok()
+            .filter(|scale| (0.5..=4.0).contains(scale))
+            .ok_or_else(|| {
+              anyhow::anyhow!("--scale takes 0.5 to 4, not {scale}")
+            })?;
+        }
         Some("--trace") => options.trace = true,
         Some("--help" | "-h") => return Ok(None),
         _ => bail!("unknown argument: {}", argument.to_string_lossy()),
@@ -306,7 +339,9 @@ fn print_help() {
      --page NAME         Open this page: {pages}\n\
      --screenshot PATH   Draw the page headlessly into a PNG\n\
      --screenshots DIR   Draw every page into DIR/NAME.png\n\
-     --size WxH          Size of the screenshots (default 1100x780)\n\
+     --size WxH          Logical size of the screenshots (default\n\
+     \x20                   1100x780)\n\
+     --scale FACTOR      Scale of the screenshots, such as 1.5 (default 1)\n\
      --search TEXT       Screenshots with this search typed\n\
      --trace             Print JSON lines of what happens\n\
      --help              Show this help"
@@ -374,6 +409,8 @@ mod tests {
       "d",
       "--size",
       "640x480",
+      "--scale",
+      "1.5",
       "--ipc",
       "/s",
       "--trace",
@@ -384,6 +421,8 @@ mod tests {
     assert_eq!(options.page, Some(Page::Keys));
     assert_eq!(options.mode, Mode::Screenshots("d".into()));
     assert_eq!(options.size, (640, 480));
+    assert_eq!(options.scale, 1.5);
+    assert!(parse(&["--scale", "9"]).is_err());
     assert_eq!(options.ipc, Some("/s".into()));
     assert!(options.trace);
     assert!(parse(&["--size", "10x10"]).is_err());

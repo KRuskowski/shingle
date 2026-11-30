@@ -13,6 +13,7 @@ pub mod log;
 pub mod monitors;
 pub mod plugins;
 pub mod rules;
+pub mod scale;
 pub mod settings;
 
 use gloomy_core::{Align, BoxStyle, Justify, Widget};
