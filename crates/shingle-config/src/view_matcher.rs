@@ -169,10 +169,137 @@ impl PredicateField {
   }
 }
 
+/// A field a [`Condition`] compares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchField {
+  /// `app_id`.
+  AppId,
+  /// `title`.
+  Title,
+  /// `type`, such as `toplevel`.
+  Type,
+}
+
+impl MatchField {
+  /// The field as the matcher writes it.
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::AppId => "app_id",
+      Self::Title => "title",
+      Self::Type => "type",
+    }
+  }
+}
+
+/// One comparison of a simple matcher: `FIELD is VALUE` (exact) or
+/// `FIELD contains VALUE` (substring).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Condition {
+  /// What is compared.
+  pub field: MatchField,
+  /// `contains` rather than `is` or `equals`.
+  pub contains: bool,
+  /// The value, unquoted.
+  pub value: String,
+}
+
+impl Condition {
+  /// The condition as matcher text, the value quoted.
+  pub fn text(&self) -> String {
+    let operator = if self.contains { "contains" } else { "is" };
+    format!(
+      "{} {operator} {}",
+      self.field.name(),
+      quote_value(&self.value)
+    )
+  }
+}
+
+/// A matcher that editors can show as a list: `all`, one comparison, or
+/// comparisons all joined with `&` or all with `|`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SimpleMatcher {
+  /// The comparisons are joined with `|` rather than `&`.
+  pub any: bool,
+  /// The comparisons; none is `all`.
+  pub conditions: Vec<Condition>,
+}
+
+impl SimpleMatcher {
+  /// The matcher text, which [`ViewMatcher`] parses back to the same
+  /// list.
+  pub fn text(&self) -> String {
+    if self.conditions.is_empty() {
+      return "all".into();
+    }
+    let joint = if self.any { " | " } else { " & " };
+    self
+      .conditions
+      .iter()
+      .map(Condition::text)
+      .collect::<Vec<_>>()
+      .join(joint)
+  }
+}
+
+/// `value` in double quotes, with `\` and `"` escaped.
+pub fn quote_value(value: &str) -> String {
+  format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 impl ViewMatcher {
   /// Evaluates the expression against `view`.
   pub fn matches_view(&self, view: &ViewProperties<'_>) -> bool {
     self.expression.matches(view)
+  }
+
+  /// The matcher as a list of comparisons, when it is one: `all`, or
+  /// comparisons of `app_id`, `title` and `type` joined all with `&` or
+  /// all with `|`, at most parenthesised as a whole. `None` for anything
+  /// else, such as `!`, predicates or mixed joints.
+  pub fn simple(&self) -> Option<SimpleMatcher> {
+    fn collect(
+      expression: &Expression,
+      any: bool,
+      into: &mut Vec<Condition>,
+    ) -> Option<()> {
+      match (expression, any) {
+        (Expression::And(first, second), false)
+        | (Expression::Or(first, second), true) => {
+          collect(first, any, into)?;
+          collect(second, any, into)
+        }
+        (
+          Expression::Compare {
+            field,
+            operator,
+            value,
+          },
+          _,
+        ) => {
+          let field = match field {
+            Field::AppId => MatchField::AppId,
+            Field::Title => MatchField::Title,
+            Field::Type => MatchField::Type,
+            Field::Role => return None,
+          };
+          into.push(Condition {
+            field,
+            contains: matches!(operator, Operator::Contains),
+            value: value.clone(),
+          });
+          Some(())
+        }
+        _ => None,
+      }
+    }
+    if matches!(self.expression, Expression::All) {
+      return Some(SimpleMatcher::default());
+    }
+    let any = matches!(self.expression, Expression::Or(..));
+    let mut conditions = Vec::new();
+    collect(&self.expression, any, &mut conditions)?;
+    Some(SimpleMatcher { any, conditions })
   }
 
   /// The matcher's source text.
@@ -463,6 +590,36 @@ mod tests {
       assert!(matches(&format!("type is \"{kind}\""), &view), "{kind}");
       assert!(!matches("type is \"toplevel\"", &view), "{kind}");
     }
+  }
+
+  #[test]
+  fn simple_matchers_are_lists_of_comparisons() {
+    let simple =
+      |text: &str| ViewMatcher::try_from(text.to_owned()).unwrap().simple();
+    assert_eq!(simple("all"), Some(SimpleMatcher::default()));
+    let list =
+      simple("app_id is \"foot\" & title contains \"a \\\"b\"").unwrap();
+    assert!(!list.any);
+    assert_eq!(list.conditions.len(), 2);
+    assert_eq!(list.conditions[1].value, "a \"b");
+    assert!(list.conditions[1].contains);
+    let text = list.text();
+    assert_eq!(text, "app_id is \"foot\" & title contains \"a \\\"b\"");
+    assert_eq!(simple(&text), Some(list));
+    let any = simple("(type equals x-or | app_id is a | app_id is b)");
+    assert_eq!(any.as_ref().map(|any| any.conditions.len()), Some(3));
+    assert!(any.unwrap().any);
+    for text in [
+      "none",
+      "!app_id is a",
+      "app_id is a & (title is b | title is c)",
+      "fullscreen",
+      "role is TOPLEVEL",
+    ] {
+      assert_eq!(simple(text), None, "{text}");
+    }
+    assert_eq!(quote_value("a\\b"), "\"a\\\\b\"");
+    assert_eq!(SimpleMatcher::default().text(), "all");
   }
 
   #[test]

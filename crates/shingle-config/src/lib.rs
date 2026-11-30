@@ -79,7 +79,10 @@ pub use screenshot::{
   SCREENSHOT_COMMAND, ScreenshotAction, ScreenshotConfig, ScreenshotTool,
   binds_print,
 };
-pub use view_matcher::{ViewMatcher, ViewProperties};
+pub use view_matcher::{
+  Condition, MatchField, SimpleMatcher, ViewMatcher, ViewProperties,
+  quote_value,
+};
 pub use wayfire_options::{
   OptionValue, WayfireOption, WayfireValues, wayfire_option, wayfire_options,
 };

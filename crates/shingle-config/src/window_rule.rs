@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{ops::Range, str::FromStr};
 
 use shingle_core::Rect;
 
@@ -19,14 +19,41 @@ use crate::{ConfigError, ViewMatcher, ViewProperties};
 /// size, a non-finite alpha or an unterminated quote.
 /// [`ShingleConfig::validate`](crate::ShingleConfig::validate) additionally
 /// rejects `assign_workspace` outside the workspace grid.
+///
+/// In YAML a rule is its text, or, turned off, a mapping `{rule: TEXT,
+/// enabled: false}`: a Shingle extension that keeps the rule in the file
+/// while it never applies ([`WindowRule::applies_to`]), as commenting out
+/// a `[window-rules]` line does in Wayfire. A Wayfire file has no
+/// disabled rules.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "RuleEntry", into = "RuleEntry")]
 pub struct WindowRule {
   text: String,
   event: RuleEvent,
   matcher: ViewMatcher,
+  enabled: bool,
   /// What the rule does when its event fires and its matcher fits.
   pub action: RuleAction,
+}
+
+/// A rule as YAML holds it: its text, or its text and whether it is on.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum RuleEntry {
+  Text(String),
+  Entry(RuleMapping),
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct RuleMapping {
+  rule: String,
+  #[serde(default = "enabled_by_default")]
+  enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+  true
 }
 
 /// The view event a [`WindowRule`] reacts to, the word after `on`.
@@ -43,6 +70,33 @@ pub enum RuleEvent {
   Minimized,
   /// `fullscreened`: the view entered fullscreen.
   Fullscreened,
+}
+
+impl RuleEvent {
+  /// Every event, in the order Wayfire's documentation lists them.
+  pub const ALL: [Self; 5] = [
+    Self::Created,
+    Self::Maximized,
+    Self::Unmaximized,
+    Self::Minimized,
+    Self::Fullscreened,
+  ];
+
+  /// The word after `on`.
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::Created => "created",
+      Self::Maximized => "maximized",
+      Self::Unmaximized => "unmaximized",
+      Self::Minimized => "minimized",
+      Self::Fullscreened => "fullscreened",
+    }
+  }
+
+  /// The event named `name`.
+  pub fn named(name: &str) -> Option<Self> {
+    Self::ALL.into_iter().find(|event| event.name() == name)
+  }
 }
 
 /// What a [`WindowRule`] does, the words after `then`.
@@ -145,9 +199,61 @@ pub enum RuleAction {
 }
 
 impl WindowRule {
-  /// Whether this rule reacts to `event`.
+  /// Whether this rule reacts to `event`: never while it is turned off.
   pub fn applies_to(&self, event: RuleEvent) -> bool {
-    self.event == event
+    self.enabled && self.event == event
+  }
+
+  /// The rule's text, `on EVENT if MATCHER then ACTION`.
+  pub fn text(&self) -> &str {
+    &self.text
+  }
+
+  /// The event it reacts to.
+  pub fn event(&self) -> RuleEvent {
+    self.event
+  }
+
+  /// Its matcher.
+  pub fn matcher(&self) -> &ViewMatcher {
+    &self.matcher
+  }
+
+  /// The matcher as the rule's text writes it, quotes included: the
+  /// text between `if` and `then`.
+  pub fn matcher_text(&self) -> &str {
+    let Ok(spans) = tokenize_spans(&self.text) else {
+      return "";
+    };
+    let then = spans.iter().position(|(token, _)| token == "then");
+    match (spans.get(3), then.and_then(|then| spans.get(then - 1))) {
+      (Some((_, first)), Some((_, last))) if first.start <= last.end => {
+        &self.text[first.start..last.end]
+      }
+      _ => "",
+    }
+  }
+
+  /// The action as the rule's text writes it: the text after `then`.
+  pub fn action_text(&self) -> &str {
+    let Ok(spans) = tokenize_spans(&self.text) else {
+      return "";
+    };
+    spans
+      .iter()
+      .position(|(token, _)| token == "then")
+      .and_then(|then| spans.get(then + 1))
+      .map_or("", |(_, first)| self.text[first.start..].trim_end())
+  }
+
+  /// Whether it applies at all; YAML can turn a rule off.
+  pub fn enabled(&self) -> bool {
+    self.enabled
+  }
+
+  /// Turns the rule on or off.
+  pub fn set_enabled(&mut self, enabled: bool) {
+    self.enabled = enabled;
   }
 
   /// Matches the rule's [`ViewMatcher`] against a view's full state.
@@ -166,14 +272,7 @@ impl TryFrom<String> for WindowRule {
     if tokens.len() < 6 || tokens[0] != "on" || tokens[2] != "if" {
       return Err(invalid());
     }
-    let event = match tokens[1].as_str() {
-      "created" => RuleEvent::Created,
-      "maximized" => RuleEvent::Maximized,
-      "unmaximized" => RuleEvent::Unmaximized,
-      "minimized" => RuleEvent::Minimized,
-      "fullscreened" => RuleEvent::Fullscreened,
-      _ => return Err(invalid()),
-    };
+    let event = RuleEvent::named(&tokens[1]).ok_or_else(invalid)?;
     let then = tokens
       .iter()
       .position(|token| token == "then")
@@ -184,8 +283,37 @@ impl TryFrom<String> for WindowRule {
       text,
       event,
       matcher,
+      enabled: true,
       action,
     })
+  }
+}
+
+impl TryFrom<RuleEntry> for WindowRule {
+  type Error = ConfigError;
+
+  fn try_from(entry: RuleEntry) -> Result<Self, Self::Error> {
+    match entry {
+      RuleEntry::Text(text) => Self::try_from(text),
+      RuleEntry::Entry(RuleMapping { rule, enabled }) => {
+        let mut parsed = Self::try_from(rule)?;
+        parsed.enabled = enabled;
+        Ok(parsed)
+      }
+    }
+  }
+}
+
+impl From<WindowRule> for RuleEntry {
+  fn from(rule: WindowRule) -> Self {
+    if rule.enabled {
+      Self::Text(rule.text)
+    } else {
+      Self::Entry(RuleMapping {
+        rule: rule.text,
+        enabled: false,
+      })
+    }
   }
 }
 
@@ -340,18 +468,33 @@ fn parse<T: FromStr>(token: &str) -> Option<T> {
 }
 
 fn tokenize(text: &str) -> Result<Vec<String>, ConfigError> {
+  Ok(
+    tokenize_spans(text)?
+      .into_iter()
+      .map(|(token, _)| token)
+      .collect(),
+  )
+}
+
+/// The tokens of `text`, each with the byte range it was read from,
+/// quotes included.
+fn tokenize_spans(
+  text: &str,
+) -> Result<Vec<(String, Range<usize>)>, ConfigError> {
   let mut tokens = Vec::new();
   let mut token = String::new();
-  let mut started = false;
+  let mut start = None;
   let mut quoted = false;
   let mut escaped = false;
-  fn flush(tokens: &mut Vec<String>, token: &mut String, started: &mut bool) {
-    if *started {
-      tokens.push(std::mem::take(token));
-      *started = false;
+  let flush = |tokens: &mut Vec<(String, Range<usize>)>,
+               token: &mut String,
+               start: &mut Option<usize>,
+               end: usize| {
+    if let Some(begin) = start.take() {
+      tokens.push((std::mem::take(token), begin..end));
     }
-  }
-  for character in text.chars() {
+  };
+  for (index, character) in text.char_indices() {
     if escaped {
       token.push(character);
       escaped = false;
@@ -359,17 +502,18 @@ fn tokenize(text: &str) -> Result<Vec<String>, ConfigError> {
       escaped = true;
     } else if character == '"' {
       quoted = !quoted;
-      started = true;
+      start.get_or_insert(index);
     } else if !quoted
       && (character.is_whitespace() || "()&|!".contains(character))
     {
-      flush(&mut tokens, &mut token, &mut started);
+      flush(&mut tokens, &mut token, &mut start, index);
       if !character.is_whitespace() {
-        tokens.push(character.to_string());
+        let end = index + character.len_utf8();
+        tokens.push((character.to_string(), index..end));
       }
     } else {
       token.push(character);
-      started = true;
+      start.get_or_insert(index);
     }
   }
   if quoted || escaped {
@@ -377,7 +521,7 @@ fn tokenize(text: &str) -> Result<Vec<String>, ConfigError> {
       "unterminated quoted value in window rule {text:?}"
     )));
   }
-  flush(&mut tokens, &mut token, &mut started);
+  flush(&mut tokens, &mut token, &mut start, text.len());
   Ok(tokens)
 }
 
@@ -412,5 +556,58 @@ mod tests {
       action("on created if app_id is \"foot\" then start_on_output a b")
         .is_none()
     );
+  }
+
+  #[test]
+  fn a_rule_turned_off_stays_in_yaml_and_never_applies() {
+    let rules: Vec<WindowRule> = serde_yaml::from_str(
+      "- on created if app_id is \"a\" then maximize\n\
+       - rule: on created if app_id is \"b\" then minimize\n  \
+         enabled: false\n\
+       - rule: on maximized if all then set sticky\n",
+    )
+    .unwrap();
+    assert!(rules[0].enabled() && rules[2].enabled());
+    assert!(!rules[1].enabled());
+    assert!(!rules[1].applies_to(RuleEvent::Created));
+    assert!(rules[0].applies_to(RuleEvent::Created));
+    assert_eq!(rules[2].event(), RuleEvent::Maximized);
+    assert_eq!(rules[1].matcher_text(), "app_id is \"b\"");
+    assert_eq!(rules[1].action_text(), "minimize");
+    let quoted = WindowRule::try_from(
+      "on created if (title contains \"a then b\" | app_id is x) then \
+       set alpha 0.5"
+        .to_owned(),
+    )
+    .unwrap();
+    assert_eq!(
+      quoted.matcher_text(),
+      "(title contains \"a then b\" | app_id is x)"
+    );
+    assert_eq!(quoted.action_text(), "set alpha 0.5");
+    let written = serde_yaml::to_string(&rules).unwrap();
+    assert_eq!(
+      written,
+      "- on created if app_id is \"a\" then maximize\n\
+       - rule: on created if app_id is \"b\" then minimize\n  \
+         enabled: false\n\
+       - on maximized if all then set sticky\n"
+    );
+    let mut rule = rules[1].clone();
+    rule.set_enabled(true);
+    assert!(rule.applies_to(RuleEvent::Created));
+    assert!(
+      serde_yaml::from_str::<WindowRule>("rule: x\n").is_err(),
+      "the text is still checked"
+    );
+    assert!(
+      serde_yaml::from_str::<WindowRule>(
+        "rule: on created if all then maximize\nwhy: no\n"
+      )
+      .is_err()
+    );
+    for event in RuleEvent::ALL {
+      assert_eq!(RuleEvent::named(event.name()), Some(event));
+    }
   }
 }
