@@ -64,6 +64,10 @@ pub fn page(ctx: &Ctx) -> Widget {
     Source::Wayfire => {
       "From Wayfire's IPC: sizes and places only, no list of modes."
     }
+    Source::Wayland => {
+      "From wlr-output-management, as Shingle's IPC could not be asked: \
+       the outputs and their modes."
+    }
     Source::Config => {
       "From the config: Shingle could not be asked, so these are the \
        outputs it names."

@@ -15,6 +15,10 @@ shingle-config = { path = "../shingle-config" }
 # Desktop entries for the command picker, found as the launcher finds
 # them.
 shingle-launcher = { path = "../shingle-launcher" }
+# The wlr-output-management fallback of the Monitors page.
+rustix.workspace = true
+wayland-client = "0.31"
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
 # Gloomy's wgpu, for the device its icon textures are made on.
 wgpu = "0.20"
 winit = "0.29"

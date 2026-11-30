@@ -25,6 +25,7 @@ mod theme;
 mod ui;
 mod value;
 mod window;
+mod wlr_outputs;
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +92,8 @@ fn main() -> Result<()> {
       }
       let mut app = App::new(document, config, ipc);
       app.trace = options.trace;
+      app.wayland_outputs =
+        Some(|| wlr_outputs::read(std::time::Duration::from_millis(500)));
       if let Some(page) = options.page {
         app.show_page(page);
       }

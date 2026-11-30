@@ -311,11 +311,17 @@ pub struct App {
   pub defaults: Value,
   /// Print JSON lines of what happens, for the GPU harness.
   pub trace: bool,
+  /// Reads the outputs over wlr-output-management when IPC cannot; only
+  /// the window sets it, never the screenshots (Decision 14).
+  pub wayland_outputs: Option<OutputReader>,
   awaiting: Option<Awaiting>,
   known_generation: u64,
   recorder_restore: Option<String>,
   last_status: String,
 }
+
+/// Reads the outputs over Wayland, for [`App::wayland_outputs`].
+pub type OutputReader = fn() -> Result<Vec<Monitor>, String>;
 
 /// How often the open windows are read again on the Rules page.
 const VIEWS_EVERY: Duration = Duration::from_secs(2);
@@ -389,6 +395,7 @@ impl App {
       index: Vec::new(),
       defaults: value::tree(&ShingleConfig::default()),
       trace: false,
+      wayland_outputs: None,
       awaiting: None,
       known_generation: 0,
       recorder_restore: None,
@@ -434,16 +441,26 @@ impl App {
   /// Reads the outputs: from Shingle with their modes, from Wayfire's
   /// IPC, or from the config.
   pub fn load_outputs(&mut self) {
-    let (live, source) = match &self.ipc {
-      Some(ipc) => match ipc.call("shingle/list-outputs", json!(null)) {
-        Ok(reply) => (monitors::from_shingle(&reply), Source::Shingle),
-        Err(_) => match ipc.call("window-rules/list-outputs", json!(null)) {
-          Ok(reply) => (monitors::from_wayfire(&reply), Source::Wayfire),
-          Err(_) => (monitors::from_config(&self.config), Source::Config),
-        },
-      },
-      None => (monitors::from_config(&self.config), Source::Config),
-    };
+    let asked = self.ipc.as_ref().and_then(|ipc| {
+      match ipc.call("shingle/list-outputs", json!(null)) {
+        Ok(reply) => Some((monitors::from_shingle(&reply), Source::Shingle)),
+        Err(_) => ipc
+          .call("window-rules/list-outputs", json!(null))
+          .ok()
+          .map(|reply| (monitors::from_wayfire(&reply), Source::Wayfire)),
+      }
+    });
+    let (live, source) = asked
+      .or_else(|| {
+        let read = self.wayland_outputs?;
+        let outputs = read()
+          .inspect_err(|error| {
+            self.emit(json!({"event": "wayland-outputs", "error": error}))
+          })
+          .ok()?;
+        (!outputs.is_empty()).then_some((outputs, Source::Wayland))
+      })
+      .unwrap_or_else(|| (monitors::from_config(&self.config), Source::Config));
     let names = live
       .iter()
       .map(|monitor| monitor.name.clone())

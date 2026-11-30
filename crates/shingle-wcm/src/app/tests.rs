@@ -806,6 +806,43 @@ fn monitors_apply_into_a_trial_that_reverts_unless_kept() {
   assert!(app.monitors.staged[0].vrr);
 }
 
+#[test]
+fn without_ipc_the_outputs_come_from_wayland_before_the_config() {
+  let (mut app, _) = app();
+  fn two() -> Result<Vec<Monitor>, String> {
+    Ok(vec![
+      Monitor {
+        name: "DP-1".into(),
+        description: String::new(),
+        enabled: true,
+        x: 0,
+        y: 0,
+        mode: monitors::Mode {
+          width: 2560,
+          height: 1440,
+          refresh_mhz: 144000,
+          preferred: true,
+        },
+        modes: Vec::new(),
+        scale: 1.0,
+        transform: "normal".into(),
+        vrr: false,
+      };
+      2
+    ])
+  }
+  fn none() -> Result<Vec<Monitor>, String> {
+    Err("no wlr-output-management".into())
+  }
+  app.wayland_outputs = Some(two);
+  app.load_outputs();
+  assert_eq!(app.monitors.source, Source::Wayland);
+  assert_eq!(app.monitors.live.len(), 2);
+  app.wayland_outputs = Some(none);
+  app.load_outputs();
+  assert_eq!(app.monitors.source, Source::Config);
+}
+
 /// The configurations every page must draw: Wayfire files like the
 /// operator's, their YAML exports read back, and Shingle's own YAML.
 fn sample_configs() -> Vec<(String, ShingleConfig)> {

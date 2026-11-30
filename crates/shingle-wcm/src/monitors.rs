@@ -161,6 +161,8 @@ pub enum Source {
   Shingle,
   /// Wayfire's `window-rules/list-outputs`: names and geometry only.
   Wayfire,
+  /// wlr-output-management, without IPC: outputs and modes.
+  Wayland,
   /// The config's `outputs` entries, when no compositor answers.
   Config,
 }

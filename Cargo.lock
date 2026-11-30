@@ -3551,10 +3551,13 @@ dependencies = [
  "anyhow",
  "gloomy-app",
  "gloomy-core",
+ "rustix 1.1.6",
  "serde_json",
  "serde_yaml",
  "shingle-config",
  "shingle-launcher",
+ "wayland-client",
+ "wayland-protocols-wlr 0.3.12",
  "wgpu 0.20.1",
  "winit 0.29.15",
 ]
