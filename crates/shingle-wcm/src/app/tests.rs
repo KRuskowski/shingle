@@ -712,6 +712,12 @@ fn plugin_switches_write_the_list_and_simple_tile_asks_first() {
     target,
     Some(Target::Row(Page::Plugins, "plugin.vswipe".into()))
   );
+  // Enter jumps there and Enter again flips it.
+  app.focus = Some("search".into());
+  app.key(&key(Named::Enter, None));
+  assert_eq!(app.nav.as_deref(), Some("plugin:vswipe"));
+  app.key(&key(Named::Enter, None));
+  assert!(!on_disk(&path).plugin_enabled("vswipe"));
 }
 
 fn on_disk_text(path: &Path) -> String {

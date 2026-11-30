@@ -727,6 +727,10 @@ impl App {
         self.show_page(*page);
         self.scroll_to = Some(id.clone());
         self.flash = Some((id.clone(), Instant::now()));
+        // The keyboard lands on the row's switch.
+        if let Some(name) = id.strip_prefix("plugin.") {
+          self.nav = Some(format!("plugin:{name}"));
+        }
       }
     }
   }
@@ -1375,8 +1379,15 @@ impl App {
       }
     };
     if self.write_rule(index, &form, label, &format!("rule:{index}")) {
+      let matches = self
+        .rule_matches(index)
+        .unwrap_or_default()
+        .into_iter()
+        .map(OpenView::name)
+        .collect::<Vec<_>>();
       self.emit(json!({"event": "rule", "index": index,
-                       "text": form.text(), "enabled": form.enabled}));
+                       "text": form.text(), "enabled": form.enabled,
+                       "matches": matches}));
       if let Some(key) = focus {
         self.focus_field(&key);
       }
