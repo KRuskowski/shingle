@@ -111,6 +111,37 @@ fn a_valid_value_is_saved_at_once_and_an_invalid_one_never() {
 }
 
 #[test]
+fn a_changed_row_has_a_dot_and_resets_alone() {
+  let (mut app, path) = app();
+  app.show_page(Page::Tiling);
+  lay_out(&mut app, 1100.0, 780.0);
+  assert!(app.layout.find("reset-key:tiling.gaps.inner").is_none());
+  app.set_text("tiling.gaps.inner", "30");
+  app.set_text("tiling.gaps.top", "20");
+  app.set_text("tiling.animation_easing", "linear");
+  assert!(app.changed_from_default("tiling.gaps.inner"));
+  assert!(
+    app.changed_from_default("tiling.animation_duration"),
+    "easing"
+  );
+  assert!(!app.changed_from_default("tiling.gaps.left"));
+  click_in(&mut app, "tiling.gaps.inner", "reset-key:tiling.gaps.inner");
+  let defaults = ShingleConfig::default();
+  assert_eq!(on_disk(&path).tiling.gaps.inner, defaults.tiling.gaps.inner);
+  assert_eq!(on_disk(&path).tiling.gaps.top, 20, "the others stay");
+  click_in(
+    &mut app,
+    "tiling.animation_duration",
+    "reset-key:tiling.animation_duration",
+  );
+  assert_eq!(
+    on_disk(&path).tiling.animation_easing,
+    defaults.tiling.animation_easing
+  );
+  assert!(app.status_text().contains("back to its default"));
+}
+
+#[test]
 fn undo_and_redo_write_the_file_too() {
   let (mut app, path) = app();
   let defaults = ShingleConfig::default().workspaces;

@@ -285,6 +285,9 @@ pub struct App {
   pub layout: Layout,
   /// What search searches.
   pub index: Vec<search::Item>,
+  /// The default configuration as a YAML tree, for the rows changed
+  /// from it.
+  pub defaults: Value,
   /// Print JSON lines of what happens, for the GPU harness.
   pub trace: bool,
   awaiting: Option<Awaiting>,
@@ -358,6 +361,7 @@ impl App {
       scroll_to: None,
       layout: Layout::default(),
       index: Vec::new(),
+      defaults: value::tree(&ShingleConfig::default()),
       trace: false,
       awaiting: None,
       known_generation: 0,
@@ -731,26 +735,48 @@ impl App {
     }
   }
 
-  /// Resets the settings of section `index` of [`schema::SECTIONS`],
-  /// easing curves included.
-  pub fn reset_section(&mut self, index: usize) {
-    let Some(section) = schema::SECTIONS.get(index) else {
-      return;
+  /// The keys a setting's row edits: its own and its easing curve's.
+  fn keys_of(setting: &schema::Setting) -> Vec<&'static str> {
+    let mut keys = vec![setting.key];
+    if let Editor::Duration {
+      easing: Some(easing),
+      ..
+    } = setting.editor
+    {
+      keys.push(easing);
+    }
+    keys
+  }
+
+  /// Whether setting `key`, or its easing curve, differs from Shingle's
+  /// default.
+  #[cfg(test)]
+  pub fn changed_from_default(&self, key: &str) -> bool {
+    self.changed_in(&value::tree(&self.config), key)
+  }
+
+  /// [`App::changed_from_default`] for the configuration's `tree`.
+  pub fn changed_in(&self, tree: &Value, key: &str) -> bool {
+    let Some((_, setting)) = schema::find(key) else {
+      return false;
     };
-    let defaults = value::tree(&ShingleConfig::default());
+    Self::keys_of(setting).into_iter().any(|key| {
+      let default = value::get(&self.defaults, key).unwrap_or(&Value::Null);
+      value::get(tree, key).unwrap_or(&Value::Null) != default
+    })
+  }
+
+  /// `config` with `settings` back at their defaults.
+  fn defaults_of<'a>(
+    &mut self,
+    settings: impl IntoIterator<Item = &'a schema::Setting>,
+  ) -> ShingleConfig {
     let mut config = self.config.clone();
-    for setting in section.settings {
-      let mut keys = vec![setting.key];
-      if let Editor::Duration {
-        easing: Some(easing),
-        ..
-      } = setting.editor
-      {
-        keys.push(easing);
-      }
-      for key in keys {
-        let default =
-          value::get(&defaults, key).cloned().unwrap_or(Value::Null);
+    for setting in settings {
+      for key in Self::keys_of(setting) {
+        let default = value::get(&self.defaults, key)
+          .cloned()
+          .unwrap_or(Value::Null);
         if let Ok(changed) = value::set(&config, key, default) {
           config = changed;
         }
@@ -758,8 +784,28 @@ impl App {
         self.pending.remove(key);
       }
     }
+    config
+  }
+
+  /// Resets the settings of section `index` of [`schema::SECTIONS`],
+  /// easing curves included.
+  pub fn reset_section(&mut self, index: usize) {
+    let Some(section) = schema::SECTIONS.get(index) else {
+      return;
+    };
+    let config = self.defaults_of(section.settings);
     self.apply(config, &format!("Reset {}", section.title), None);
     self.note_after_save(format!("{} is back to the defaults", section.title));
+  }
+
+  /// Resets setting `key`, and its easing curve, to Shingle's default.
+  pub fn reset_setting(&mut self, key: &str) {
+    let Some((_, setting)) = schema::find(key) else {
+      return;
+    };
+    let config = self.defaults_of([setting]);
+    self.apply(config, &format!("Reset {}", setting.label), None);
+    self.note_after_save(format!("{} is back to its default", setting.label));
   }
 
   /// What a click on target `action` does.
@@ -796,6 +842,10 @@ impl App {
           self.commit_focus();
           self.reset_section(index);
         }
+      }
+      "reset-key" => {
+        self.cancel_focus();
+        self.reset_setting(argument);
       }
       "field" => self.focus_field(argument),
       "toggle" => {

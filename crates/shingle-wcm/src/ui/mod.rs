@@ -36,6 +36,17 @@ pub struct Ctx<'a> {
   pub editor: f32,
   /// Whether controls go under their labels.
   pub stacked: bool,
+  /// The configuration as a YAML tree, serialized once a build.
+  pub tree: serde_yaml::Value,
+}
+
+impl Ctx<'_> {
+  /// The value at `key`, or null.
+  pub fn value(&self, key: &str) -> serde_yaml::Value {
+    crate::value::get(&self.tree, key)
+      .cloned()
+      .unwrap_or(serde_yaml::Value::Null)
+  }
 }
 
 impl Ctx<'_> {
@@ -81,6 +92,7 @@ pub fn build(app: &App, width: f32, height: f32, m: &dyn Measure) -> Widget {
     column,
     editor,
     stacked,
+    tree: crate::value::tree(&app.config),
   };
   let content_height = height - theme::HEADER - theme::STATUS - 2.0;
   let page = if !app.search.text.trim().is_empty() {

@@ -11,7 +11,7 @@ use super::{
     text_field,
   },
   curve,
-  kit::{Boxed, ROW, fill, icon, label, paragraph, sized_label},
+  kit::{self, Boxed, ROW, fill, icon, label, paragraph, sized_label},
   page_title, section_heading, stack,
 };
 use crate::{
@@ -101,16 +101,48 @@ pub fn setting_row(ctx: &Ctx, setting: &Setting) -> Widget {
   } else {
     inner - ctx.editor - 24.0
   };
-  let mut text =
-    Boxed::column()
+  let changed = app.changed_in(&ctx.tree, key);
+  let title = if changed {
+    // A dot says it is not Shingle's default; the arrow puts that back.
+    let reset = format!("reset-key:{key}");
+    let color = if ctx.hovered(&reset) {
+      theme::text()
+    } else {
+      theme::faint()
+    };
+    let shown = label(ctx.m, setting.label, theme::BODY, theme::text());
+    let room = text_width - 12.0 - 30.0;
+    let shown = if kit::size_of(&shown).0 > room {
+      sized_label(setting.label, theme::BODY, theme::text(), room)
+    } else {
+      shown
+    };
+    Boxed::row()
       .width(text_width)
-      .spacing(3.0)
-      .child(sized_label(
-        setting.label,
-        theme::BODY,
-        theme::text(),
-        text_width,
-      ));
+      .spacing(6.0)
+      .child(
+        Boxed::row()
+          .width(6.0)
+          .height(6.0)
+          .style(BoxStyle::fill(theme::dim()).with_radius(3.0))
+          .build(),
+      )
+      .child(shown)
+      .child(
+        Boxed::row()
+          .hit(reset)
+          .width(20.0)
+          .height(20.0)
+          .justify(gloomy_core::Justify::Center)
+          .child(icon("rotate-ccw", 14, color))
+          .build(),
+      )
+      .child(fill())
+      .build()
+  } else {
+    sized_label(setting.label, theme::BODY, theme::text(), text_width)
+  };
+  let mut text = Boxed::column().width(text_width).spacing(3.0).child(title);
   if !setting.help.is_empty() {
     text = text.child(paragraph(
       ctx.m,
@@ -233,7 +265,7 @@ fn slider_editor(
 fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
   let app = ctx.app;
   let key = setting.key;
-  let current = value::read(&app.config, key).unwrap_or(Value::Null);
+  let current = ctx.value(key);
   let width = ctx.editor;
   match setting.editor {
     Editor::Switch => switch(
@@ -251,7 +283,7 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
       let Some(easing) = easing else {
         return slider;
       };
-      let curve = value::read(&app.config, easing)
+      let curve = Some(ctx.value(easing))
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
       let options = EASINGS
@@ -319,7 +351,7 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
       let fallback = crate::schema::COLOR_FALLBACKS
         .iter()
         .find(|(unset, _)| *unset == key)
-        .and_then(|(_, other)| value::read(&app.config, other))
+        .map(|(_, other)| ctx.value(other))
         .and_then(|other| value::as_rgba(&other));
       let rgba = value::as_rgba(&current)
         .or(fallback)
@@ -391,7 +423,7 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
 /// The open list or palette under a setting.
 fn expanded(ctx: &Ctx, setting: &Setting) -> Option<Widget> {
   let key = setting.key;
-  let current = value::read(&ctx.app.config, key).unwrap_or(Value::Null);
+  let current = ctx.value(key);
   match setting.editor {
     Editor::Choice(options) => {
       let selected = value::text(&current, setting.editor);
