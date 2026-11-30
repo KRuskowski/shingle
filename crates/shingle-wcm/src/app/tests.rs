@@ -12,6 +12,7 @@ use shingle_config::{ConfigFormat, ShingleConfig};
 use super::*;
 use crate::{
   hit::{self, Area},
+  ui::curve::Preview,
   ui::{self, kit::Estimate},
 };
 
@@ -336,6 +337,33 @@ fn a_bad_window_rule_stays_in_its_field() {
   app.key(&key(Named::Enter, None));
   assert!(app.errors.contains_key("window_rules.0"));
   assert_eq!(on_disk(&path).window_rules.len(), 1, "the example stays");
+}
+
+#[test]
+fn a_click_on_a_curve_moves_its_square_for_the_duration() {
+  let (mut app, path) = app();
+  app.show_page(Page::Tiling);
+  app.set_text("tiling.animation_duration", "500");
+  app.set_text("tiling.animation_easing", "easeOutElastic");
+  app.scroll_to = Some("tiling.animation_duration".into());
+  click(&mut app, "preview:tiling.animation_duration");
+  let preview = app.preview.clone().expect("a preview runs");
+  assert_eq!(preview.length, Duration::from_millis(500));
+  assert!(app.animating(preview.started + Duration::from_millis(300)));
+  // Drawn mid-way, with the dot on the curve.
+  app.preview = Some(Preview {
+    started: Instant::now() - Duration::from_millis(250),
+    ..preview.clone()
+  });
+  lay_out(&mut app, 1100.0, 780.0);
+  app.tick(preview.started + Duration::from_secs(2));
+  assert!(app.preview.is_none(), "it ends after lingering");
+  assert!(
+    std::fs::read_to_string(&path)
+      .unwrap()
+      .contains("easeOutElastic"),
+    "a preview writes nothing"
+  );
 }
 
 #[test]

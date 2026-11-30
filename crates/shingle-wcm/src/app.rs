@@ -29,6 +29,7 @@ use crate::{
   schema::{self, Editor, Page},
   search::{self, Target},
   text_edit::{Edit, TextEdit},
+  ui::curve::Preview,
   value,
 };
 
@@ -257,6 +258,8 @@ pub struct App {
   pub picker: Option<Picker>,
   /// A question waiting for an answer.
   pub confirm: Option<Confirm>,
+  /// The easing preview running, if any.
+  pub preview: Option<Preview>,
   /// The desktop applications, read when the picker first opens.
   pub apps: Option<Vec<AppEntry>>,
   /// A row highlighted after a jump, and since when.
@@ -330,6 +333,7 @@ impl App {
       modifiers: Vec::new(),
       picker: None,
       confirm: None,
+      preview: None,
       apps: None,
       flash: None,
       scroll: 0.0,
@@ -866,8 +870,43 @@ impl App {
         }
       }
       "cancel" => self.confirm = None,
+      "preview" => self.start_preview(argument, Instant::now()),
       _ => {}
     }
+  }
+
+  /// Moves the square of duration `key` along its curve from `now`.
+  pub fn start_preview(&mut self, key: &str, now: Instant) {
+    let length = value::read(&self.config, key)
+      .and_then(|value| value::as_f64(&value))
+      .unwrap_or(0.0)
+      .max(0.0);
+    let easing = match editor_for(key) {
+      Editor::Duration {
+        easing: Some(easing),
+        ..
+      } => value::read(&self.config, easing)
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default(),
+      _ => String::new(),
+    };
+    self.emit(json!({
+      "event": "preview", "key": key, "ms": length, "easing": easing,
+    }));
+    self.preview = Some(Preview {
+      key: key.to_owned(),
+      started: now,
+      length: Duration::from_secs_f64(length / 1000.0),
+    });
+  }
+
+  /// Whether something moves at `now`, so the view is rebuilt every
+  /// frame.
+  pub fn animating(&self, now: Instant) -> bool {
+    self
+      .preview
+      .as_ref()
+      .is_some_and(|preview| preview.running(now))
   }
 
   /// Turns plugin `name` on or off, asking first before turning off one
@@ -1168,6 +1207,13 @@ impl App {
       .is_some_and(|(_, since)| now.duration_since(*since) > FLASH)
     {
       self.flash = None;
+    }
+    if self
+      .preview
+      .as_ref()
+      .is_some_and(|preview| !preview.running(now))
+    {
+      self.preview = None;
     }
     let text = self.status_text();
     if text != self.last_status {

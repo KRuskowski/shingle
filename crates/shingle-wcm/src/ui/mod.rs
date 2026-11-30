@@ -5,6 +5,7 @@
 //! icon-only sidebar and controls under their labels.
 
 pub mod controls;
+pub mod curve;
 pub mod keys;
 pub mod kit;
 pub mod lists;

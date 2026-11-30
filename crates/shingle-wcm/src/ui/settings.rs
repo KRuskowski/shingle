@@ -10,6 +10,7 @@ use super::{
     fit_text, segmented, select_button, select_list, slider, swatch, switch,
     text_field,
   },
+  curve,
   kit::{Boxed, ROW, fill, icon, label, paragraph, sized_label},
   page_title, section_heading, stack,
 };
@@ -257,10 +258,18 @@ fn editor(ctx: &Ctx, setting: &Setting) -> Widget {
         .iter()
         .map(|name| ((*name).to_owned(), choice_label(easing, name)))
         .collect::<Vec<_>>();
+      let length = value::as_f64(&current).unwrap_or(0.0);
       let mut column = Boxed::column()
         .spacing(8.0)
         .align(Align::End)
         .child(slider)
+        .child(curve::preview(
+          ctx,
+          key,
+          curve::parse(&curve),
+          length,
+          width,
+        ))
         .child(segmented(
           ctx,
           "easing",

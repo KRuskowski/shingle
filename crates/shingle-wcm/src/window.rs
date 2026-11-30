@@ -112,7 +112,7 @@ pub fn run(app: App) -> Result<()> {
       state.app.tick(now);
       let size = window.renderer.size();
       let stale = state.built.is_none_or(|built| now - built >= REFRESH);
-      if state.dirty || stale {
+      if state.dirty || stale || state.app.animating(now) {
         let measure: &TextRenderer = window.renderer.text();
         state.ui = ui::build(&state.app, size.x, size.y, measure);
         compute_layout(&mut state.ui, 0.0, 0.0, size.x, size.y);

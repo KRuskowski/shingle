@@ -2055,7 +2055,9 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 /// Parts of the config that pages of their own edit rather than rows:
-/// the key, or the start of keys, and the page.
+/// the key, or the start of keys, and the page. Only the coverage test
+/// reads it.
+#[cfg(test)]
 pub const OWN_PAGES: &[(&str, Page)] = &[
   ("keybindings", Page::Keys),
   ("pointer", Page::Keys),
@@ -2075,6 +2077,7 @@ pub const OWN_PAGES: &[(&str, Page)] = &[
 
 /// Options WCM deliberately has no row for, and why. A unit test fails
 /// for any other option of Shingle's YAML that no row or page edits.
+#[cfg(test)]
 pub const HIDDEN: &[(&str, &str)] = &[
   (
     "input_devices",
@@ -2154,9 +2157,11 @@ mod tests {
 
   #[test]
   fn every_option_has_a_row_or_a_page_or_is_hidden_on_purpose() {
-    let mut config = shingle_config::ShingleConfig::default();
     // Optional sections the default leaves out.
-    config.plugins = Some(Vec::new());
+    let config = shingle_config::ShingleConfig {
+      plugins: Some(Vec::new()),
+      ..shingle_config::ShingleConfig::default()
+    };
     let tree = crate::value::tree(&config);
     let mut keys = Vec::new();
     options(&tree, "", &mut keys);
