@@ -806,7 +806,8 @@ impl App {
     self.changed_in(&value::tree(&self.config), key)
   }
 
-  /// [`App::changed_from_default`] for the configuration's `tree`.
+  /// Whether setting `key`, or its easing curve, differs from Shingle's
+  /// default in the configuration's `tree`.
   pub fn changed_in(&self, tree: &Value, key: &str) -> bool {
     let Some((_, setting)) = schema::find(key) else {
       return false;
