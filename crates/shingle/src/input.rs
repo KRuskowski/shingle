@@ -1195,7 +1195,14 @@ fn pointer_motion_inner(
   crate::wayfire_shell::input_moved(state, x, y);
   // During an X client's drag the X surface keeps the pointer, so that
   // Xwayland sees the motion and the release wherever the pointer goes.
-  let grab = crate::data_device::pointer_grab(state);
+  let grab = crate::data_device::pointer_grab(state).or_else(|| {
+    // The implicit grab: while a button is held, the surface it was
+    // pressed on keeps the pointer wherever the pointer goes, as in
+    // wlroots' seat. Without it dragging a scrollbar's handle, or
+    // selecting text, stopped when the pointer left the window (the
+    // operator's workstation, 2026-11-30).
+    held_button_surface(state)
+  });
   let hit = if grab.is_some() {
     None
   } else {
@@ -1248,14 +1255,35 @@ pub(crate) fn pointer_button(
   }
   pointer_button_inner(state, button, pressed);
   if state.input.pressed_buttons.is_empty() {
-    state.input.button_surface = None;
+    let held = state.input.button_surface.take();
     // An X client's drag lets the pointer go: it moves to whatever is
-    // under it.
-    if crate::data_device::release_grab(state) {
+    // under it, and so does the implicit grab's surface when the button
+    // was released over another surface.
+    let under = hit_at(state, state.input.pointer_x, state.input.pointer_y)
+      .and_then(|hit| match hit {
+        Hit::Surface(object) => Some(object),
+        Hit::Frame(_) => None,
+      });
+    let released_elsewhere = held.is_some() && held != under;
+    if crate::data_device::release_grab(state) || released_elsewhere {
       let (x, y) = (state.input.pointer_x, state.input.pointer_y);
       pointer_warp(state, x, y);
     }
   }
+}
+
+/// The surface a held button was pressed on while it still exists and
+/// takes pointer input: the target of the implicit grab.
+fn held_button_surface(state: &CompositorState) -> Option<ObjectId> {
+  if state.input.pressed_buttons.is_empty() {
+    return None;
+  }
+  state
+    .input
+    .button_surface
+    .clone()
+    .filter(|object| state.surfaces.contains_key(object))
+    .filter(|object| pointer_allowed(state, object))
 }
 
 /// The surface a drag is over: the one under the pointer that takes
@@ -2488,5 +2516,7 @@ mod tests {
   }
 }
 
+#[cfg(test)]
+mod implicit_grab_tests;
 #[cfg(test)]
 mod subsurface_tests;
