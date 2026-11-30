@@ -67,11 +67,28 @@ pub fn texture(name: &str, size: u32) -> String {
   format!("lucide:{name}@{size}")
 }
 
-/// `svg` with Lucide's `currentColor` strokes in white.
+/// `svg` with Lucide's `currentColor` strokes in white, upside down.
+///
+/// Gloomy's image shader (gloomy-core src/shaders/image.wgsl) puts a
+/// texture's last row at the top of the quad, so icons drawn as they are
+/// came out upside down; the drawing is turned over first to cancel that
+/// (docs/design/wcm.md, Decision 30).
 pub fn white_svg(svg: &[u8]) -> Vec<u8> {
-  String::from_utf8_lossy(svg)
-    .replace("currentColor", "#ffffff")
-    .into_bytes()
+  let text = String::from_utf8_lossy(svg).replace("currentColor", "#ffffff");
+  let opened = text
+    .find("<svg")
+    .and_then(|start| text[start..].find('>').map(|end| start + end + 1));
+  let closed = text.rfind("</svg>");
+  match (opened, closed) {
+    (Some(opened), Some(closed)) if opened <= closed => format!(
+      "{}<g transform=\"matrix(1 0 0 -1 0 24)\">{}</g>{}",
+      &text[..opened],
+      &text[opened..closed],
+      &text[closed..]
+    ),
+    _ => text,
+  }
+  .into_bytes()
 }
 
 /// Every icon at every size for `scale` device pixels a logical one,
@@ -123,6 +140,11 @@ mod tests {
       let white = String::from_utf8(white_svg(svg)).unwrap();
       assert!(!white.contains("currentColor"), "{name}");
       assert!(white.contains("#ffffff"), "{name}");
+      assert!(
+        white.contains("<g transform=\"matrix(1 0 0 -1 0 24)\">")
+          && white.trim_end().ends_with("</g></svg>"),
+        "{name} is turned over inside the svg element"
+      );
     }
     assert_eq!(texture("x", 16), "lucide:x@16");
   }
