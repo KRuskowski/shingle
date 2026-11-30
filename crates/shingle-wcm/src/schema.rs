@@ -30,6 +30,8 @@ pub enum Page {
   Commands,
   /// Window rules.
   Rules,
+  /// Wayfire's plugins, as switches.
+  Plugins,
   /// Keyboard layout, repeat, mouse, touchpad and cursor.
   Input,
   /// Idle timeouts and session restore.
@@ -48,7 +50,7 @@ pub enum Page {
 
 impl Page {
   /// Every page in sidebar order.
-  pub const ALL: [Self; 17] = [
+  pub const ALL: [Self; 18] = [
     Self::General,
     Self::Monitors,
     Self::Tiling,
@@ -59,6 +61,7 @@ impl Page {
     Self::Keys,
     Self::Commands,
     Self::Rules,
+    Self::Plugins,
     Self::Input,
     Self::Idle,
     Self::Lock,
@@ -81,6 +84,7 @@ impl Page {
       Self::Keys => "Keys",
       Self::Commands => "Commands",
       Self::Rules => "Window rules",
+      Self::Plugins => "Plugins",
       Self::Input => "Keyboard & mouse",
       Self::Idle => "Idle & session",
       Self::Lock => "Lock screen",
@@ -110,6 +114,10 @@ impl Page {
       }
       Self::Commands => "Keys that run commands, and what starts with you.",
       Self::Rules => "What happens to windows when they open or change.",
+      Self::Plugins => {
+        "Which of Wayfire's plugins are on. Off, a plugin's keys, effects \
+         and protocols are gone; its options stay in the file."
+      }
       Self::Input => "Keyboard layout, key repeat, mouse and touchpad.",
       Self::Idle => "Screen blanking, locking and session restore.",
       Self::Lock => "shingle-lock and its moving background.",
@@ -133,6 +141,7 @@ impl Page {
       Self::Keys => "keyboard",
       Self::Commands => "terminal",
       Self::Rules => "app-window",
+      Self::Plugins => "puzzle",
       Self::Input => "mouse",
       Self::Idle => "moon",
       Self::Lock => "lock",
@@ -156,6 +165,7 @@ impl Page {
       Self::Keys => "keys",
       Self::Commands => "commands",
       Self::Rules => "rules",
+      Self::Plugins => "plugins",
       Self::Input => "input",
       Self::Idle => "idle",
       Self::Lock => "lock",
@@ -2060,6 +2070,7 @@ pub const OWN_PAGES: &[(&str, Page)] = &[
   ("autostart", Page::Commands),
   ("window_rules", Page::Rules),
   ("outputs", Page::Monitors),
+  ("plugins", Page::Plugins),
 ];
 
 /// Options WCM deliberately has no row for, and why. A unit test fails
@@ -2069,11 +2080,6 @@ pub const HIDDEN: &[(&str, &str)] = &[
     "input_devices",
     "Per-device sections keyed by device name or udev property; the \
      Keyboard & mouse page sets what every device gets.",
-  ),
-  (
-    "plugins",
-    "Wayfire's plugin list; the switches of a page of its own are to \
-     come.",
   ),
   (
     "lock.options",

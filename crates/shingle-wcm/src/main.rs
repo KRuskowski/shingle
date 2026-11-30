@@ -16,6 +16,7 @@ mod icons;
 mod ipc;
 mod keys;
 mod monitors;
+mod plugins;
 mod schema;
 mod search;
 mod text_edit;

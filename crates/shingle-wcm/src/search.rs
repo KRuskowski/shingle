@@ -13,6 +13,8 @@ pub enum Target {
   Page(Page),
   /// A binding row of the Keys page, by its id.
   Binding(String),
+  /// Another row of a page, by its row id.
+  Row(Page, String),
 }
 
 /// One searchable thing.

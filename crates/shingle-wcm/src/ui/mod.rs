@@ -9,6 +9,7 @@ pub mod keys;
 pub mod kit;
 pub mod lists;
 pub mod monitors;
+pub mod plugins;
 pub mod settings;
 
 use gloomy_core::{Align, BoxStyle, Justify, Widget};
@@ -88,6 +89,7 @@ pub fn build(app: &App, width: f32, height: f32, m: &dyn Measure) -> Widget {
       Page::Keys => keys::page(&ctx),
       Page::Commands => lists::commands_page(&ctx),
       Page::Rules => lists::rules_page(&ctx),
+      Page::Plugins => plugins::page(&ctx),
       page => settings::page(&ctx, page),
     }
   };
@@ -295,7 +297,9 @@ fn status_line(ctx: &Ctx, width: f32) -> Widget {
 
 /// The keep-or-revert prompt and the command picker.
 fn overlay(ctx: &Ctx, width: f32, height: f32) -> Option<Widget> {
-  let card = if let Some(trial) = &ctx.app.monitors.trial {
+  let card = if let Some(confirm) = &ctx.app.confirm {
+    plugins::confirm_card(ctx, confirm)
+  } else if let Some(trial) = &ctx.app.monitors.trial {
     monitors::trial_card(ctx, trial)
   } else if ctx.app.picker.is_some() {
     lists::picker_card(ctx, height)

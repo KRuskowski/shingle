@@ -25,6 +25,7 @@ use crate::{
   ipc::Ipc,
   keys,
   monitors::{self, Fit, Monitor, Source, Trial},
+  plugins,
   schema::{self, Editor, Page},
   search::{self, Target},
   text_edit::{Edit, TextEdit},
@@ -188,6 +189,20 @@ pub struct Picker {
   pub selected: usize,
 }
 
+/// A question asked before a change that matters, such as turning off
+/// simple-tile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+  /// Its heading.
+  pub title: String,
+  /// What the change does.
+  pub text: String,
+  /// The label of the button that makes it.
+  pub button: String,
+  /// The target that button activates.
+  pub action: String,
+}
+
 /// Waiting for Shingle to reload a write.
 #[derive(Clone, Debug)]
 struct Awaiting {
@@ -240,6 +255,8 @@ pub struct App {
   pub modifiers: Vec<Modifier>,
   /// The command picker, when open.
   pub picker: Option<Picker>,
+  /// A question waiting for an answer.
+  pub confirm: Option<Confirm>,
   /// The desktop applications, read when the picker first opens.
   pub apps: Option<Vec<AppEntry>>,
   /// A row highlighted after a jump, and since when.
@@ -312,6 +329,7 @@ impl App {
       recording: None,
       modifiers: Vec::new(),
       picker: None,
+      confirm: None,
       apps: None,
       flash: None,
       scroll: 0.0,
@@ -348,7 +366,17 @@ impl App {
           key: format!("{} {}", keys::describe(&entry.binding), entry.id),
           help: String::from(entry.binding.clone()),
         });
-    self.index = search::index(bindings);
+    let plugins = plugins::GROUPS.iter().flat_map(|group| {
+      group.plugins.iter().map(move |plugin| search::Item {
+        target: Target::Row(Page::Plugins, format!("plugin.{}", plugin.name)),
+        page: Page::Plugins,
+        title: plugin.title.to_owned(),
+        path: format!("Plugins › {}", group.title),
+        key: plugin.name.to_owned(),
+        help: plugin.help.to_owned(),
+      })
+    });
+    self.index = search::index(bindings.chain(plugins));
   }
 
   /// Reads the outputs: from Shingle with their modes, from Wayfire's
@@ -613,6 +641,11 @@ impl App {
         self.scroll_to = Some(id.clone());
         self.flash = Some((id.clone(), Instant::now()));
       }
+      Target::Row(page, id) => {
+        self.show_page(*page);
+        self.scroll_to = Some(id.clone());
+        self.flash = Some((id.clone(), Instant::now()));
+      }
     }
   }
 
@@ -822,7 +855,55 @@ impl App {
       "keep" => self.keep_monitors(),
       "revert-monitors" => self.revert_monitors(),
       "reload-outputs" => self.load_outputs(),
+      "plugin" => self.toggle_plugin(argument, true),
+      "plugin-off" => self.toggle_plugin(argument, false),
+      "all-plugins" => {
+        self.set_value("plugins", Value::Null, "Turn every plugin on");
+      }
+      "confirm" => {
+        if let Some(confirm) = self.confirm.take() {
+          self.activate(&confirm.action);
+        }
+      }
+      "cancel" => self.confirm = None,
       _ => {}
+    }
+  }
+
+  /// Turns plugin `name` on or off, asking first before turning off one
+  /// with a warning when `ask`.
+  fn toggle_plugin(&mut self, name: &str, ask: bool) {
+    self.commit_focus();
+    let on = !self.config.plugin_enabled(name);
+    if !on
+      && ask
+      && let Some(plugin) = plugins::find(name)
+      && let Some(warning) = plugin.warning
+    {
+      self.confirm = Some(Confirm {
+        title: format!("Turn off {}?", plugin.title),
+        text: warning.to_owned(),
+        button: "Turn off".into(),
+        action: format!("plugin-off:{name}"),
+      });
+      self.emit(json!({"event": "confirm", "plugin": name}));
+      return;
+    }
+    let list = plugins::toggled(self.config.plugins.as_deref(), name, on);
+    let value = match list {
+      Some(list) => {
+        Value::Sequence(list.into_iter().map(Value::String).collect())
+      }
+      None => Value::Null,
+    };
+    let title = plugins::find(name).map_or(name, |plugin| plugin.title);
+    let label = if on {
+      format!("Turn on {title}")
+    } else {
+      format!("Turn off {title}")
+    };
+    if self.set_value("plugins", value, &label) {
+      self.emit(json!({"event": "plugin", "name": name, "on": on}));
     }
   }
 
@@ -1283,6 +1364,14 @@ impl App {
     let control = self.modifiers.contains(&Modifier::Control);
     if self.recording.is_some() {
       self.recording_key(input);
+      return;
+    }
+    if self.confirm.is_some() {
+      match input.named {
+        Named::Enter => self.activate("confirm"),
+        Named::Escape => self.confirm = None,
+        _ => {}
+      }
       return;
     }
     if self.monitors.trial.is_some() {

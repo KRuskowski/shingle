@@ -48,6 +48,15 @@ pub const ICONS: &[(&str, &[u8])] = &[
   lucide!("trash-2"),
   lucide!("chevron-right"),
   lucide!("chevron-down"),
+  lucide!("chevron-up"),
+  lucide!("puzzle"),
+  lucide!("scroll-text"),
+  lucide!("arrow-up"),
+  lucide!("arrow-down"),
+  lucide!("grip-vertical"),
+  lucide!("refresh-cw"),
+  lucide!("play"),
+  lucide!("circle"),
 ];
 
 /// The sizes, in logical pixels, icons are drawn at.

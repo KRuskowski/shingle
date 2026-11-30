@@ -65,6 +65,12 @@ fn on_disk(path: &Path) -> ShingleConfig {
   ShingleConfig::load(Some(path)).unwrap()
 }
 
+/// Scrolls row `row` into view and clicks `action` on it.
+fn click_in(app: &mut App, row: &str, action: &str) {
+  app.scroll_to = Some(row.to_owned());
+  click(app, action);
+}
+
 /// Clicks the target `action` where the layout put it.
 fn click(app: &mut App, action: &str) {
   lay_out(app, 1100.0, 780.0);
@@ -330,6 +336,42 @@ fn a_bad_window_rule_stays_in_its_field() {
   app.key(&key(Named::Enter, None));
   assert!(app.errors.contains_key("window_rules.0"));
   assert_eq!(on_disk(&path).window_rules.len(), 1, "the example stays");
+}
+
+#[test]
+fn plugin_switches_write_the_list_and_simple_tile_asks_first() {
+  let (mut app, path) = app();
+  app.show_page(Page::Plugins);
+  click_in(&mut app, "plugin.expo", "plugin:expo");
+  let list = on_disk_text(&path);
+  assert!(list.contains("plugins:"), "{list}");
+  assert!(!on_disk(&path).plugin_enabled("expo"));
+  assert!(on_disk(&path).plugin_enabled("scale"));
+  click_in(&mut app, "plugin.simple-tile", "plugin:simple-tile");
+  assert!(app.confirm.is_some());
+  assert!(on_disk(&path).plugin_enabled("simple-tile"), "not yet");
+  click(&mut app, "cancel");
+  assert!(app.confirm.is_none());
+  assert!(on_disk(&path).plugin_enabled("simple-tile"));
+  click_in(&mut app, "plugin.simple-tile", "plugin:simple-tile");
+  app.key(&key(Named::Enter, None));
+  assert!(!on_disk(&path).plugin_enabled("simple-tile"));
+  click_in(&mut app, "plugin.expo", "plugin:expo");
+  assert!(on_disk(&path).plugin_enabled("expo"));
+  app.scroll = 0.0;
+  click(&mut app, "all-plugins");
+  assert_eq!(on_disk(&path).plugins, None);
+  // Search finds a plugin's row.
+  app.search = TextEdit::new("viewport swipe");
+  let target = app.results().first().map(|item| item.target.clone());
+  assert_eq!(
+    target,
+    Some(Target::Row(Page::Plugins, "plugin.vswipe".into()))
+  );
+}
+
+fn on_disk_text(path: &Path) -> String {
+  std::fs::read_to_string(path).unwrap()
 }
 
 #[test]

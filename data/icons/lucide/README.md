@@ -63,3 +63,11 @@ To add one, copy `icons/NAME.svg` from the same `lucide-static` version and list
 - `chevron-down`
 - `circle-check`
 - `crosshair`
+- `chevron-up`
+- `puzzle`
+- `scroll-text`
+- `arrow-up`
+- `arrow-down`
+- `grip-vertical`
+- `refresh-cw`
+- `play`
