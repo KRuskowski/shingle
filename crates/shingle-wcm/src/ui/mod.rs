@@ -11,6 +11,7 @@ pub mod kit;
 pub mod lists;
 pub mod monitors;
 pub mod plugins;
+pub mod rules;
 pub mod settings;
 
 use gloomy_core::{Align, BoxStyle, Justify, Widget};
@@ -89,7 +90,7 @@ pub fn build(app: &App, width: f32, height: f32, m: &dyn Measure) -> Widget {
       Page::Monitors => monitors::page(&ctx),
       Page::Keys => keys::page(&ctx),
       Page::Commands => lists::commands_page(&ctx),
-      Page::Rules => lists::rules_page(&ctx),
+      Page::Rules => rules::page(&ctx),
       Page::Plugins => plugins::page(&ctx),
       page => settings::page(&ctx, page),
     }

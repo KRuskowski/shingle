@@ -329,14 +329,146 @@ fn commands_are_added_picked_and_removed() {
 }
 
 #[test]
-fn a_bad_window_rule_stays_in_its_field() {
+fn the_rule_editor_writes_each_field_and_refuses_what_shingle_refuses() {
   let (mut app, path) = app();
   app.show_page(Page::Rules);
   click(&mut app, "add-rule");
-  app.key(&key(Named::Other, Some("x")));
+  let text = on_disk_text(&path);
+  assert!(
+    text.contains("- rule: on created"),
+    "a new rule starts off: {text}"
+  );
+  assert!(!on_disk(&path).window_rules[0].enabled());
+  // A condition, typed.
+  click(&mut app, "rule-add-cond:0");
+  assert_eq!(app.focus.as_deref(), Some("field:rule:0.c.0"));
+  typed(&mut app, "foot");
   app.key(&key(Named::Enter, None));
-  assert!(app.errors.contains_key("window_rules.0"));
-  assert_eq!(on_disk(&path).window_rules.len(), 1, "the example stays");
+  assert_eq!(
+    on_disk(&path).window_rules[0].text(),
+    "on created if app_id is \"foot\" then maximize"
+  );
+  click(&mut app, "rule-op:0.0=contains");
+  click(&mut app, "select:rule:0.c.0.field");
+  click(&mut app, "rule-field:0.0=title");
+  assert_eq!(
+    on_disk(&path).window_rules[0].matcher_text(),
+    "title contains \"foot\""
+  );
+  // The action, with arguments; one outside the grid stays in its field.
+  click(&mut app, "select:rule:0.action");
+  click(&mut app, "rule-action:0=workspace");
+  assert_eq!(
+    on_disk(&path).window_rules[0].action_text(),
+    "assign_workspace 0 0"
+  );
+  app.focus_field("rule:0.arg.0");
+  app.edit = TextEdit::new("99");
+  app.key(&key(Named::Enter, None));
+  assert!(app.errors.contains_key("rule:0.arg.0"), "{:?}", app.errors);
+  assert_eq!(app.shown_text("rule:0.arg.0"), "99");
+  assert_eq!(
+    on_disk(&path).window_rules[0].action_text(),
+    "assign_workspace 0 0",
+    "never written"
+  );
+  app.focus_field("rule:0.arg.0");
+  app.key(&key(Named::Escape, None));
+  // On, and then the event.
+  click(&mut app, "rule-toggle:0");
+  assert!(on_disk(&path).window_rules[0].enabled());
+  assert!(!on_disk_text(&path).contains("- rule: "));
+  click(&mut app, "select:rule:0.event");
+  click(&mut app, "rule-event:0=fullscreened");
+  assert_eq!(
+    on_disk(&path).window_rules[0].event(),
+    shingle_config::RuleEvent::Fullscreened
+  );
+  // As text and back.
+  click(&mut app, "rule-as-text:0");
+  app.focus_field("rule:0.matcher");
+  app.edit = TextEdit::new("!(app_id is a)");
+  app.key(&key(Named::Enter, None));
+  assert_eq!(
+    on_disk(&path).window_rules[0].matcher_text(),
+    "!(app_id is a)"
+  );
+  app.focus_field("rule:0.matcher");
+  app.edit = TextEdit::new("app_id is");
+  app.key(&key(Named::Enter, None));
+  assert!(app.errors.contains_key("rule:0.matcher"));
+  app.key(&key(Named::Escape, None));
+  app.cancel_focus();
+  // Undo goes back a field at a time.
+  click(&mut app, "undo");
+  assert_eq!(
+    on_disk(&path).window_rules[0].matcher_text(),
+    "title contains \"foot\""
+  );
+}
+
+#[test]
+fn rules_move_by_arrows_and_drag_and_match_open_windows() {
+  let config = ShingleConfig {
+    window_rules: ["a", "b", "c"]
+      .iter()
+      .map(|id| {
+        shingle_config::WindowRule::try_from(format!(
+          "on created if app_id is \"{id}\" then maximize"
+        ))
+        .unwrap()
+      })
+      .collect(),
+    ..ShingleConfig::default()
+  };
+  let (mut app, path) = app_with(config);
+  app.show_page(Page::Rules);
+  let order = |path: &Path| {
+    on_disk(path)
+      .window_rules
+      .iter()
+      .map(|rule| rule.matcher_text().to_owned())
+      .collect::<Vec<_>>()
+  };
+  click(&mut app, "rule-down:0");
+  assert_eq!(
+    order(&path),
+    ["app_id is \"b\"", "app_id is \"a\"", "app_id is \"c\""]
+  );
+  click(&mut app, "rule-up:1");
+  assert_eq!(order(&path)[0], "app_id is \"a\"");
+  // Drag the first below the last by its grip.
+  lay_out(&mut app, 1100.0, 780.0);
+  let grip = app.layout.find("rule-grip:0").unwrap().visible;
+  let (x, y) = (grip.x + 4.0, grip.y + 4.0);
+  app.pointer_moved(x, y);
+  app.pointer_pressed(x, y);
+  assert!(matches!(app.drag, Some(Drag::Rule { index: 0, .. })));
+  let viewport = app.layout.viewport;
+  let bottom = viewport.y + viewport.height - 2.0;
+  app.scroll = app.layout.max_scroll();
+  lay_out(&mut app, 1100.0, 780.0);
+  app.pointer_moved(x, bottom);
+  lay_out(&mut app, 1100.0, 780.0);
+  app.pointer_released(x, bottom);
+  assert_eq!(order(&path)[2], "app_id is \"a\"", "{:?}", order(&path));
+  // The open windows, as IPC would give them.
+  app.views = Some(rules::OpenView::list(&json!([
+    {"id": 7, "app-id": "b", "title": "B one"},
+    {"id": 8, "app-id": "zed", "title": "Zed"},
+  ])));
+  let first = app.rule_matches(0).unwrap();
+  assert_eq!(first.len(), 1);
+  assert_eq!(first[0].id, 7);
+  assert!(app.rule_matches(1).unwrap().is_empty());
+  click_in(&mut app, "view.8", "rule-from:8");
+  let added = &on_disk(&path).window_rules[3];
+  assert_eq!(added.matcher_text(), "app_id is \"zed\"");
+  assert!(!added.enabled());
+  assert_eq!(app.rule_matches(3).unwrap()[0].id, 8);
+  assert!(app.status_text().contains("Added a rule for zed"));
+  click_in(&mut app, "rule.3", "rule-remove:3");
+  assert_eq!(on_disk(&path).window_rules.len(), 3);
 }
 
 #[test]

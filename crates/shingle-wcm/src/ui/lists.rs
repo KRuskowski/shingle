@@ -1,5 +1,5 @@
-//! The list pages: command bindings with the application picker,
-//! autostart, and window rules.
+//! The list pages: command bindings with the application picker and
+//! autostart.
 
 use gloomy_core::{Align, BoxStyle, Widget};
 
@@ -183,41 +183,6 @@ fn add_row(ctx: &Ctx, action: &str, text: &str) -> Widget {
     .child(button(ctx, action, Some("plus"), text, false, true))
     .child(fill())
     .build()
-}
-
-/// The Window rules page.
-pub fn rules_page(ctx: &Ctx) -> Widget {
-  let mut parts = vec![page_title(ctx, Page::Rules)];
-  parts.push(paragraph(
-    ctx.m,
-    "on EVENT if MATCHER then ACTION. Events: created, maximized, \
-     unmaximized, minimized, fullscreened. For example: on created if \
-     app_id is \"pavucontrol\" then set alpha 0.9",
-    theme::SMALL + 0.5,
-    theme::dim(),
-    ctx.column,
-  ));
-  parts.push(Boxed::row().width(ctx.column).height(8.0).build());
-  let rows = ctx
-    .app
-    .config
-    .window_rules
-    .iter()
-    .enumerate()
-    .map(|(index, _)| {
-      item_row(
-        ctx,
-        &format!("window_rules.{index}"),
-        &format!("remove-rule:{index}"),
-        "on created if app_id is \"foot\" then maximize",
-      )
-    })
-    .collect::<Vec<_>>();
-  if !rows.is_empty() {
-    parts.push(card(ctx, rows));
-  }
-  parts.push(add_row(ctx, "add-rule", "Add a rule"));
-  stack(ctx, parts)
 }
 
 /// The application picker over the page.

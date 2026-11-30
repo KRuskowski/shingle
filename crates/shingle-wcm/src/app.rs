@@ -26,6 +26,7 @@ use crate::{
   keys,
   monitors::{self, Fit, Monitor, Source, Trial},
   plugins,
+  rules::{self, ActionKind, Matcher, OpenView, RuleForm},
   schema::{self, Editor, Page},
   search::{self, Target},
   text_edit::{Edit, TextEdit},
@@ -134,6 +135,13 @@ pub enum Drag {
     editor: Editor,
     /// The track in window coordinates.
     track: Area,
+  },
+  /// A window rule by its grip.
+  Rule {
+    /// Which.
+    index: usize,
+    /// The pointer's height in the window.
+    y: f32,
   },
   /// An output on the Monitors canvas.
   Monitor {
@@ -260,6 +268,11 @@ pub struct App {
   pub confirm: Option<Confirm>,
   /// The easing preview running, if any.
   pub preview: Option<Preview>,
+  /// The open windows, for the rules they match; `None` until read or
+  /// without IPC.
+  pub views: Option<Vec<OpenView>>,
+  /// When the open windows were read.
+  views_read: Option<Instant>,
   /// The desktop applications, read when the picker first opens.
   pub apps: Option<Vec<AppEntry>>,
   /// A row highlighted after a jump, and since when.
@@ -279,6 +292,9 @@ pub struct App {
   recorder_restore: Option<String>,
   last_status: String,
 }
+
+/// How often the open windows are read again on the Rules page.
+const VIEWS_EVERY: Duration = Duration::from_secs(2);
 
 /// The editor of `key`: the schema's, or what list items need.
 pub fn editor_for(key: &str) -> Editor {
@@ -334,6 +350,8 @@ impl App {
       picker: None,
       confirm: None,
       preview: None,
+      views: None,
+      views_read: None,
       apps: None,
       flash: None,
       scroll: 0.0,
@@ -520,6 +538,9 @@ impl App {
   /// Sets setting `key` from typed `text`; on refusal the text and the
   /// reason stay with the field. Returns whether it was taken.
   pub fn set_text(&mut self, key: &str, text: &str) -> bool {
+    if let Some(field) = key.strip_prefix("rule:") {
+      return self.set_rule_text(key, field, text);
+    }
     match value::set_text(&self.config, key, editor_for(key), text) {
       Ok(new) => {
         self.errors.remove(key);
@@ -556,6 +577,9 @@ impl App {
   pub fn shown_text(&self, key: &str) -> String {
     if let Some(pending) = self.pending.get(key) {
       return pending.clone();
+    }
+    if let Some(field) = key.strip_prefix("rule:") {
+      return self.rule_text(field).unwrap_or_default();
     }
     let current = value::read(&self.config, key).unwrap_or(Value::Null);
     value::text(&current, editor_for(key))
@@ -616,6 +640,9 @@ impl App {
     self.expanded = None;
     if page == Page::Monitors && self.monitors.trial.is_none() {
       self.load_outputs();
+    }
+    if page == Page::Rules {
+      self.load_views(Instant::now());
     }
     self.emit(json!({"event": "page", "page": page.name()}));
   }
@@ -821,12 +848,24 @@ impl App {
       "remove-autostart" => {
         self.remove_item("autostart", argument, "Remove autostart command")
       }
-      "add-rule" => self.push_item(
-        "window_rules",
-        Value::String(
-          "on created if app_id is \"example\" then maximize".into(),
-        ),
-      ),
+      "add-rule" => {
+        let mut form = rules::rule_for(&OpenView::default());
+        form.matcher = Matcher::Simple(Default::default());
+        self.add_rule(form, "Added a rule");
+      }
+      "rule-from" => {
+        let view = self
+          .views
+          .iter()
+          .flatten()
+          .find(|view| argument.parse::<u64>().is_ok_and(|id| id == view.id));
+        if let Some(view) = view.cloned() {
+          let note = format!("Added a rule for {}", view.name());
+          self.add_rule(rules::rule_for(&view), &note);
+        }
+      }
+      "refresh-views" => self.load_views(Instant::now()),
+      verb if verb.starts_with("rule-") => self.rule_action(verb, argument),
       "remove-rule" => {
         self.remove_item("window_rules", argument, "Remove rule")
       }
@@ -946,6 +985,313 @@ impl App {
     }
   }
 
+  /// Reads the open windows from Shingle, if it can be asked.
+  pub fn load_views(&mut self, now: Instant) {
+    self.views_read = Some(now);
+    let Some(ipc) = &self.ipc else {
+      return;
+    };
+    let views = ipc
+      .call("window-rules/list-views", json!(null))
+      .ok()
+      .map(|reply| OpenView::list(&reply));
+    if views != self.views {
+      let names = views
+        .iter()
+        .flatten()
+        .map(OpenView::name)
+        .collect::<Vec<_>>();
+      self.emit(json!({"event": "views", "names": names}));
+      self.views = views;
+    }
+  }
+
+  /// The open windows rule `index` matches, ignoring its event and
+  /// whether it is on; `None` when the windows are not known.
+  pub fn rule_matches(&self, index: usize) -> Option<Vec<&OpenView>> {
+    let rule = self.config.window_rules.get(index)?;
+    let views = self.views.as_ref()?;
+    Some(
+      views
+        .iter()
+        .filter(|view| rule.matches_view(&view.properties()))
+        .collect(),
+    )
+  }
+
+  /// The form of rule `index`.
+  pub fn rule_form(&self, index: usize) -> Option<RuleForm> {
+    self.config.window_rules.get(index).map(RuleForm::of)
+  }
+
+  /// The text field `field` of a rule shows: `I.c.N` a condition's
+  /// value, `I.matcher` a matcher as text, `I.arg.K` an argument.
+  fn rule_text(&self, field: &str) -> Option<String> {
+    let mut parts = field.split('.');
+    let form = self.rule_form(parts.next()?.parse().ok()?)?;
+    match (parts.next()?, parts.next()) {
+      ("c", Some(n)) => match &form.matcher {
+        Matcher::Simple(simple) => simple
+          .conditions
+          .get(n.parse::<usize>().ok()?)
+          .map(|condition| condition.value.clone()),
+        Matcher::Custom(_) => None,
+      },
+      ("matcher", None) => match form.matcher {
+        Matcher::Custom(text) => Some(text),
+        Matcher::Simple(simple) => Some(simple.text()),
+      },
+      ("arg", Some(k)) => form.arguments.get(k.parse::<usize>().ok()?).cloned(),
+      _ => None,
+    }
+  }
+
+  /// Sets the rule text field `key` (`rule:FIELD`) from `text`.
+  fn set_rule_text(&mut self, key: &str, field: &str, text: &str) -> bool {
+    let mut parts = field.split('.');
+    let index = parts.next().and_then(|index| index.parse::<usize>().ok());
+    let Some((index, mut form)) =
+      index.and_then(|index| Some((index, self.rule_form(index)?)))
+    else {
+      return false;
+    };
+    let text = text.trim().to_owned();
+    match (parts.next(), parts.next().map(str::parse::<usize>)) {
+      (Some("c"), Some(Ok(n))) => {
+        if let Matcher::Simple(simple) = &mut form.matcher
+          && let Some(condition) = simple.conditions.get_mut(n)
+        {
+          condition.value = text.clone();
+        }
+      }
+      (Some("matcher"), None) => form.matcher = Matcher::Custom(text.clone()),
+      (Some("arg"), Some(Ok(k))) => {
+        if let Some(argument) = form.arguments.get_mut(k) {
+          *argument = text.clone();
+        }
+      }
+      _ => return false,
+    }
+    let written = self.write_rule(index, &form, "Window rule", key);
+    if !written {
+      self.pending.insert(key.to_owned(), text);
+    } else {
+      self.pending.remove(key);
+    }
+    written
+  }
+
+  /// Writes rule `index` as `form`; a refusal is kept under `key`.
+  fn write_rule(
+    &mut self,
+    index: usize,
+    form: &RuleForm,
+    label: &str,
+    key: &str,
+  ) -> bool {
+    match value::set(
+      &self.config,
+      &format!("window_rules.{index}"),
+      form.yaml(),
+    ) {
+      Ok(new) => {
+        self.errors.remove(key);
+        self.apply(new, label, None);
+        true
+      }
+      Err(error) => {
+        self.emit(json!({"event": "invalid", "key": key, "error": error}));
+        self.errors.insert(key.to_owned(), error);
+        false
+      }
+    }
+  }
+
+  /// Appends `form` as a new rule and says so with `note`.
+  fn add_rule(&mut self, form: RuleForm, note: &str) {
+    self.commit_focus();
+    let index = self.config.window_rules.len();
+    if self.write_rule(index, &form, "Add rule", &format!("rule:{index}")) {
+      self.scroll_to = Some(format!("rule.{index}"));
+      self.flash = Some((format!("rule.{index}"), Instant::now()));
+      self.note_after_save(format!(
+        "{note}, turned off: choose what it does, then turn it on"
+      ));
+      self.emit(json!({"event": "rule-added", "index": index,
+                       "text": form.text()}));
+    }
+  }
+
+  /// What a rule control does: `verb` such as `rule-event` with its
+  /// `argument`, `I` or `I=VALUE` or `I.N=VALUE`.
+  fn rule_action(&mut self, verb: &str, argument: &str) {
+    self.commit_focus();
+    self.expanded = None;
+    let (target, chosen) = argument.split_once('=').unwrap_or((argument, ""));
+    let mut parts = target.split('.');
+    let Some(index) = parts.next().and_then(|index| index.parse().ok()) else {
+      return;
+    };
+    let item = parts.next().and_then(|n| n.parse::<usize>().ok());
+    match verb {
+      "rule-up" => {
+        if index > 0 {
+          self.move_rule(index, index - 1);
+        }
+        return;
+      }
+      "rule-down" => {
+        self.move_rule(index, index + 1);
+        return;
+      }
+      "rule-remove" => {
+        self.remove_item("window_rules", &index.to_string(), "Remove rule");
+        return;
+      }
+      _ => {}
+    }
+    let Some(mut form) = self.rule_form(index) else {
+      return;
+    };
+    let output = self
+      .monitors
+      .live
+      .first()
+      .map_or_else(|| "DP-1".to_owned(), |monitor| monitor.name.clone());
+    let mut focus = None;
+    let label = match verb {
+      "rule-toggle" => {
+        form.enabled = !form.enabled;
+        if form.enabled {
+          "Turn on rule"
+        } else {
+          "Turn off rule"
+        }
+      }
+      "rule-event" => {
+        if let Some(event) = shingle_config::RuleEvent::named(chosen) {
+          form.event = event;
+        }
+        "Rule event"
+      }
+      "rule-action" => {
+        if let Some(kind) = ActionKind::named(chosen) {
+          form = form.with_action(kind, &output);
+        }
+        "Rule action"
+      }
+      "rule-slot" => {
+        form.arguments = vec![chosen.to_owned()];
+        "Rule action"
+      }
+      "rule-as-text" => {
+        if let Matcher::Simple(simple) = &form.matcher {
+          form.matcher = Matcher::Custom(simple.text());
+        }
+        "Rule matcher"
+      }
+      "rule-as-list" => {
+        form.matcher = Matcher::Simple(Default::default());
+        "Rule matcher"
+      }
+      _ => {
+        let Matcher::Simple(simple) = &mut form.matcher else {
+          return;
+        };
+        match (verb, item) {
+          ("rule-join", _) => simple.any = chosen == "any",
+          ("rule-add-cond", _) => {
+            simple.conditions.push(shingle_config::Condition {
+              field: shingle_config::MatchField::AppId,
+              contains: false,
+              value: String::new(),
+            });
+            focus =
+              Some(format!("rule:{index}.c.{}", simple.conditions.len() - 1));
+          }
+          ("rule-remove-cond", Some(n)) if n < simple.conditions.len() => {
+            simple.conditions.remove(n);
+            self.errors.retain(|key, _| !key.starts_with("rule:"));
+            self.pending.retain(|key, _| !key.starts_with("rule:"));
+          }
+          ("rule-field", Some(n)) => {
+            if let (Some(condition), Some(field)) =
+              (simple.conditions.get_mut(n), rules::field_named(chosen))
+            {
+              if field == shingle_config::MatchField::Type
+                && condition.field != field
+              {
+                condition.value = "toplevel".into();
+              }
+              condition.field = field;
+            }
+          }
+          ("rule-op", Some(n)) => {
+            if let Some(condition) = simple.conditions.get_mut(n) {
+              condition.contains = chosen == "contains";
+            }
+          }
+          ("rule-type", Some(n)) => {
+            if let Some(condition) = simple.conditions.get_mut(n) {
+              condition.value = chosen.to_owned();
+            }
+          }
+          _ => return,
+        }
+        "Rule matcher"
+      }
+    };
+    if self.write_rule(index, &form, label, &format!("rule:{index}")) {
+      self.emit(json!({"event": "rule", "index": index,
+                       "text": form.text(), "enabled": form.enabled}));
+      if let Some(key) = focus {
+        self.focus_field(&key);
+      }
+    }
+  }
+
+  /// The place a rule dragged to height `y` of the window drops into.
+  pub fn rule_drop(&self, y: f32) -> usize {
+    let content = y - self.layout.viewport.y + self.scroll;
+    self
+      .layout
+      .rows
+      .iter()
+      .filter(|(row, _)| {
+        row
+          .strip_prefix("rule.")
+          .is_some_and(|index| index.parse::<usize>().is_ok())
+      })
+      .filter(|(_, area)| area.y + area.height / 2.0 < content)
+      .count()
+  }
+
+  /// Moves rule `from` to place `to` among the rest; the order is the
+  /// order Shingle applies them in.
+  pub fn move_rule(&mut self, from: usize, to: usize) {
+    let count = self.config.window_rules.len();
+    let to = to.min(count.saturating_sub(1));
+    if from >= count || from == to {
+      return;
+    }
+    self.cancel_focus();
+    let mut tree = value::tree(&self.config);
+    if let Some(Value::Sequence(items)) = top_level(&mut tree, "window_rules") {
+      let item = items.remove(from);
+      items.insert(to, item);
+    }
+    match value::from_tree(tree, &self.config) {
+      Ok(new) => {
+        self.errors.retain(|key, _| !key.starts_with("rule:"));
+        self.pending.retain(|key, _| !key.starts_with("rule:"));
+        self.apply(new, "Move rule", None);
+        self.flash = Some((format!("rule.{to}"), Instant::now()));
+        self.emit(json!({"event": "rule-moved", "from": from, "to": to}));
+      }
+      Err(error) => self.status = Status::Error(error),
+    }
+  }
+
   fn push_item(&mut self, list: &str, item: Value) {
     self.commit_focus();
     let mut tree = value::tree(&self.config);
@@ -980,7 +1326,11 @@ impl App {
     }
     match value::from_tree(tree, &self.config) {
       Ok(new) => {
-        let prefix = format!("{list}.");
+        // Rule fields are named by the rule's place, which moves.
+        let prefix = match list {
+          "window_rules" => "rule:".to_owned(),
+          _ => format!("{list}."),
+        };
         self.errors.retain(|key, _| !key.starts_with(&prefix));
         self.pending.retain(|key, _| !key.starts_with(&prefix));
         self.apply(new, label, None);
@@ -1215,6 +1565,13 @@ impl App {
     {
       self.preview = None;
     }
+    if self.page == Page::Rules
+      && self
+        .views_read
+        .is_some_and(|read| now.duration_since(read) >= VIEWS_EVERY)
+    {
+      self.load_views(now);
+    }
     let text = self.status_text();
     if text != self.last_status {
       self.emit(json!({"event": "status", "text": text}));
@@ -1280,6 +1637,9 @@ impl App {
     match self.drag.clone() {
       Some(Drag::Slider { key, editor, track }) => {
         self.slide(&key, editor, &track, x);
+      }
+      Some(Drag::Rule { index, .. }) => {
+        self.drag = Some(Drag::Rule { index, y });
       }
       Some(Drag::Monitor {
         index,
@@ -1354,6 +1714,11 @@ impl App {
         track: hit.area,
       });
       self.slide(&key, editor, &hit.area, x);
+    } else if let Some(index) = hit.action.strip_prefix("rule-grip:")
+      && let Ok(index) = index.parse::<usize>()
+    {
+      self.commit_focus();
+      self.drag = Some(Drag::Rule { index, y });
     } else if let Some(index) = hit.action.strip_prefix("monitor:")
       && let Ok(index) = index.parse::<usize>()
     {
@@ -1383,9 +1748,16 @@ impl App {
   pub fn pointer_released(&mut self, x: f32, y: f32) {
     let pressed = self.pressed.take();
     if let Some(drag) = self.drag.take() {
-      if matches!(drag, Drag::Slider { .. }) {
-        self.history.seal();
-        self.save();
+      match drag {
+        Drag::Slider { .. } => {
+          self.history.seal();
+          self.save();
+        }
+        Drag::Rule { index, .. } => {
+          let to = self.rule_drop(y);
+          self.move_rule(index, to);
+        }
+        Drag::Monitor { .. } => {}
       }
       return;
     }
