@@ -198,6 +198,15 @@ pub struct Picker {
   pub selected: usize,
 }
 
+/// One of Shingle's recent messages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogLine {
+  /// When, in seconds since the Unix epoch.
+  pub time: f64,
+  /// What it said.
+  pub text: String,
+}
+
 /// A question asked before a change that matters, such as turning off
 /// simple-tile.
 #[derive(Clone, Debug, PartialEq)]
@@ -276,6 +285,15 @@ pub struct App {
   pub views: Option<Vec<OpenView>>,
   /// When the open windows were read.
   views_read: Option<Instant>,
+  /// What Shingle last said of its config file, for the Status & log
+  /// page.
+  pub shingle_status: Option<crate::ipc::ConfigStatus>,
+  /// Shingle's recent messages; `None` until read or without IPC.
+  pub log: Option<Vec<LogLine>>,
+  /// The log shows errors and warnings alone.
+  pub log_problems_only: bool,
+  /// When the log was read.
+  pub log_read: Option<Instant>,
   /// The desktop applications, read when the picker first opens.
   pub apps: Option<Vec<AppEntry>>,
   /// A row highlighted after a jump, and since when.
@@ -359,6 +377,10 @@ impl App {
       preview: None,
       views: None,
       views_read: None,
+      shingle_status: None,
+      log: None,
+      log_problems_only: true,
+      log_read: None,
       apps: None,
       flash: None,
       scroll: 0.0,
@@ -652,6 +674,9 @@ impl App {
     if page == Page::Rules {
       self.load_views(Instant::now());
     }
+    if page == Page::Log {
+      self.load_log(Instant::now());
+    }
     self.emit(json!({"event": "page", "page": page.name()}));
   }
 
@@ -920,6 +945,10 @@ impl App {
         }
       }
       "refresh-views" => self.load_views(Instant::now()),
+      "refresh-log" => self.load_log(Instant::now()),
+      "log-filter" => {
+        self.log_problems_only = argument.ends_with("=problems");
+      }
       verb if verb.starts_with("rule-") => self.rule_action(verb, argument),
       "remove-rule" => {
         self.remove_item("window_rules", argument, "Remove rule")
@@ -1058,6 +1087,38 @@ impl App {
         .collect::<Vec<_>>();
       self.emit(json!({"event": "views", "names": names}));
       self.views = views;
+    }
+  }
+
+  /// Reads Shingle's config status and recent messages, if it can be
+  /// asked.
+  pub fn load_log(&mut self, now: Instant) {
+    self.log_read = Some(now);
+    let Some(ipc) = &self.ipc else {
+      return;
+    };
+    self.shingle_status = ipc.config_status().ok();
+    let log = ipc.call("shingle/log", json!(null)).ok().map(|reply| {
+      reply
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| {
+          Some(LogLine {
+            time: message.get("time")?.as_f64()?,
+            text: message.get("text")?.as_str()?.to_owned(),
+          })
+        })
+        .collect::<Vec<_>>()
+    });
+    if log != self.log {
+      let problems = log
+        .iter()
+        .flatten()
+        .filter(|line| crate::ui::log::is_problem(&line.text));
+      self.emit(json!({"event": "log", "problems": problems.count()}));
+      self.log = log;
     }
   }
 
@@ -1626,6 +1687,13 @@ impl App {
         .is_some_and(|read| now.duration_since(read) >= VIEWS_EVERY)
     {
       self.load_views(now);
+    }
+    if self.page == Page::Log
+      && self
+        .log_read
+        .is_some_and(|read| now.duration_since(read) >= VIEWS_EVERY)
+    {
+      self.load_log(now);
     }
     let text = self.status_text();
     if text != self.last_status {

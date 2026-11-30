@@ -7,6 +7,7 @@ use std::{
 };
 
 use gloomy_core::compute_layout;
+use serde_json::json;
 use shingle_config::{ConfigFormat, ShingleConfig};
 
 use super::*;
@@ -218,6 +219,79 @@ fn the_keyboard_moves_through_the_sidebar_and_the_rows() {
   assert!(matches!(widget, gloomy_core::Widget::Container { .. }));
   app.key(&key(Named::Escape, None));
   assert_eq!(app.nav, None);
+}
+
+/// A stand-in for Shingle's IPC that answers `replies` by method and
+/// every other method with an error, for as long as the test runs.
+fn fake_shingle(replies: Vec<(&'static str, serde_json::Value)>) -> Ipc {
+  use std::{
+    io::{Read, Write},
+    os::unix::net::UnixListener,
+  };
+  let directory = crate::test_directory("fake-ipc");
+  let path = directory.join("ipc");
+  let listener = UnixListener::bind(&path).unwrap();
+  std::thread::spawn(move || {
+    for stream in listener.incoming() {
+      let Ok(mut stream) = stream else {
+        return;
+      };
+      let mut length = [0; 4];
+      if stream.read_exact(&mut length).is_err() {
+        continue;
+      }
+      let mut body = vec![0; u32::from_le_bytes(length) as usize];
+      if stream.read_exact(&mut body).is_err() {
+        continue;
+      }
+      let request: serde_json::Value =
+        serde_json::from_slice(&body).unwrap_or_default();
+      let method = request["method"].as_str().unwrap_or_default();
+      let reply = replies
+        .iter()
+        .find(|(name, _)| *name == method)
+        .map_or_else(|| json!({"error": "No such method"}), |(_, r)| r.clone());
+      let _ = stream.write_all(&crate::ipc::frame(&reply));
+    }
+  });
+  Ipc { path }
+}
+
+#[test]
+fn the_log_page_shows_the_reload_status_and_the_problems() {
+  let (_, path) = app();
+  let ipc = fake_shingle(vec![
+    (
+      "shingle/config-status",
+      json!({"path": path.display().to_string(), "generation": 4,
+             "loaded": false, "last-error": "tiling: bad gap",
+             "warnings": ["line 2: odd"]}),
+    ),
+    (
+      "shingle/log",
+      json!({"messages": [
+        {"time": 1.0e9, "text": "shingle: output DP-1 placed"},
+        {"time": 1.0e9, "text": "shingle: config reload failed: bad gap"},
+      ]}),
+    ),
+  ]);
+  let (document, config) = Document::open(&path, &path).unwrap();
+  let mut app = App::new(document, config, Some(ipc));
+  app.show_page(Page::Log);
+  let status = app.shingle_status.clone().unwrap();
+  assert_eq!(status.generation, 4);
+  assert_eq!(status.error.as_deref(), Some("tiling: bad gap"));
+  assert_eq!(status.warnings, ["line 2: odd"]);
+  assert_eq!(app.log.as_ref().map(Vec::len), Some(2));
+  lay_out(&mut app, 1100.0, 780.0);
+  click(&mut app, "log-filter:messages=all");
+  assert!(!app.log_problems_only);
+  click(&mut app, "log-filter:messages=problems");
+  assert!(app.log_problems_only);
+  // Read again every 2 s on the page.
+  let read = app.log_read.unwrap();
+  app.tick(read + Duration::from_secs(3));
+  assert!(app.log_read.unwrap() > read);
 }
 
 #[test]

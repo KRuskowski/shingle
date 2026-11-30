@@ -46,11 +46,13 @@ pub enum Page {
   Power,
   /// shingle-clock.
   Clock,
+  /// Shingle's config reload status and recent messages.
+  Log,
 }
 
 impl Page {
   /// Every page in sidebar order.
-  pub const ALL: [Self; 18] = [
+  pub const ALL: [Self; 19] = [
     Self::General,
     Self::Monitors,
     Self::Tiling,
@@ -69,6 +71,7 @@ impl Page {
     Self::Screenshots,
     Self::Power,
     Self::Clock,
+    Self::Log,
   ];
 
   /// The sidebar's name of the page.
@@ -92,6 +95,7 @@ impl Page {
       Self::Screenshots => "Screenshots",
       Self::Power => "Power menu",
       Self::Clock => "Clock",
+      Self::Log => "Status & log",
     }
   }
 
@@ -125,6 +129,9 @@ impl Page {
       Self::Screenshots => "shingle-shot; read when it starts.",
       Self::Power => "shingle-launcher --power; read when it opens.",
       Self::Clock => "shingle-clock, restarted when this changes.",
+      Self::Log => {
+        "Whether Shingle took the config file, and what it said lately."
+      }
     }
   }
 
@@ -149,6 +156,7 @@ impl Page {
       Self::Screenshots => "camera",
       Self::Power => "power",
       Self::Clock => "clock",
+      Self::Log => "scroll-text",
     }
   }
 
@@ -173,6 +181,7 @@ impl Page {
       Self::Screenshots => "screenshot",
       Self::Power => "power",
       Self::Clock => "clock",
+      Self::Log => "log",
     }
   }
 

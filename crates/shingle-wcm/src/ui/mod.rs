@@ -9,6 +9,7 @@ pub mod curve;
 pub mod keys;
 pub mod kit;
 pub mod lists;
+pub mod log;
 pub mod monitors;
 pub mod plugins;
 pub mod rules;
@@ -105,6 +106,7 @@ pub fn build(app: &App, width: f32, height: f32, m: &dyn Measure) -> Widget {
       Page::Commands => lists::commands_page(&ctx),
       Page::Rules => rules::page(&ctx),
       Page::Plugins => plugins::page(&ctx),
+      Page::Log => log::page(&ctx),
       page => settings::page(&ctx, page),
     }
   };

@@ -86,6 +86,8 @@ pub struct ConfigStatus {
   pub generation: u64,
   /// Why the last load failed.
   pub error: Option<String>,
+  /// The warnings of the last applied load.
+  pub warnings: Vec<String>,
 }
 
 impl ConfigStatus {
@@ -98,6 +100,13 @@ impl ConfigStatus {
         .get("last-error")
         .and_then(Value::as_str)
         .map(str::to_owned),
+      warnings: reply
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning.as_str().map(str::to_owned))
+        .collect(),
     }
   }
 }
@@ -127,7 +136,7 @@ mod tests {
     let server = std::thread::spawn(move || {
       for reply in [
         json!({"path": "/c/s.yaml", "generation": 3, "loaded": false,
-               "last-error": "bad", "warnings": []}),
+               "last-error": "bad", "warnings": ["line 3: odd"]}),
         json!({"error": "No such method"}),
       ] {
         let (mut stream, _) = listener.accept().unwrap();
@@ -144,6 +153,7 @@ mod tests {
     let status = ipc.config_status().unwrap();
     assert_eq!(status.generation, 3);
     assert_eq!(status.error.as_deref(), Some("bad"));
+    assert_eq!(status.warnings, ["line 3: odd"]);
     assert_eq!(status.path, Some(PathBuf::from("/c/s.yaml")));
     let error = ipc.call("nope/x", Value::Null).unwrap_err();
     assert!(error.contains("No such method"), "{error}");
