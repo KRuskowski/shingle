@@ -48,11 +48,22 @@ fn known_sections() -> Vec<String> {
 
 /// The config in YAML `text`, and the top-level sections set aside
 /// because Shingle's YAML has no such section.
+///
+/// The file is read as written: unlike [`ShingleConfig::parse`], plugins
+/// the `plugins` list leaves out keep their options, so that turning one
+/// off and on again in WCM loses nothing (docs/design/wcm.md, Decision
+/// 21).
 pub fn parse_yaml(text: &str) -> Result<(ShingleConfig, Mapping), String> {
-  match ShingleConfig::parse(text, ConfigFormat::Yaml) {
+  let parsed = serde_yaml::from_str::<Value>(text)
+    .map_err(|error| value::clean(&error.to_string()))
+    .and_then(|tree| match tree {
+      // An empty file is the defaults.
+      Value::Null => Ok(ShingleConfig::default()),
+      tree => value::from_tree(tree, &ShingleConfig::default()),
+    });
+  match parsed {
     Ok(config) => Ok((config, Mapping::new())),
     Err(error) => {
-      let error = value::clean(&error.to_string());
       let Ok(Value::Mapping(mut map)) = serde_yaml::from_str::<Value>(text)
       else {
         return Err(error);
@@ -257,6 +268,31 @@ mod tests {
     // A typo inside a known section stays an error.
     fs::write(&path, "tiling:\n  gapz: 1\n").unwrap();
     assert!(Document::open(&path, &path).is_err());
+    fs::remove_dir_all(directory).unwrap();
+  }
+
+  #[test]
+  fn options_of_plugins_turned_off_survive_a_write() {
+    let directory = directory();
+    let path = directory.join("shingle.yaml");
+    fs::write(
+      &path,
+      "plugins: [command]\nautostart: [waybar]\n\
+       animate:\n  open_animation: fire\n",
+    )
+    .unwrap();
+    // Shingle turns them off as it reads the file; WCM keeps them.
+    let shingle = ShingleConfig::load(Some(&path)).unwrap();
+    assert!(shingle.autostart.is_empty());
+    let (document, mut config) = Document::open(&path, &path).unwrap();
+    assert_eq!(config.autostart, ["waybar"]);
+    config.plugins = None;
+    document.save(&config).unwrap();
+    let loaded = ShingleConfig::load(Some(&path)).unwrap();
+    assert_eq!(loaded.autostart, ["waybar"]);
+    assert_eq!(loaded.animate.open_animation, "fire");
+    fs::write(&path, "").unwrap();
+    assert!(Document::open(&path, &path).is_ok(), "an empty file");
     fs::remove_dir_all(directory).unwrap();
   }
 
