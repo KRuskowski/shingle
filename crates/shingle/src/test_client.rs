@@ -302,6 +302,9 @@ pub(crate) struct Events {
   pub(crate) drag: Vec<&'static str>,
   /// The offer of each `wl_data_device.enter`, in order.
   pub(crate) drag_offers: Vec<Option<wl_data_offer::WlDataOffer>>,
+  /// `wl_data_device.selection` events, in order: whether each named an
+  /// offer.
+  pub(crate) selections: Vec<bool>,
   /// `wl_data_source` events, in order: `target MIME` (or `target -`),
   /// `action BITS`, `send MIME`, `dnd_drop_performed`, `dnd_finished` and
   /// `cancelled`.
@@ -921,6 +924,9 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Events {
       wl_data_device::Event::Leave => events.drag.push("leave"),
       wl_data_device::Event::Motion { .. } => events.drag.push("motion"),
       wl_data_device::Event::Drop => events.drag.push("drop"),
+      wl_data_device::Event::Selection { id } => {
+        events.selections.push(id.is_some());
+      }
       _ => {}
     }
   }

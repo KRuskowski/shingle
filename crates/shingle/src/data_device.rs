@@ -467,7 +467,11 @@ pub(crate) fn sync_selection(
     device.focused = focused_client.clone();
     device.selection = data.selection.clone();
     if focused_client.is_none() {
-      device.resource.selection(None);
+      // A client without the keyboard hears nothing of the selection, as
+      // in wlroots: it gets the current one when it is focused. Qt reads
+      // a selection event during its first roundtrip, before its
+      // clipboard exists, and crashed on `selection(nil)` sent to a new
+      // data device (Okular on the operator's workstation, 2026-11-30).
       continue;
     }
     let Some(source_id) = data.selection.clone() else {
