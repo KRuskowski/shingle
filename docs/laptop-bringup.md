@@ -1,5 +1,7 @@
 # Laptop bring-up
 
+> **Retired (2026-11-30).** Both test laptops are gone: the Latitude 5450 ran the first native sessions on 2026-11-28 and 29, and the 5400 was never reached. Native Shingle now runs as the operator's own session on the NVIDIA development workstation ([status.md](status.md#native-backend-first-runs-on-the-latitude-5450)). This guide stays for any future test machine.
+
 The first real hardware for the native backend is a laptop. This is the order to work through it so that the most informative checks come first; each line points at the full step in [native-testing.md](native-testing.md), which has the exact commands and expected results. Record every result in the [Results](native-testing.md#results) format there.
 
 tools/native_test/bringup.py drives the laptop from the development host over SSH, and tools/native_test/start_tty1.py (installed on the laptop as `shingle-tty1`) starts Shingle at the laptop's tty1 login; [The bring-up driver](#the-bring-up-driver) below describes both. In the lists, LAPTOP is what `ssh LAPTOP` reaches.

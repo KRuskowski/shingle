@@ -1,5 +1,7 @@
 # Native backend test plan
 
+> **Test machines (2026-11-30).** The test laptops are gone. The operator runs Shingle natively on the NVIDIA development workstation (RTX 3060, three monitors) as their daily session, so results now come from their use and from logs they share; agents never run these steps on it. The steps stay for any future dedicated test machine.
+
 The first test machine is a laptop; [laptop-bringup.md](laptop-bringup.md) gives the order to work through these steps, plus laptop-only checks (suspend, lid, brightness keys) not listed here yet.
 
 The steps here verify the parts of the native backend that need a seat, real input devices, a VT or a display. They run only on the dedicated test machine ([design, Layer 2](design/native-backend.md#layer-2-dedicated-test-machine)), never on a host whose display, input or VTs belong to someone's session: starting `shingle` from a VT login takes that VT, and the uinput tool injects input into whatever session is active. Unit tests through fakes cover the logic behind every step ([status.md](status.md#automated)); this plan checks that the real libseat and libinput behave the way the fakes assume.
