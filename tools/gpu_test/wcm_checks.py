@@ -20,8 +20,27 @@ docs/design/wcm.md, "Verification". The group `wcm`:
   `shortcuts-inhibit/inhibit_by_default`; Super+F, Shingle's fullscreen
   binding, then reaches WCM instead of fullscreening it, becomes the
   close binding with a conflict noted, and the option is put back.
+- The rule editor (docs/design/wcm.md, "Window rules"): with a
+  `wl_probe wcmprobe` open, a search for the Window rules page, Tab to
+  the probe's "Add a rule" and Enter add a rule for it, turned off; Tab
+  to the action's list, "Keep above others", Tab to the rule's switch
+  and Space turn it on. The file holds the rule, WCM names the probe as
+  matched, Shingle reloads it, and a second `wl_probe wcmprobe` opens
+  always on top while the first stays as it was.
+- The plugin switches: a search for "simple tile" and Enter put the
+  keyboard on its switch; Enter asks first, Esc keeps it on, Enter and
+  Enter turn it off. The plugins list in the file loses simple-tile,
+  Shingle reloads it and a new probe floats; Enter turns it on again
+  without asking, and the next probe tiles.
+- A curve preview: the tile animation set to 1500 ms by its field, Tab
+  to its curve and Enter start the square; a capture while it moves
+  differs from one after it, and is kept as `wcm-curve-preview.png`.
 - A capture of the window is kept with `--captures`, and closing the
   view ends WCM with status 0.
+- `--screenshots` with `--ipc` draws every page from the live Shingle,
+  kept as `wcm-page-NAME.png`.
+- Without IPC, WCM's window reads the outputs over wlr-output-management
+  (trace source `wayland`), both of them by name.
 
 `run.py --wcm PATH` (default target/debug/shingle-wcm) names the
 binary, run on lavapipe. Signals go through `run.signal_checked`, via
@@ -44,6 +63,11 @@ FILES = '/tmp/wcm-files'
 INHIBIT = 'shortcuts-inhibit/inhibit_by_default'
 # The evdev names of what the checks type.
 KEYS = {' ': 'KEY_SPACE', '-': 'KEY_MINUS'}
+PROBE_ID = 'wcmprobe'
+# WCM's pages, as --screenshots names their files.
+PAGES = ('general', 'monitors', 'tiling', 'workspaces', 'focus', 'expo',
+         'effects', 'keys', 'commands', 'rules', 'plugins', 'input', 'idle',
+         'lock', 'launcher', 'screenshot', 'power', 'clock', 'log')
 
 def key_names(text):
   """The evdev key of each character of `text`: lower-case letters,
@@ -133,6 +157,32 @@ class Wcm:
         lambda: next((event for event in self.events()
                       if predicate(event)), None), timeout=timeout)
 
+  def tab_to(self, target, backward=False, limit=300):
+    """Presses Tab, or Shift+Tab, until the keyboard is on `target`, as
+    the trace's `nav` events say; whether it got there."""
+    for _ in range(limit):
+      count = len(self.events())
+      if backward:
+        self.chord(['KEY_LEFTSHIFT'], 'KEY_TAB')
+      else:
+        self.key('KEY_TAB')
+      moved = self.wait_new(count, lambda event: event.get('event') ==
+                            'nav', timeout=5)
+      if moved is None:
+        return False
+      if moved.get('target') == target:
+        return True
+    return False
+
+  def search(self, text):
+    """Ctrl+F, `text` and Enter, after Esc lets go of any field."""
+    self.key('KEY_ESC')
+    self.chord(['KEY_LEFTCTRL'], 'KEY_F')
+    self.type(text)
+    self.key('KEY_ENTER')
+    # The page is laid out before the next key.
+    time.sleep(0.4)
+
   def wait_new(self, count, predicate, timeout=15.0):
     """The first event after the first `count` that `predicate` holds
     for, waiting for it."""
@@ -150,7 +200,6 @@ def read(path):
 
 def wcm_checks(results, binary, wl_probe, captures):
   """The group `wcm`; see the module documentation."""
-  del wl_probe
   wcm = os.environ.get(WCM_VARIABLE) or os.path.abspath(
       'target/debug/shingle-wcm')
   if not os.access(wcm, os.X_OK):
@@ -161,6 +210,7 @@ def wcm_checks(results, binary, wl_probe, captures):
   config['behavior'] = {'auto_reload': True, 'config_reload_delay': 20}
   shingle = checks.Shingle(binary, 'wcm', config)
   client = None
+  probes = []
   try:
     path = os.path.join(shingle.directory, 'shingle.yaml')
     status = shingle.call('shingle/config-status')
@@ -189,6 +239,9 @@ def wcm_checks(results, binary, wl_probe, captures):
                   json.dumps(ready))
     _live_apply(results, shingle, client, path)
     _recorder(results, shingle, client, path)
+    _rules(results, shingle, client, path, wl_probe, probes)
+    _plugins(results, shingle, client, path, wl_probe, probes)
+    _curve(results, shingle, client, captures)
     shot = captures.settled(shingle, lambda shot: True, stable=True)
     launcher_checks.save_png(captures, shot, 'wcm-window')
     shingle.call('window-rules/close-view', {'id': view['id']})
@@ -197,9 +250,13 @@ def wcm_checks(results, binary, wl_probe, captures):
                   exit_status == 0, f'status {exit_status}')
     if exit_status is not None:
       client = None
+    _pages(results, shingle, wcm, captures)
+    _wayland_outputs(results, shingle, wcm, outputs)
   finally:
     if client is not None:
       client.client.stop()
+    for probe in probes:
+      probe.stop()
     stopped = shingle.stop()
   results.check('wcm: SIGTERM ends Shingle with status 0', stopped == 0,
                 f'status {stopped}')
@@ -341,5 +398,250 @@ def _recorder(results, shingle, client, path):
                   'fullscreen': view.get('fullscreen'), 'after': after,
                   'original': original}))
   client.chord(['KEY_LEFTCTRL'], 'KEY_Z')
+
+def focus_wcm(shingle):
+  """Gives WCM's view the keyboard back after a probe took it."""
+  view = view_titled(shingle, TITLE)
+  if view is not None:
+    shingle.call('window-rules/focus-view', {'id': view['id']})
+    time.sleep(0.3)
+
+def reloaded_after(client, count):
+  """The first status after the first `count` events saying Shingle
+  reloaded the file, waiting for it."""
+  return client.wait_new(
+      count, lambda event: event.get('event') == 'status'
+      and 'Shingle reloaded it' in event.get('text', ''))
+
+def _rules(results, shingle, client, path, wl_probe, probes):
+  """A rule made in the editor for an open probe, applied by Shingle."""
+  probes.append(checks.Client(shingle, [wl_probe, PROBE_ID], 'probe-a'))
+  first = xw.wait_for(lambda: shingle.view(PROBE_ID), timeout=20)
+  if first is None:
+    results.check('wcm: the rule editor\'s probe opens', False,
+                  checks.tail(probes[-1].output()))
+    return
+  focus_wcm(shingle)
+  count = len(client.events())
+  client.search('window rules')
+  seen = client.wait_new(
+      count, lambda event: event.get('event') == 'views' and any(
+          PROBE_ID in name for name in event.get('names', [])))
+  added = False
+  if client.tab_to(f'rule-from:{first["id"]}', backward=True):
+    client.key('KEY_ENTER')
+    added = client.wait_new(count, lambda event: event.get('event') ==
+                            'rule-added') is not None
+  time.sleep(0.4)
+  text = read(path)
+  results.check(
+      'wcm: the Window rules page lists the probe and "Add a rule" adds '
+      'a rule for it, turned off',
+      seen is not None and added and PROBE_ID in text
+      and '- rule: on created' in text,
+      json.dumps({'seen': seen, 'added': added, 'file': text[-400:]}))
+  count = len(client.events())
+  chosen = False
+  if client.tab_to('select:rule:0.action', backward=True):
+    client.key('KEY_ENTER')
+    time.sleep(0.3)
+    if client.tab_to('rule-action:0=on-top'):
+      client.key('KEY_ENTER')
+      chosen = True
+  time.sleep(0.4)
+  toggled = False
+  if client.tab_to('rule-toggle:0', backward=True):
+    client.key('KEY_SPACE')
+    toggled = True
+  rule = client.wait_new(count, lambda event: event.get('event') == 'rule'
+                         and event.get('enabled') is True)
+  # The reload of the write that turned it on, not of an earlier one.
+  events = client.events()
+  after = next((index + 1 for index in range(count, len(events))
+                if events[index] == rule), len(events))
+  reloaded = reloaded_after(client, after)
+  text = read(path)
+  results.check(
+      'wcm: the action and the switch are set by keys; the file holds '
+      'the rule on, WCM names the probe as matched and Shingle reloads it',
+      chosen and toggled and rule is not None
+      and 'set always_on_top' in rule.get('text', '')
+      and any(PROBE_ID in name for name in rule.get('matches', []))
+      and reloaded is not None and '- rule: ' not in text
+      and 'set always_on_top' in text,
+      json.dumps({'chosen': chosen, 'toggled': toggled, 'rule': rule,
+                  'statuses': statuses(client.events()[count:])}))
+  probes.append(checks.Client(shingle, [wl_probe, PROBE_ID], 'probe-b'))
+  second = xw.wait_for(
+      lambda: next((view for view in shingle.views()
+                    if view.get('app-id') == PROBE_ID
+                    and view.get('id') != first['id']
+                    and view.get('mapped', True)), None), timeout=20)
+  again = next((view for view in shingle.views()
+                if view.get('id') == first['id']), {})
+  focus_wcm(shingle)
+  results.check(
+      'wcm: Shingle applies the rule: a second probe opens always on '
+      'top, the first stays as it was',
+      second is not None and second.get('always-on-top') is True
+      and again.get('always-on-top') is False,
+      json.dumps({'second': second, 'first': again}))
+
+def plugin_list(text):
+  """The names of the `plugins` list of a YAML file's text, or None."""
+  names = None
+  for line in text.splitlines():
+    if line.startswith('plugins:'):
+      names = []
+      continue
+    if names is not None:
+      if line.startswith('- '):
+        names.append(line[2:].strip())
+      elif line and not line.startswith(' '):
+        break
+  return names
+
+def _tiled(shingle, app_id, wl_probe, probes):
+  """Opens `wl_probe app_id`; its view's tiled edges, or None."""
+  probes.append(checks.Client(shingle, [wl_probe, app_id], app_id))
+  view = xw.wait_for(lambda: shingle.view(app_id), timeout=20)
+  focus_wcm(shingle)
+  return None if view is None else view.get('tiled-edges')
+
+def _plugins(results, shingle, client, path, wl_probe, probes):
+  """simple-tile off, with the question first, and on again."""
+  count = len(client.events())
+  client.search('simple tile')
+  # The jump puts the keyboard on the plugin's switch.
+  landed = client.wait_new(count, lambda event: event.get('event') == 'page'
+                           and event.get('page') == 'plugins')
+  client.key('KEY_ENTER')
+  asked = client.wait_new(count, lambda event: event.get('event') ==
+                          'confirm')
+  client.key('KEY_ESC')
+  time.sleep(0.5)
+  kept = plugin_list(read(path))
+  results.check(
+      'wcm: turning off simple-tile asks first, and Esc keeps it on',
+      asked is not None and (kept is None or 'simple-tile' in kept),
+      json.dumps({'landed': landed, 'asked': asked, 'plugins': kept}))
+  count = len(client.events())
+  client.key('KEY_ENTER')
+  client.wait_new(count, lambda event: event.get('event') == 'confirm')
+  client.key('KEY_ENTER')
+  off = client.wait_new(count, lambda event: event.get('event') == 'plugin'
+                        and event.get('on') is False)
+  reloaded = reloaded_after(client, count)
+  listed = plugin_list(read(path)) or []
+  edges = _tiled(shingle, 'wcmfloat', wl_probe, probes)
+  results.check(
+      'wcm: Enter and Enter turn simple-tile off: the plugins list loses '
+      'it, Shingle reloads it and a new window floats',
+      off is not None and reloaded is not None and listed
+      and 'simple-tile' not in listed and 'expo' in listed and edges == 0,
+      json.dumps({'off': off, 'plugins': listed, 'edges': edges,
+                  'statuses': statuses(client.events()[count:])}))
+  count = len(client.events())
+  client.key('KEY_ENTER')
+  on = client.wait_new(count, lambda event: event.get('event') == 'plugin'
+                       and event.get('on') is True)
+  reloaded = reloaded_after(client, count)
+  listed = plugin_list(read(path)) or []
+  edges = _tiled(shingle, 'wcmtile', wl_probe, probes)
+  results.check(
+      'wcm: Enter turns simple-tile on again without asking; Shingle '
+      'loads it on the reload and a new window tiles',
+      on is not None and reloaded is not None and 'simple-tile' in listed
+      and not events_named(client.events()[count:], 'confirm')
+      and edges not in (None, 0),
+      json.dumps({'on': on, 'plugins': listed, 'edges': edges}))
+  # The two probes would cover WCM in the captures that follow.
+  for _ in range(2):
+    if probes:
+      probes.pop().stop()
+  focus_wcm(shingle)
+
+def _curve(results, shingle, client, captures):
+  """The tile animation's square, captured as it moves."""
+  count = len(client.events())
+  client.search('tile animation')
+  client.type('1500')
+  client.key('KEY_ENTER')
+  reloaded_after(client, count)
+  count = len(client.events())
+  started = None
+  if client.tab_to('preview:tiling.animation_duration'):
+    client.key('KEY_ENTER')
+    started = client.wait_new(count, lambda event: event.get('event') ==
+                              'preview', timeout=5)
+  time.sleep(0.5)
+  moving = captures.take(shingle)
+  time.sleep(2.5)
+  still = captures.take(shingle)
+  results.check(
+      'wcm: Enter on the tile animation\'s curve moves its square for '
+      '1500 ms: a capture while it moves differs from one after',
+      started is not None and started.get('ms') == 1500
+      and moving is not None and still is not None
+      and moving.pixels != still.pixels,
+      json.dumps({'preview': started}))
+  launcher_checks.save_png(captures, moving, 'wcm-curve-preview')
+
+def _pages(results, shingle, wcm, captures):
+  """Every page drawn headlessly from the live Shingle."""
+  directory = os.path.join(FILES, 'pages')
+  environment = shingle.client_environment(
+      {'VK_ICD_FILENAMES': checks.LAVAPIPE})
+  try:
+    done = subprocess.run(
+        [wcm, '--ipc', shingle.ipc_path, '--config',
+         os.path.join(shingle.directory, 'shingle.yaml'), '--screenshots',
+         directory],
+        env=environment, capture_output=True, text=True, timeout=300,
+        stdin=subprocess.DEVNULL)
+  except subprocess.TimeoutExpired:
+    results.check('wcm: --screenshots of every page ends', False,
+                  'timed out')
+    return
+  drawn = [page for page in PAGES
+           if os.path.exists(os.path.join(directory, f'{page}.png'))]
+  results.check(
+      f'wcm: --screenshots --ipc draws all {len(PAGES)} pages',
+      done.returncode == 0 and len(drawn) == len(PAGES),
+      f'status {done.returncode}, {len(drawn)} drawn, '
+      f'{checks.tail(done.stderr)}')
+  if captures.directory:
+    os.makedirs(captures.directory, exist_ok=True)
+    for page in drawn:
+      with open(os.path.join(directory, f'{page}.png'), 'rb') as source:
+        name = os.path.join(captures.directory, f'wcm-page-{page}.png')
+        with open(name, 'wb') as copy:
+          copy.write(source.read())
+
+def _wayland_outputs(results, shingle, wcm, outputs):
+  """WCM without IPC reads the outputs over wlr-output-management."""
+  client = checks.Client(
+      shingle, [wcm, '--trace', '--page', 'monitors', '--config',
+                os.path.join(shingle.directory, 'shingle.yaml')],
+      'wcm-wayland', {'VK_ICD_FILENAMES': checks.LAVAPIPE})
+  try:
+    found = xw.wait_for(
+        lambda: next((event for event in trace_events(client.output())
+                      if event.get('event') == 'outputs'
+                      and event.get('source') == 'wayland'), None),
+        timeout=30)
+    names = sorted(output['name'] for output in outputs)
+    results.check(
+        'wcm: without IPC the Monitors page reads both outputs over '
+        'wlr-output-management',
+        found is not None and sorted(found.get('names', [])) == names,
+        json.dumps({'found': found, 'names': names,
+                    'tail': checks.tail(client.output())}))
+    view = xw.wait_for(lambda: view_titled(shingle, TITLE), timeout=20)
+    if view is not None:
+      shingle.call('window-rules/close-view', {'id': view['id']})
+      client.exited(10)
+  finally:
+    client.stop()
 
 CHECKS = {'wcm': wcm_checks}

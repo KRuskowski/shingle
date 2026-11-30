@@ -39,5 +39,14 @@ class InnerGapTest(unittest.TestCase):
     self.assertEqual(wcm_checks.inner_gap(text), 12)
     self.assertIsNone(wcm_checks.inner_gap('tiling:\n  gaps: {}\n'))
 
+class PluginListTest(unittest.TestCase):
+  """The plugins list of a written YAML file."""
+
+  def test_plugin_list_reads_the_yaml_list(self):
+    text = 'tiling:\n  gaps: {}\nplugins:\n- expo\n- scale\nzoom:\n  speed: 1\n'
+    self.assertEqual(wcm_checks.plugin_list(text), ['expo', 'scale'])
+    self.assertIsNone(wcm_checks.plugin_list('tiling: {}\n'))
+    self.assertEqual(len(wcm_checks.PAGES), 19)
+
 if __name__ == '__main__':
   unittest.main()
