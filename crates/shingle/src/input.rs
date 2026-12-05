@@ -1286,6 +1286,29 @@ fn held_button_surface(state: &CompositorState) -> Option<ObjectId> {
     .filter(|object| pointer_allowed(state, object))
 }
 
+/// Whether `client` holds the implicit grab a drag starts from: a pointer
+/// button pressed on one of its surfaces and still held, or a touch point
+/// down on one.
+pub(crate) fn holds_implicit_grab(
+  state: &CompositorState,
+  client: &ClientId,
+) -> bool {
+  let owned = |object: &ObjectId| {
+    state
+      .surfaces
+      .get(object)
+      .is_some_and(|surface| &surface.client == client)
+  };
+  let pointer = !state.input.pressed_buttons.is_empty()
+    && state.input.button_surface.as_ref().is_some_and(owned);
+  pointer
+    || state
+      .input
+      .active_touches
+      .values()
+      .any(|point| owned(&point.object))
+}
+
 /// The surface a drag is over: the one under the pointer that takes
 /// pointer input, whichever surface has the pointer focus.
 pub(crate) fn drag_target(state: &CompositorState) -> Option<ObjectId> {

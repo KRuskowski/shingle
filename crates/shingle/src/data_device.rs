@@ -46,6 +46,8 @@ use crate::{
 };
 
 #[cfg(test)]
+mod grab_tests;
+#[cfg(test)]
 mod icon_tests;
 #[cfg(test)]
 mod selection_tests;
@@ -697,6 +699,26 @@ pub(crate) fn drop_drag(state: &mut CompositorState) {
   }
 }
 
+/// Refuses a drag its client asked for without a button or touch held on
+/// it, as wlroots' `wlr_seat_request_start_drag` does: the source is
+/// cancelled and used up. Firefox starts a tab's drag some milliseconds
+/// after the motion that began it; when the button was released in
+/// between, the drag had no release left to drop it, so it ate the next
+/// click, and its offers went back and forth with Firefox meanwhile (the
+/// operator's session, 2026-12-05).
+fn refuse_drag(state: &mut CompositorState, source_id: &SourceKey) {
+  let Some(source) = state.data_devices.sources.get_mut(source_id) else {
+    return;
+  };
+  if source.used {
+    return;
+  }
+  source.used = true;
+  if let Some(resource) = source.resource() {
+    resource.cancelled();
+  }
+}
+
 /// Gives `icon` the drag icon role, which a surface without a role or one
 /// that was an icon before may take, and moves it back to the pointer.
 /// Returns whether it took the role.
@@ -1207,7 +1229,7 @@ impl Dispatch<WlDataSource, SourceData> for CompositorState {
 impl Dispatch<WlDataDevice, DeviceData> for CompositorState {
   fn request(
     state: &mut Self,
-    _client: &Client,
+    client: &Client,
     resource: &WlDataDevice,
     request: wl_data_device::Request,
     _data: &DeviceData,
@@ -1220,6 +1242,10 @@ impl Dispatch<WlDataDevice, DeviceData> for CompositorState {
       ..
     } = request
     {
+      if !crate::input::holds_implicit_grab(state, &client.id()) {
+        refuse_drag(state, &SourceKey::Object(source.id()));
+        return;
+      }
       if let Some(icon) = &icon
         && !take_icon_role(state, icon)
       {
