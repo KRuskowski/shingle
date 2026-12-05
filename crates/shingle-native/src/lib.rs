@@ -146,8 +146,11 @@ fn gpu_rendering(
   size: (u32, u32),
   pci: Option<String>,
 ) -> Result<Rendering, StartError> {
-  let renderer =
-    GpuRenderer::new(size, pci.as_deref()).map_err(StartError::NoAdapter)?;
+  let renderer = diagnostics::timed(
+    || "creating the renderer".into(),
+    || GpuRenderer::new(size, pci.as_deref()),
+  )
+  .map_err(StartError::NoAdapter)?;
   diagnostics::log(&format!("rendering on {}", renderer.adapter_name()));
   diagnostics::log(&renderer.dmabuf_summary());
   let factory: RendererFactory = Box::new(move |size| {
@@ -177,6 +180,8 @@ pub fn run(
   spawn: Vec<OsString>,
   options: Options,
 ) -> Result<(), Box<dyn Error>> {
+  // Every line from here on carries the time, also without a log file.
+  shingle::messages::enable_timestamps();
   if let Some(path) = diagnostics::log_path(|name| std::env::var_os(name))
     && let Err(error) = diagnostics::open_log(&path)
   {

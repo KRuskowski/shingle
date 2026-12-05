@@ -13,6 +13,13 @@ workspace = true
 calloop.workspace = true
 drm = "0.15.0"
 drm-ffi = "0.9.1"
+# Local wall-clock times for the native backend's log; already in the tree
+# for shingle-clock.
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+] }
 rustix.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

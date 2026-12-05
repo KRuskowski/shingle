@@ -166,6 +166,8 @@ pub(crate) struct Xwayland {
   /// The X scale the current window manager last wrote X resources and
   /// the root cursor for, `None` before it wrote any.
   resources_for: Option<scale::XScale>,
+  /// When the running server was started, for the ready message.
+  started: Option<std::time::Instant>,
 }
 
 /// The start mode of an enabled [`XwaylandMode`].
@@ -210,6 +212,7 @@ impl Xwayland {
       drag: dnd::DragBridge::default(),
       zero_scaling: settings.zero_scaling,
       resources_for: None,
+      started: None,
     })
   }
 
@@ -456,6 +459,7 @@ impl Xwayland {
     };
     let pid = process.pid();
     state.xwayland.pid = Some(pid);
+    self.started = Some(std::time::Instant::now());
     crate::report!(
       "shingle: started Xwayland (pid {pid}) on {}",
       self.server.display_name()
@@ -535,7 +539,10 @@ impl Xwayland {
             return;
           }
         }
-        crate::report!("shingle: Xwayland ready on {name}");
+        let after = self.started.take().map_or(String::new(), |started| {
+          format!(", {} ms after its start", started.elapsed().as_millis())
+        });
+        crate::report!("shingle: Xwayland ready on {name}{after}");
         self.run_startup_script(state);
         state.ipc_events.push(json!({
             "event": "xwayland-ready",

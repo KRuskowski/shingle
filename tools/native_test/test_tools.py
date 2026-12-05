@@ -101,6 +101,14 @@ class PresentCheckTest(unittest.TestCase):
                      {10: 100_016_000_000})
     self.assertEqual(present_check.parse_flips(self.LOG, 'DP-1'), {})
 
+  def test_timestamped_lines_are_parsed_too(self):
+    log = [
+        '2026-12-05 18:49:27.123 +1.500 shingle: DP-1: page flip seq=10 '
+        'at 100.020000000 s',
+    ]
+    self.assertEqual(present_check.parse_flips(log, 'DP-1'),
+                     {10: 100_020_000_000})
+
   def test_matching_feedback_passes(self):
     flips = present_check.parse_flips(self.LOG)
     problems, statistics = present_check.check(flips, self.events())

@@ -4,6 +4,12 @@
 //! `$XDG_STATE_HOME/shingle/native.log`, because standard error cannot be
 //! seen once the seat has put the VT into graphics mode. A panic hook
 //! writes panics there too.
+//!
+//! [`open_log`] turns timestamps on ([`shingle::messages::stamp`]): every
+//! line, in the log and on standard error, starts with the local time to
+//! the millisecond and the seconds since. Steps that block the event
+//! loop report how long they took when that was [`SLOW`] or longer
+//! ([`timed`], [`slow`]).
 
 use std::{
   ffi::OsString,
@@ -11,7 +17,11 @@ use std::{
   io::{self, Write},
   path::{Path, PathBuf},
   sync::Mutex,
+  time::{Duration, Instant},
 };
+
+/// How long a blocking step may take before its duration is logged.
+pub const SLOW: Duration = Duration::from_millis(100);
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
 
@@ -30,6 +40,7 @@ pub fn log_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 /// directory, and installs a panic hook that logs panics before the
 /// default hook runs.
 pub fn open_log(path: &Path) -> io::Result<()> {
+  shingle::messages::enable_timestamps();
   if let Some(directory) = path.parent() {
     std::fs::create_dir_all(directory)?;
   }
@@ -39,7 +50,7 @@ pub fn open_log(path: &Path) -> io::Result<()> {
   }
   let default = std::panic::take_hook();
   std::panic::set_hook(Box::new(move |info| {
-    write_file(&format!("shingle: {info}"));
+    write_file(&shingle::messages::stamp(&format!("shingle: {info}")));
     default(info);
   }));
   Ok(())
@@ -50,7 +61,32 @@ pub fn open_log(path: &Path) -> io::Result<()> {
 pub fn log(message: &str) {
   let line = format!("shingle: {message}");
   shingle::report!("{line}");
-  write_file(&line);
+  write_file(&shingle::messages::stamp(&line));
+}
+
+/// The log line for blocking step `what` that took `took`, or `None` if
+/// it was quicker than [`SLOW`].
+pub fn slow_message(what: &str, took: Duration) -> Option<String> {
+  (took >= SLOW).then(|| format!("{what} took {} ms", took.as_millis()))
+}
+
+/// Logs that blocking step `what` took `took`, if that was [`SLOW`] or
+/// longer.
+pub fn slow(what: &str, took: Duration) {
+  if let Some(message) = slow_message(what, took) {
+    log(&message);
+  }
+}
+
+/// Runs blocking step `what` and logs its duration if it was [`SLOW`].
+pub fn timed<T>(what: impl FnOnce() -> String, step: impl FnOnce() -> T) -> T {
+  let start = Instant::now();
+  let result = step();
+  let took = start.elapsed();
+  if took >= SLOW {
+    slow(&what(), took);
+  }
+  result
 }
 
 fn write_file(line: &str) {
@@ -84,5 +120,31 @@ mod tests {
       Some(PathBuf::from("/h/.local/state/shingle/native.log"))
     );
     assert_eq!(log_path(env(&[])), None);
+  }
+
+  #[test]
+  fn only_slow_steps_are_logged() {
+    assert_eq!(
+      slow_message("the modeset of DP-1", Duration::from_millis(99)),
+      None
+    );
+    assert_eq!(
+      slow_message("the modeset of DP-1", Duration::from_millis(3012)),
+      Some("the modeset of DP-1 took 3012 ms".into())
+    );
+  }
+
+  #[test]
+  fn a_timed_step_returns_its_result() {
+    let mut named = false;
+    let value = timed(
+      || {
+        named = true;
+        "a step".into()
+      },
+      || 7,
+    );
+    assert_eq!(value, 7);
+    assert!(!named, "a quick step is not even named");
   }
 }

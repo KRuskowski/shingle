@@ -3276,6 +3276,7 @@ dependencies = [
  "calloop 0.14.5",
  "drm",
  "drm-ffi",
+ "jiff",
  "libc",
  "rustix 1.1.6",
  "serde_json",
