@@ -1,5 +1,6 @@
 //! Drags start only from the implicit grab of a held button, as in
-//! wlroots ([`super::refuse_drag`]).
+//! wlroots ([`super::refuse_drag`]), and a target's repeated answers are
+//! not echoed back.
 
 use wayland_client::protocol::{
   wl_data_device::WlDataDevice,
@@ -138,4 +139,38 @@ fn a_drag_from_a_client_without_the_held_button_is_cancelled() {
   other.roundtrip(&mut fixture.compositor);
   assert!(!fixture.dragging());
   assert_eq!(other.events.data_source, ["cancelled"]);
+}
+
+#[test]
+fn repeated_accepts_and_actions_are_not_echoed() {
+  let mut fixture = Fixture::new();
+  fixture.button(true);
+  let _source = fixture.start_drag();
+  let offer = fixture
+    .client
+    .events
+    .drag_offers
+    .last()
+    .cloned()
+    .flatten()
+    .expect("the window under the pointer gets an offer");
+  // Firefox answers every action event with both requests again.
+  for _ in 0..5 {
+    offer.accept(1, Some("text/plain".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+  }
+  fixture.client.roundtrip(&mut fixture.compositor);
+  assert_eq!(
+    fixture.client.events.data_source,
+    ["target text/plain", "action 1"]
+  );
+  assert_eq!(fixture.client.events.offer_actions, [1], "only enter's");
+  // A change is still told.
+  offer.accept(1, None);
+  fixture.client.roundtrip(&mut fixture.compositor);
+  assert_eq!(
+    fixture.client.events.data_source.last().map(String::as_str),
+    Some("target -")
+  );
+  fixture.button(false);
 }

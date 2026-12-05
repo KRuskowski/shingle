@@ -144,6 +144,14 @@ struct Drag {
   offer_version: u32,
   accepted: Option<String>,
   action: wl_data_device_manager::DndAction,
+  /// The last `target` and `action` the source heard, and the last
+  /// `action` the offer heard: each is sent again only when it changes,
+  /// as in wlroots. Firefox answers every `action` with `accept` and
+  /// `set_actions`, so echoing each of those kept the two busy with
+  /// thousands of messages a second for as long as a drag was over it.
+  source_target: Option<Option<String>>,
+  source_action: Option<wl_data_device_manager::DndAction>,
+  offer_action: Option<wl_data_device_manager::DndAction>,
   dropped: bool,
   /// The pointer position `current` last heard of, so that `motion` is
   /// sent only when it moves.
@@ -167,6 +175,9 @@ impl Drag {
       offer_version: 0,
       accepted: None,
       action: wl_data_device_manager::DndAction::Copy,
+      source_target: None,
+      source_action: None,
+      offer_action: None,
       dropped: false,
       position: (f64::NAN, f64::NAN),
       grab,
@@ -573,6 +584,9 @@ pub(crate) fn sync_drag(state: &mut CompositorState, handle: &DisplayHandle) {
     drag.offer_version = entered.map_or(0, |(_, version)| version);
     drag.accepted = None;
     drag.action = wl_data_device_manager::DndAction::Copy;
+    // `enter` told a new offer of version 3 or later its action.
+    drag.offer_action = (drag.offer_version >= 3)
+      .then_some(wl_data_device_manager::DndAction::Copy);
     drag.position = position;
   }
 }
@@ -853,9 +867,15 @@ pub(crate) fn x11_target_status(
     drag.accepted.clone_from(&mime_type);
     drag.action = action;
   }
-  source.target(mime_type);
+  source.target(mime_type.clone());
   if source.version() >= 3 {
     source.action(action);
+  }
+  if let Some(drag) = &mut state.data_devices.drag {
+    drag.source_target = Some(mime_type);
+    if source.version() >= 3 {
+      drag.source_action = Some(action);
+    }
   }
 }
 
@@ -1320,13 +1340,15 @@ impl Dispatch<WlDataOffer, OfferData> for CompositorState {
           && drag.offer.as_ref() == Some(&resource.id())
         {
           drag.accepted.clone_from(&mime_type);
-          if let Some(source) = state
-            .data_devices
-            .sources
-            .get(&drag.source)
-            .and_then(Source::resource)
+          if drag.source_target.as_ref() != Some(&mime_type)
+            && let Some(source) = state
+              .data_devices
+              .sources
+              .get(&drag.source)
+              .and_then(Source::resource)
           {
-            source.target(mime_type);
+            source.target(mime_type.clone());
+            drag.source_target = Some(mime_type);
           }
         }
       }
@@ -1344,9 +1366,15 @@ impl Dispatch<WlDataOffer, OfferData> for CompositorState {
         {
           let source = &state.data_devices.sources[&drag.source];
           drag.action = select_action(source, supported, preferred);
-          resource.action(drag.action);
-          if let Some(source) = source.resource() {
+          if drag.offer_action != Some(drag.action) {
+            resource.action(drag.action);
+            drag.offer_action = Some(drag.action);
+          }
+          if drag.source_action != Some(drag.action)
+            && let Some(source) = source.resource()
+          {
             source.action(drag.action);
+            drag.source_action = Some(drag.action);
           }
         }
       }

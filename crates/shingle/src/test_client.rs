@@ -228,6 +228,8 @@ pub(crate) struct Events {
   /// The MIME types each wlr-data-control or ext-data-control offer
   /// announced.
   pub(crate) offer_types: std::collections::HashMap<ObjectId, Vec<String>>,
+  /// Every `wl_data_offer.action`, as its bits.
+  pub(crate) offer_actions: Vec<u32>,
   /// ext-data-control `selection` events, in order.
   pub(crate) ext_control_selections: Vec<Option<ExtDataControlOfferV1>>,
   /// ext-data-control `primary_selection` events, in order.
@@ -977,12 +979,21 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for Events {
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
-    if let wl_data_offer::Event::Offer { mime_type } = event {
-      events
-        .offer_types
-        .entry(offer.id())
-        .or_default()
-        .push(mime_type);
+    match event {
+      wl_data_offer::Event::Offer { mime_type } => {
+        events
+          .offer_types
+          .entry(offer.id())
+          .or_default()
+          .push(mime_type);
+      }
+      wl_data_offer::Event::Action { dnd_action } => {
+        events.offer_actions.push(match dnd_action {
+          WEnum::Value(action) => action.bits(),
+          WEnum::Unknown(bits) => bits,
+        });
+      }
+      _ => {}
     }
   }
 }
