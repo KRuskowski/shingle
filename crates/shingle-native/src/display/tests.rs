@@ -225,7 +225,7 @@ fn sequences_keep_counting_past_32_bits() {
 }
 
 #[test]
-fn a_lost_flip_times_out_and_is_recovered_with_a_modeset() {
+fn a_lost_flip_times_out_and_the_second_is_recovered_with_a_modeset() {
   let (card, mut display) = started();
   let start = Instant::now();
   for round in 1..3u32 {
@@ -243,16 +243,19 @@ fn a_lost_flip_times_out_and_is_recovered_with_a_modeset() {
       .iter()
       .map(|(_, flags, _)| *flags)
       .collect();
-    assert_eq!(
-      recovery,
+    let expected = if round == 1 {
+      // The first draws again at once, without blocking.
+      Vec::new()
+    } else {
       vec![
         CommitFlags::TEST_ONLY | CommitFlags::ALLOW_MODESET,
         CommitFlags::ALLOW_MODESET,
-      ],
-      "a blocking modeset after timeout {round}"
-    );
+      ]
+    };
+    assert_eq!(recovery, expected, "after timeout {round}");
     drop(fake);
     assert!(display.ready());
+    assert_eq!(display.take_redraws(), ["HDMI-A-1"]);
   }
   let committed = start + FLIP_TIMEOUT * 20;
   flip_frame(&mut display, committed);
@@ -950,12 +953,22 @@ fn a_lost_flip_on_one_crtc_recovers_that_output_alone() {
   assert!(display.begin_frame_on("HDMI-A-1"));
   display.present_on("HDMI-A-1", &frame(1280, 720), start);
   assert!(display.begin_frame_on("DP-1"));
-  display.present_on("DP-1", &frame(1920, 1080), start + FLIP_TIMEOUT / 2);
+  display.present_on("DP-1", &frame(1920, 1080), start + FLIP_TIMEOUT * 3 / 2);
   // HDMI-A-1's flip is lost; DP-1's is still in time.
   let first = card.borrow().crtc_id;
   card.borrow_mut().pending.remove(&first);
   let before = card.borrow().commits.len();
   assert_eq!(display.check_timeout(start + FLIP_TIMEOUT), Ok(()));
+  assert_eq!(card.borrow().commits.len(), before, "no modeset at first");
+  // Its next flip is lost too: the second timeout makes the modeset.
+  let again = start + FLIP_TIMEOUT;
+  assert!(display.begin_frame_on("HDMI-A-1"));
+  display.present_on("HDMI-A-1", &frame(1280, 720), again);
+  card.borrow_mut().pending.remove(&first);
+  let before = card.borrow().commits.len();
+  assert_eq!(display.check_timeout(again + FLIP_TIMEOUT / 2), Ok(()));
+  assert_eq!(card.borrow().commits.len(), before, "not yet");
+  assert_eq!(display.check_timeout(again + FLIP_TIMEOUT), Ok(()));
   let recovery = card.borrow().commits[before..].to_vec();
   assert_eq!(recovery.len(), 2, "a tested modeset");
   let request = &recovery[1].0;

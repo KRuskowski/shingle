@@ -305,12 +305,16 @@ impl<S: Session, I: InputSource> Backend<S, I> {
   /// that a slow machine cannot make a pending flip time out between two
   /// of their steps.
   pub(crate) fn step_at(&mut self, now: Instant) -> bool {
+    let mut turn = TurnTimer::new();
     self.follow_lock();
     self.dispatch_session();
     self.dispatch_input();
+    turn.lap("seat and input");
     self.dispatch_display(now);
     self.dispatch_monitor();
+    turn.lap("display");
     self.frontend.process(&mut self.host);
+    turn.lap("clients");
     self.follow_lock();
     self.apply_host_requests();
     self.apply_reloaded_config();
@@ -318,10 +322,16 @@ impl<S: Session, I: InputSource> Backend<S, I> {
     self.handle_output_requests();
     self.update_dpms();
     self.update_leds();
+    turn.lap("outputs");
     self.render_if_wanted(now);
+    turn.lap("frames");
     // What the frame sent, such as capture answers, reaches the clients
     // before the loop sleeps, which may be for long.
     self.frontend.compositor_mut().flush_clients();
+    turn.lap("flush");
+    if let Some(line) = turn.report() {
+      diagnostics::log(&line);
+    }
     !self.host.exit
   }
 
@@ -703,6 +713,11 @@ impl<S: Session, I: InputSource> Backend<S, I> {
     }
     if let Err(fatal) = self.display.check_timeout(now) {
       self.fail(fatal);
+    }
+    // A frame lost to a timed-out or refused flip is drawn again once
+    // the output is ready.
+    for name in self.display.take_redraws() {
+      self.host.redraw.insert(OutputHandle::new(name));
     }
   }
 
@@ -1090,7 +1105,13 @@ impl<S: Session, I: InputSource> Backend<S, I> {
     diagnostics::log("recreating the GPU context");
     self.renderer = None;
     self.frontend.drop_gpu_resources();
-    match (self.factory)(self.output_size) {
+    let size = self.output_size;
+    let factory = &mut self.factory;
+    let created = diagnostics::timed(
+      || "creating the GPU context".into(),
+      || factory(size),
+    );
+    match created {
       Ok(renderer) => {
         // The same feedback if the render node is the same; the importer,
         // cache and shm uploader are the new device's.
@@ -1174,6 +1195,55 @@ fn flip_line(info: &shingle::PresentInfo) -> String {
     info.time.as_secs(),
     info.time.subsec_nanos()
   )
+}
+
+/// Times the phases of one turn of the loop, which clients wait for.
+struct TurnTimer {
+  start: Instant,
+  last: Instant,
+  phases: Vec<(&'static str, Duration)>,
+}
+
+impl TurnTimer {
+  fn new() -> Self {
+    let now = Instant::now();
+    Self {
+      start: now,
+      last: now,
+      phases: Vec::new(),
+    }
+  }
+
+  /// Ends phase `name`.
+  fn lap(&mut self, name: &'static str) {
+    let now = Instant::now();
+    self.phases.push((name, now - self.last));
+    self.last = now;
+  }
+
+  /// The log line for the turn, if it was slow.
+  fn report(&self) -> Option<String> {
+    slow_turn(self.last - self.start, &self.phases)
+  }
+}
+
+/// The log line for a turn of the loop that took `took`, with the phases
+/// that took 10 ms or more, or `None` for a turn quicker than
+/// [`diagnostics::SLOW`]: no client was served meanwhile.
+fn slow_turn(took: Duration, phases: &[(&str, Duration)]) -> Option<String> {
+  if took < diagnostics::SLOW {
+    return None;
+  }
+  let parts: Vec<String> = phases
+    .iter()
+    .filter(|(_, took)| *took >= Duration::from_millis(10))
+    .map(|(name, took)| format!("{name} {} ms", took.as_millis()))
+    .collect();
+  Some(format!(
+    "a turn of the event loop took {} ms ({}); clients waited",
+    took.as_millis(),
+    parts.join(", ")
+  ))
 }
 
 /// Seat device ids for a log line, such as `seat devices 4, 5`.

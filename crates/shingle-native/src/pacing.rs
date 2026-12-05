@@ -8,6 +8,13 @@
 //! frame callback can be sent before the previous flip completed. A flip
 //! that never completes times out after [`FLIP_TIMEOUT`]; after
 //! [`MAX_FLIP_TIMEOUTS`] in a row the backend gives up.
+//!
+//! A flip that timed out may still be held by the kernel, as NVIDIA's
+//! first flips after a modeset can be: the scheduler then counts it as
+//! overdue ([`FrameScheduler::overdue`]) until a commit is accepted or
+//! its late event arrives, and a commit the kernel refuses with `EBUSY`
+//! meanwhile waits for that event ([`FrameScheduler::still_pending`])
+//! instead of failing.
 
 use std::time::{Duration, Instant};
 
@@ -53,6 +60,8 @@ impl FlipTimeout {
 pub struct FrameScheduler {
   state: State,
   timeouts: u32,
+  /// Whether a flip that timed out may still be pending in the kernel.
+  overdue: bool,
 }
 
 impl Default for FrameScheduler {
@@ -60,6 +69,7 @@ impl Default for FrameScheduler {
     Self {
       state: State::Paused,
       timeouts: 0,
+      overdue: false,
     }
   }
 }
@@ -89,11 +99,30 @@ impl FrameScheduler {
     true
   }
 
-  /// The frame was committed at `now` and its flip is awaited.
+  /// The frame was committed at `now` and its flip is awaited. The
+  /// kernel accepted it, so no older flip is pending any more.
   pub fn committed(&mut self, now: Instant) {
     if self.state == State::Rendering {
       self.state = State::FlipPending { since: now };
+      self.overdue = false;
     }
+  }
+
+  /// The frame's commit was refused with `EBUSY` at `now`: the kernel
+  /// still holds an older flip, whose event is awaited for another
+  /// [`FLIP_TIMEOUT`] without a frame of ours in flight.
+  pub fn still_pending(&mut self, now: Instant) {
+    if self.state == State::Rendering {
+      self.state = State::FlipPending { since: now };
+      self.overdue = true;
+    }
+  }
+
+  /// Whether a flip that timed out may still be pending in the kernel:
+  /// a full modeset would wait for it, and a commit may be refused with
+  /// `EBUSY` until its event arrives.
+  pub fn overdue(&self) -> bool {
+    self.overdue
   }
 
   /// The frame was not committed after all; another may start.
@@ -107,10 +136,13 @@ impl FrameScheduler {
   /// such as one completing after a pause, changes nothing.
   pub fn page_flip(&mut self) -> bool {
     if !self.flip_pending() {
+      // The late event of a flip that timed out ends its wait.
+      self.overdue = false;
       return false;
     }
     self.state = State::Idle;
     self.timeouts = 0;
+    self.overdue = false;
     true
   }
 
@@ -120,9 +152,11 @@ impl FrameScheduler {
     self.state = State::Paused;
   }
 
-  /// Drawing may start again, after a modeset.
+  /// Drawing may start again, after a modeset, which waited for any flip
+  /// the kernel held.
   pub fn resume(&mut self) {
     self.state = State::Idle;
+    self.overdue = false;
   }
 
   /// When the pending flip times out, if one is pending.
@@ -134,14 +168,16 @@ impl FrameScheduler {
   }
 
   /// Checks the pending flip at `now`. A flip pending for
-  /// [`FLIP_TIMEOUT`] or longer is dropped, leaving the scheduler idle,
-  /// and reported with the number of timeouts in a row.
+  /// [`FLIP_TIMEOUT`] or longer is dropped, leaving the scheduler idle
+  /// and the flip overdue, and reported with the number of timeouts in a
+  /// row.
   pub fn check_timeout(&mut self, now: Instant) -> Option<FlipTimeout> {
     let deadline = self.deadline()?;
     if now < deadline {
       return None;
     }
     self.state = State::Idle;
+    self.overdue = true;
     self.timeouts += 1;
     Some(FlipTimeout {
       consecutive: self.timeouts,
@@ -227,5 +263,42 @@ mod tests {
     scheduler.committed(start);
     let timeout = scheduler.check_timeout(start + FLIP_TIMEOUT).unwrap();
     assert_eq!(timeout.consecutive, 1, "a completed flip resets the count");
+  }
+
+  #[test]
+  fn a_timed_out_flip_stays_overdue_until_its_event_or_a_commit() {
+    let start = Instant::now();
+    let mut scheduler = idle();
+    scheduler.begin_frame();
+    scheduler.committed(start);
+    scheduler.check_timeout(start + FLIP_TIMEOUT).unwrap();
+    assert!(scheduler.overdue());
+    assert!(scheduler.can_render(), "frames are tried again at once");
+    // The kernel still holds it: the next commit is refused with EBUSY.
+    let busy = start + FLIP_TIMEOUT * 2;
+    assert!(scheduler.begin_frame());
+    scheduler.still_pending(busy);
+    assert_eq!(scheduler.state(), State::FlipPending { since: busy });
+    assert_eq!(scheduler.deadline(), Some(busy + FLIP_TIMEOUT));
+    assert!(scheduler.overdue());
+    // Its late event ends the wait; no frame of ours was in it, which
+    // the display knows from what it committed.
+    assert!(scheduler.page_flip());
+    assert!(!scheduler.overdue());
+    assert!(scheduler.can_render());
+    // A late event while idle only ends the overdue state.
+    scheduler.begin_frame();
+    scheduler.committed(busy);
+    scheduler.check_timeout(busy + FLIP_TIMEOUT).unwrap();
+    assert!(!scheduler.page_flip(), "nothing of ours is in flight");
+    assert!(!scheduler.overdue());
+    // An accepted commit means the kernel let go of the old flip.
+    scheduler.check_timeout(busy);
+    scheduler.begin_frame();
+    scheduler.committed(busy);
+    scheduler.check_timeout(busy + FLIP_TIMEOUT).unwrap();
+    scheduler.begin_frame();
+    scheduler.committed(busy + FLIP_TIMEOUT);
+    assert!(!scheduler.overdue());
   }
 }

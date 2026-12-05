@@ -238,7 +238,17 @@ pub(crate) struct FakeKms {
   pub(crate) ranges: HashMap<(u32, String), (u64, u64)>,
   /// The real driver's rules, if this is one's card.
   pub(crate) rules: Option<DriverRules>,
+  /// Whether blocking commits act as NVIDIA's do
+  /// ([`FakeKms::nvidia_blocking`]).
+  pub(crate) nvidia_blocking: bool,
+  /// How long blocking commits would have blocked their caller on the
+  /// real driver, as [`FakeKms::nvidia_blocking`] models it.
+  pub(crate) blocked: Duration,
 }
+
+/// How long nvidia-drm waits for a CRTC's pending flips after a blocking
+/// commit before it gives up on them (`Flip event timeout on head`).
+pub(crate) const NVIDIA_FLIP_WAIT: Duration = Duration::from_secs(3);
 
 impl FakeKms {
   /// One connected `HDMI-A-1` (connector 1) that CRTC 2 with primary
@@ -284,7 +294,19 @@ impl FakeKms {
       property_lists: HashMap::new(),
       ranges: HashMap::new(),
       rules: None,
+      nvidia_blocking: false,
+      blocked: Duration::ZERO,
     }
+  }
+
+  /// Makes blocking commits act as nvidia-drm's: instead of `EBUSY`, a
+  /// blocking commit of a CRTC whose flip is still pending is accepted,
+  /// then waits [`NVIDIA_FLIP_WAIT`] for that flip, which never comes,
+  /// adding the wait to `blocked`, and lets go of it, sending its event.
+  /// Nonblocking commits are refused with `EBUSY` meanwhile, as before.
+  pub(crate) fn nvidia_blocking(mut self) -> Self {
+    self.nvidia_blocking = true;
+    self
   }
 
   /// Shares the card, so a test can look at it while a display owns it.
@@ -922,12 +944,29 @@ impl KmsDevice for FakeKms {
       error = self.refuse(request, flags, &names);
     }
     let touched = self.touched(request, &names);
+    let held: Vec<CrtcId> =
+      touched.intersection(&self.pending).copied().collect();
+    let waits = self.nvidia_blocking && !flags.contains(CommitFlags::NONBLOCK);
     if error.is_none()
-      && !touched.is_disjoint(&self.pending)
+      && !held.is_empty()
       && !flags.contains(CommitFlags::TEST_ONLY)
     {
-      // The kernel allows one pending commit per CRTC.
-      error = Some(16);
+      if waits {
+        // nvidia-drm queues a blocking commit behind the held flip, waits
+        // for the CRTC's flips and, timing out, completes them itself.
+        for crtc in held {
+          self.blocked += NVIDIA_FLIP_WAIT;
+          self.pending.remove(&crtc);
+          self.events.push_back(PageFlip {
+            crtc,
+            sequence: 0,
+            time: Duration::ZERO,
+          });
+        }
+      } else {
+        // The kernel allows one pending commit per CRTC.
+        error = Some(16);
+      }
     }
     // Modes and routing need ALLOW_MODESET; turning planes on and off
     // does not.

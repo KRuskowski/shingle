@@ -28,10 +28,13 @@
 //!   [`Display::dispatch_flips`] to route page-flip events by CRTC and turn
 //!   them into [`PresentInfo`] for `wp_presentation`.
 //! - **Failures**: a flip that does not complete within a second is
-//!   dropped and followed by a blocking modeset of that output; three in a
-//!   row are fatal ([`Display::check_timeout`]). A commit refused with
-//!   `EACCES` or `EPERM` means the seat took DRM master away and counts as
-//!   a pause.
+//!   dropped, and the output draws again without blocking; the kernel may
+//!   still hold that flip, so a commit refused with `EBUSY` then waits for
+//!   its late event rather than failing. A second timeout in a row is
+//!   followed by a blocking modeset of that output, a third is fatal
+//!   ([`Display::check_timeout`]). A flip with a render fence that timed
+//!   out turns render fences off. A commit refused with `EACCES` or
+//!   `EPERM` means the seat took DRM master away and counts as a pause.
 //! - **Pause and resume** ([`Display::pause`], [`Display::resume`]):
 //!   nothing is committed while the seat is disabled; on resume the card
 //!   is probed again and a full modeset follows.
@@ -243,6 +246,11 @@ struct InFlight {
   cursor_only: bool,
   /// It was a `PAGE_FLIP_ASYNC` flip, not synchronized with the vblank.
   tearing: bool,
+  /// The plane waited for a render fence (`IN_FENCE_FD`).
+  fenced: bool,
+  /// None of ours: the kernel refused our commit with `EBUSY` while it
+  /// still held an older flip, whose late event is awaited.
+  stale: bool,
 }
 
 /// One output being driven, with its own frame cycle.
@@ -563,6 +571,9 @@ pub struct Display {
   features: PlaneFeatures,
   /// Why the card refused `IN_FENCE_FD`, which no frame gets since.
   fences_refused: Option<String>,
+  /// Outputs whose frame was dropped by a flip timeout or a refused
+  /// commit, which should draw again ([`Display::take_redraws`]).
+  redraws: BTreeSet<String>,
   /// Whether the log said that tearing is asked for but cannot be had.
   told_no_tearing: bool,
   /// Whether the session lock hides every client
@@ -627,6 +638,7 @@ impl Display {
       async_flips,
       features: PlaneFeatures::default(),
       fences_refused: None,
+      redraws: BTreeSet::new(),
       told_no_tearing: false,
       hiding: false,
       blanks: BTreeMap::new(),
@@ -1020,13 +1032,18 @@ impl Display {
     if request.is_empty() {
       return Ok(());
     }
-    let result = self
-      .device
+    let device = self.device.as_mut();
+    let result = device
       .commit(
         &request,
         CommitFlags::TEST_ONLY | CommitFlags::ALLOW_MODESET,
       )
-      .and_then(|()| self.device.commit(&request, CommitFlags::ALLOW_MODESET));
+      .and_then(|()| {
+        diagnostics::timed(
+          || "the modeset of every output".into(),
+          || device.commit(&request, CommitFlags::ALLOW_MODESET),
+        )
+      });
     match result {
       Ok(()) => {
         self.retired.clear();
@@ -1062,13 +1079,19 @@ impl Display {
       &lit.state(self.blank_for(lit)),
       &Teardown::default(),
     );
-    let result = self
-      .device
+    let name = lit.name().to_owned();
+    let device = self.device.as_mut();
+    let result = device
       .commit(
         &request,
         CommitFlags::TEST_ONLY | CommitFlags::ALLOW_MODESET,
       )
-      .and_then(|()| self.device.commit(&request, CommitFlags::ALLOW_MODESET));
+      .and_then(|()| {
+        diagnostics::timed(
+          || format!("the modeset of {name}"),
+          || device.commit(&request, CommitFlags::ALLOW_MODESET),
+        )
+      });
     let lit = &mut self.lit[index];
     match result {
       Ok(()) => {
@@ -1335,6 +1358,8 @@ impl Display {
           lit.in_flight = InFlight {
             cursor_only: framebuffer.is_none(),
             tearing,
+            fenced: use_fence.is_some(),
+            stale: false,
           };
           if framebuffer.is_some() {
             lit.shows_clients = !hiding;
@@ -1356,6 +1381,25 @@ impl Display {
             "the page flip was refused ({error}); waiting for the seat"
           ));
           lit.scheduler.pause();
+          return;
+        }
+        // The kernel still holds an earlier flip, one that timed out: no
+        // option of this commit is to blame. Wait for that flip's event,
+        // without blocking, and draw again after it.
+        Err(error) if error.raw_os_error() == Some(EBUSY) => {
+          if let Some(buffers) = &mut lit.cursor.buffers {
+            buffers.abandon();
+          }
+          diagnostics::log(&format!(
+            "{name}: the kernel still holds an earlier page flip ({error}); \
+             waiting for its event"
+          ));
+          lit.scheduler.still_pending(now);
+          lit.in_flight = InFlight {
+            stale: true,
+            ..InFlight::default()
+          };
+          self.redraws.insert(name);
           return;
         }
         Err(error) if tearing => {
@@ -1629,7 +1673,8 @@ impl Display {
     name: &str,
     importer: &mut dyn ScanoutImporter,
   ) {
-    if !self.ready_on(name) {
+    // A blocking flip would wait for a flip the kernel may still hold.
+    if !self.ready_on(name) || self.flip_overdue(name) {
       return;
     }
     let Some(index) = self.lit.iter().position(|lit| lit.name() == name) else {
@@ -1733,10 +1778,17 @@ impl Display {
   ) -> io::Result<()> {
     let request =
       atomic::flip(&self.lit[index].output.props, scanout.current());
-    let result = self
-      .device
-      .commit(&request, CommitFlags::TEST_ONLY)
-      .and_then(|()| self.device.commit(&request, CommitFlags::default()));
+    let name = self.lit[index].name().to_owned();
+    let device = self.device.as_mut();
+    let result =
+      device
+        .commit(&request, CommitFlags::TEST_ONLY)
+        .and_then(|()| {
+          diagnostics::timed(
+            || format!("the blocking flip of {name} to new buffers"),
+            || device.commit(&request, CommitFlags::default()),
+          )
+        });
     if let Err(error) = result {
       scanout.destroy(self.device.as_mut());
       return Err(error);
@@ -1788,9 +1840,10 @@ impl Display {
       if !lit.scheduler.page_flip() {
         continue;
       }
-      // A flip of the cursor plane alone showed no frame.
+      // A flip of the cursor plane alone showed no frame, nor did the
+      // late flip a refused commit waited for.
       let in_flight = std::mem::take(&mut lit.in_flight);
-      if in_flight.cursor_only {
+      if in_flight.cursor_only || in_flight.stale {
         continue;
       }
       lit.scanout.presented();
@@ -1822,6 +1875,19 @@ impl Display {
     presented
   }
 
+  /// The outputs that lost a frame to a flip timeout or to a commit the
+  /// kernel refused while it held an older flip, since the last call:
+  /// each should draw a frame again once it is ready.
+  pub fn take_redraws(&mut self) -> Vec<String> {
+    std::mem::take(&mut self.redraws).into_iter().collect()
+  }
+
+  /// Whether a page flip of output `name` timed out and may still be
+  /// held by the kernel ([`FrameScheduler::overdue`]).
+  pub fn flip_overdue(&self, name: &str) -> bool {
+    self.find(name).is_some_and(|lit| lit.scheduler.overdue())
+  }
+
   /// When the first pending flip of any output times out.
   pub fn deadline(&self) -> Option<Instant> {
     self
@@ -1832,17 +1898,29 @@ impl Display {
   }
 
   /// Checks every output's pending flip at `now`. A flip pending for a
-  /// second is logged and dropped, and a blocking modeset of that output
-  /// shows its current buffer again. The third timeout in a row of one
-  /// output is [`Fatal`].
+  /// second is logged and dropped, and the output asks for a frame again
+  /// ([`Display::take_redraws`]). The kernel may still hold the flip, as
+  /// NVIDIA's driver holds the first fenced flips after a modeset; a
+  /// commit refused with `EBUSY` then waits for its event, and nothing
+  /// blocks. A flip that had a render fence turns render fences off. The
+  /// second timeout in a row of one output is followed by a blocking
+  /// modeset of it, which shows its current buffer again and makes the
+  /// kernel let go of the flip; the third is [`Fatal`].
   pub fn check_timeout(&mut self, now: Instant) -> Result<(), Fatal> {
     for index in 0..self.lit.len() {
       let Some(timeout) = self.lit[index].scheduler.check_timeout(now) else {
         continue;
       };
+      let lit = &mut self.lit[index];
+      let in_flight = std::mem::take(&mut lit.in_flight);
+      let name = lit.name().to_owned();
+      let what = if in_flight.stale {
+        "the earlier page flip"
+      } else {
+        "the page flip"
+      };
       diagnostics::log(&format!(
-        "{}: the page flip did not complete within 1 s ({} in a row)",
-        self.lit[index].name(),
+        "{name}: {what} did not complete within 1 s ({} in a row)",
         timeout.consecutive
       ));
       if timeout.fatal() {
@@ -1850,6 +1928,23 @@ impl Display {
           "{} page flips in a row did not complete",
           timeout.consecutive
         )));
+      }
+      if in_flight.fenced && self.fences_refused.is_none() {
+        let reason =
+          format!("a page flip with IN_FENCE_FD on {name} did not complete");
+        diagnostics::log(&format!(
+          "frames wait for the GPU before their flip from now on, because \
+           {reason}"
+        ));
+        self.fences_refused = Some(reason);
+      }
+      self.redraws.insert(name.clone());
+      if timeout.consecutive < 2 {
+        diagnostics::log(&format!(
+          "{name}: drawing again without a modeset; a refused commit waits \
+           for the late flip"
+        ));
+        continue;
       }
       if let Err(error) = self.modeset_one(index) {
         diagnostics::log(&format!("the recovery modeset failed: {error}"));
@@ -2534,7 +2629,11 @@ fn change_name(change: &ConnectorChange) -> &str {
 /// Waits at most [`crate::gpu::GPU_WAIT`] for `fence`, for a frame whose
 /// plane cannot wait for it itself.
 fn wait_for(fence: &RenderFence) {
-  if !fence.wait(crate::gpu::GPU_WAIT) {
+  let signalled = diagnostics::timed(
+    || "waiting for the frame's render fence".into(),
+    || fence.wait(crate::gpu::GPU_WAIT),
+  );
+  if !signalled {
     diagnostics::log(&format!(
       "the frame's render fence did not signal within {} ms; flipping \
        anyway",
@@ -2555,6 +2654,8 @@ mod intel_tests;
 mod lock_tests;
 #[cfg(test)]
 mod planes_tests;
+#[cfg(test)]
+mod stall_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

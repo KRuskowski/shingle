@@ -2065,3 +2065,89 @@ fn the_dpms_timeout_wakes_the_loop_on_time() {
     "DPMS went off on time"
   );
 }
+
+// NVIDIA holds the first fenced flips after a modeset: the flip times
+// out, the next commit is refused with EBUSY, and the event comes late.
+// The loop never blocks meanwhile, clients and IPC are served, and
+// zero-copy scanout stays.
+#[test]
+fn a_held_flip_keeps_clients_served_without_blocking() {
+  let mut card = FakeKms::single_output().nvidia_blocking();
+  card.in_formats = Some(in_formats_blob(
+    &[FORMAT_XRGB8888],
+    &[(1, 0, MODIFIER_LINEAR)],
+  ));
+  let mut fixture =
+    Fixture::with_scanout(test_config(), card, Some(ScanoutChoice::Auto));
+  fixture.gpu.importer.borrow_mut().fences = true;
+  settle(&mut fixture);
+  fixture.client_frame();
+  assert!(fixture.flip_pending(), "the kernel holds the fenced flip");
+  let callbacks = fixture.client.events.frames.len();
+  fixture.now += crate::pacing::FLIP_TIMEOUT;
+  fixture.step();
+  let (accepted, flags) = {
+    let card = fixture.card.borrow();
+    let (_, flags, accepted) = card.commits.last().cloned().unwrap();
+    (accepted, flags)
+  };
+  assert_eq!(
+    (flags, accepted),
+    (FLIP, false),
+    "a new frame is tried at once and refused with EBUSY"
+  );
+  let display = fixture.backend.display();
+  assert!(display.flip_overdue("HDMI-A-1"));
+  assert!(display.fences_allowed().is_err(), "fences are off now");
+  assert_eq!(
+    display.scanout_status("HDMI-A-1"),
+    Some(ScanoutStatus::ZeroCopy(MODIFIER_LINEAR))
+  );
+  // Clients and IPC are served while the flip is held.
+  let reply = fixture.ipc(r#"{"method":"input/list-devices","data":{}}"#);
+  assert!(reply.starts_with('['), "{reply}");
+  fixture.client_frame();
+  assert_eq!(fixture.card.borrow().blocked, Duration::ZERO);
+  // The held flip completes late; it presented nothing of ours, and the
+  // next frame flips at once.
+  fixture.flip(Duration::from_millis(1500), 7);
+  assert_eq!(fixture.client.events.frames.len(), callbacks);
+  assert!(fixture.flip_pending(), "the next frame was committed");
+  assert_eq!(fixture.last_commit().1, FLIP);
+  fixture.flip(Duration::from_secs(2), 8);
+  assert!(fixture.client.events.frames.len() > callbacks);
+  assert_eq!(
+    presented_flags(&fixture).last(),
+    Some(&(FLIP_FEEDBACK | ZERO_COPY))
+  );
+  assert_eq!(
+    fixture.card.borrow().blocked,
+    Duration::ZERO,
+    "never blocked"
+  );
+}
+
+#[test]
+fn slow_turns_are_logged_with_their_slow_phases() {
+  let ms = Duration::from_millis;
+  assert_eq!(
+    super::slow_turn(ms(99), &[("display", ms(99))]),
+    None,
+    "a quick turn is not"
+  );
+  assert_eq!(
+    super::slow_turn(
+      ms(3015),
+      &[
+        ("seat and input", ms(2)),
+        ("display", ms(3001)),
+        ("frames", ms(12))
+      ]
+    ),
+    Some(
+      "a turn of the event loop took 3015 ms (display 3001 ms, frames 12 \
+       ms); clients waited"
+        .into()
+    )
+  );
+}
