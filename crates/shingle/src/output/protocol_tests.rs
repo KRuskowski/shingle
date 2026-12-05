@@ -1394,3 +1394,47 @@ fn layer_surfaces_come_below_or_above_the_windows_and_stack_per_output() {
   assert_eq!(stacking(&compositor, "HEADLESS-1"), [second, first]);
   let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_popup_is_placed_on_its_parents_output_with_its_offset() {
+  use wayland_protocols::xdg::shell::client::xdg_positioner::{
+    Anchor, ConstraintAdjustment, Gravity, XdgPositioner,
+  };
+  let (mut compositor, path) = two_outputs();
+  let mut client = TestClient::connect(&mut compositor, &path);
+  let (toplevel, window) = mapped(&mut compositor, &mut client, "browser");
+  move_to(&mut compositor, window, "HEADLESS-2");
+  client.roundtrip(&mut compositor);
+  assert_eq!(compositor.state.active().id, id("HEADLESS-1"));
+  let geometry = compositor.window_geometry(window).expect("mapped");
+  assert!(geometry.x >= 1280, "on HEADLESS-2: {geometry:?}");
+  let tooltip = |y: i32| {
+    move |positioner: &XdgPositioner| {
+      positioner.set_size(100, 30);
+      positioner.set_anchor_rect(10, y, 1, 1);
+      positioner.set_anchor(Anchor::BottomRight);
+      positioner.set_gravity(Gravity::BottomRight);
+      positioner.set_offset(0, 21);
+      positioner.set_constraint_adjustment(
+        ConstraintAdjustment::SlideX
+          | ConstraintAdjustment::SlideY
+          | ConstraintAdjustment::FlipY,
+      );
+    }
+  };
+  // Below the pointer by the offset, and on HEADLESS-2 where its parent
+  // is, not slid onto the active HEADLESS-1.
+  client.popup(&mut compositor, &toplevel, tooltip(10));
+  assert_eq!(
+    client.events.popup_configures.pop(),
+    Some((11, 32, 100, 30))
+  );
+  // At the bottom of HEADLESS-2 it flips above the anchor.
+  let bottom = 600 - geometry.y - 20;
+  client.popup(&mut compositor, &toplevel, tooltip(bottom));
+  assert_eq!(
+    client.events.popup_configures.pop(),
+    Some((11, bottom - 21 - 30, 100, 30))
+  );
+  let _ = std::fs::remove_file(path);
+}

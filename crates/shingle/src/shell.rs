@@ -2564,18 +2564,7 @@ impl Dispatch<XdgWmBase, ()> for CompositorState {
     match request {
       xdg_wm_base::Request::Destroy => {}
       xdg_wm_base::Request::CreatePositioner { id } => {
-        data_init.init(
-          id,
-          Mutex::new(Positioner {
-            size: (0, 0),
-            anchor_rect: Rect::default(),
-            anchor: xdg_positioner::Anchor::None,
-            gravity: xdg_positioner::Gravity::None,
-            reactive: false,
-            parent_size: None,
-            parent_configure: None,
-          }),
-        );
+        data_init.init(id, Mutex::new(Positioner::new()));
       }
       xdg_wm_base::Request::GetXdgSurface { id, surface } => {
         let object = surface.id();
@@ -2656,8 +2645,19 @@ impl Dispatch<XdgPositioner, Mutex<Positioner>> for CompositorState {
       } => {
         positioner.gravity = gravity;
       }
-      xdg_positioner::Request::SetConstraintAdjustment { .. } => {}
-      xdg_positioner::Request::SetOffset { .. } => {}
+      xdg_positioner::Request::SetConstraintAdjustment {
+        constraint_adjustment,
+      } => {
+        positioner.adjustment = match constraint_adjustment {
+          WEnum::Value(adjustment) => adjustment,
+          WEnum::Unknown(bits) => {
+            xdg_positioner::ConstraintAdjustment::from_bits_truncate(bits)
+          }
+        };
+      }
+      xdg_positioner::Request::SetOffset { x, y } => {
+        positioner.offset = (x, y);
+      }
       xdg_positioner::Request::SetReactive => positioner.reactive = true,
       xdg_positioner::Request::SetParentSize {
         parent_width,
@@ -3119,75 +3119,202 @@ struct Positioner {
   anchor_rect: Rect,
   anchor: xdg_positioner::Anchor,
   gravity: xdg_positioner::Gravity,
+  /// `set_offset`: moves the popup from where anchor and gravity put it.
+  offset: (i32, i32),
+  /// `set_constraint_adjustment`: how the popup may be moved back onto
+  /// its output.
+  adjustment: xdg_positioner::ConstraintAdjustment,
   reactive: bool,
   parent_size: Option<(i32, i32)>,
   parent_configure: Option<u32>,
 }
 
+impl Positioner {
+  fn new() -> Self {
+    Self {
+      size: (0, 0),
+      anchor_rect: Rect::default(),
+      anchor: xdg_positioner::Anchor::None,
+      gravity: xdg_positioner::Gravity::None,
+      offset: (0, 0),
+      adjustment: xdg_positioner::ConstraintAdjustment::empty(),
+      reactive: false,
+      parent_size: None,
+      parent_configure: None,
+    }
+  }
+}
+
+/// Where a popup with `positioner` goes, relative to its parent's window
+/// geometry: placed on the output holding its anchor point, else on the
+/// active one.
 fn popup_geometry(
   state: &CompositorState,
   parent: &ObjectId,
   positioner: &Positioner,
 ) -> Rect {
-  use xdg_positioner::{Anchor, Gravity};
-
+  let Some(parent_geometry) = surface_geometry(state, parent) else {
+    return place_popup(positioner, None);
+  };
   let rect = positioner.anchor_rect;
-  let (anchor_x, anchor_y) = match positioner.anchor {
-    Anchor::None => (rect.width as i64 / 2, rect.height as i64 / 2),
-    Anchor::Top => (rect.width as i64 / 2, 0),
-    Anchor::Bottom => (rect.width as i64 / 2, rect.height as i64),
-    Anchor::Left => (0, rect.height as i64 / 2),
-    Anchor::Right => (rect.width as i64, rect.height as i64 / 2),
-    Anchor::TopLeft => (0, 0),
-    Anchor::BottomLeft => (0, rect.height as i64),
-    Anchor::TopRight => (rect.width as i64, 0),
-    Anchor::BottomRight => (rect.width as i64, rect.height as i64),
-    _ => (0, 0),
+  let anchor_x = f64::from(parent_geometry.x)
+    + f64::from(rect.x)
+    + f64::from(rect.width) / 2.0;
+  let anchor_y = f64::from(parent_geometry.y)
+    + f64::from(rect.y)
+    + f64::from(rect.height) / 2.0;
+  // The parent's output, not the active one: a tooltip of a window on
+  // one monitor was moved onto whichever monitor had the focus.
+  let output = crate::surface_outputs::output_at(state, anchor_x, anchor_y)
+    .and_then(|id| state.outputs.get(&id))
+    .map_or(state.active().rect, |output| output.rect);
+  let bounds = Rect::new(
+    output.x.saturating_sub(parent_geometry.x),
+    output.y.saturating_sub(parent_geometry.y),
+    output.width,
+    output.height,
+  );
+  place_popup(positioner, Some(bounds))
+}
+
+/// The popup's rectangle relative to its parent by `positioner`'s anchor,
+/// gravity and offset, kept inside `bounds` (in the same coordinates) as
+/// its constraint adjustment allows: flipped first, then slid, as
+/// wlroots' `wlr_xdg_positioner_rules_unconstrain_box` does.
+fn place_popup(positioner: &Positioner, bounds: Option<Rect>) -> Rect {
+  use xdg_positioner::ConstraintAdjustment as Adjust;
+
+  let unconstrained = popup_box(positioner, false, false);
+  let Some(bounds) = bounds else {
+    return unconstrained;
   };
-  let (gravity_x, gravity_y) = match positioner.gravity {
-    Gravity::None => (
-      -i64::from(positioner.size.0) / 2,
-      -i64::from(positioner.size.1) / 2,
-    ),
-    Gravity::Top => (
-      -i64::from(positioner.size.0) / 2,
-      -i64::from(positioner.size.1),
-    ),
-    Gravity::Bottom => (-i64::from(positioner.size.0) / 2, 0),
-    Gravity::Left => (
-      -i64::from(positioner.size.0),
-      -i64::from(positioner.size.1) / 2,
-    ),
-    Gravity::Right => (0, -i64::from(positioner.size.1) / 2),
-    Gravity::TopLeft => {
-      (-i64::from(positioner.size.0), -i64::from(positioner.size.1))
+  let adjust = positioner.adjustment;
+  let (mut flip_x, mut flip_y) = (false, false);
+  let mut placed = unconstrained;
+  let (over_x, over_y) = overflow(placed, bounds);
+  if over_x && adjust.contains(Adjust::FlipX) {
+    let flipped = popup_box(positioner, true, false);
+    if !overflow(flipped, bounds).0 {
+      flip_x = true;
     }
-    Gravity::BottomLeft => (-i64::from(positioner.size.0), 0),
-    Gravity::TopRight => (0, -i64::from(positioner.size.1)),
-    Gravity::BottomRight => (0, 0),
-    _ => (0, 0),
-  };
-  let mut x = i64::from(rect.x) + anchor_x + gravity_x;
-  let mut y = i64::from(rect.y) + anchor_y + gravity_y;
-  if let Some(parent_geometry) = surface_geometry(state, parent) {
-    let output = state.active().rect;
-    let global_x = i64::from(parent_geometry.x) + x;
-    let global_y = i64::from(parent_geometry.y) + y;
-    let max_x = i64::from(output.x) + i64::from(output.width)
-      - i64::from(positioner.size.0);
-    let max_y = i64::from(output.y) + i64::from(output.height)
-      - i64::from(positioner.size.1);
-    x =
-      global_x.clamp(i64::from(output.x), max_x) - i64::from(parent_geometry.x);
-    y =
-      global_y.clamp(i64::from(output.y), max_y) - i64::from(parent_geometry.y);
   }
-  Rect::new(
-    x.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-    y.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-    positioner.size.0 as u32,
-    positioner.size.1 as u32,
+  if over_y && adjust.contains(Adjust::FlipY) {
+    let flipped = popup_box(positioner, false, true);
+    if !overflow(flipped, bounds).1 {
+      flip_y = true;
+    }
+  }
+  if flip_x || flip_y {
+    placed = popup_box(positioner, flip_x, flip_y);
+  }
+  let (over_x, over_y) = overflow(placed, bounds);
+  if over_x && adjust.contains(Adjust::SlideX) {
+    placed.x = slide(placed.x, placed.width, bounds.x, bounds.width);
+  }
+  if over_y && adjust.contains(Adjust::SlideY) {
+    placed.y = slide(placed.y, placed.height, bounds.y, bounds.height);
+  }
+  placed
+}
+
+/// Whether `rect` reaches outside `bounds` horizontally and vertically.
+fn overflow(rect: Rect, bounds: Rect) -> (bool, bool) {
+  let outside = |start: i32, size: u32, low: i32, extent: u32| {
+    let end = i64::from(start) + i64::from(size);
+    i64::from(start) < i64::from(low)
+      || end > i64::from(low) + i64::from(extent)
+  };
+  (
+    outside(rect.x, rect.width, bounds.x, bounds.width),
+    outside(rect.y, rect.height, bounds.y, bounds.height),
   )
+}
+
+/// `start` moved so that `size` from it lies in `extent` from `low`, or
+/// to `low` when it is larger.
+fn slide(start: i32, size: u32, low: i32, extent: u32) -> i32 {
+  let high = i64::from(low) + i64::from(extent) - i64::from(size);
+  let start = i64::from(start).min(high).max(i64::from(low));
+  start.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// The popup's box by anchor, gravity and offset, with the horizontal or
+/// vertical ones inverted for a flip.
+fn popup_box(positioner: &Positioner, flip_x: bool, flip_y: bool) -> Rect {
+  let rect = positioner.anchor_rect;
+  let (horizontal, vertical) = anchor_sides(positioner.anchor);
+  let (gravity_horizontal, gravity_vertical) =
+    gravity_sides(positioner.gravity);
+  let flip = |side: i8, flipped: bool| if flipped { -side } else { side };
+  let (horizontal, vertical) =
+    (flip(horizontal, flip_x), flip(vertical, flip_y));
+  let (gravity_horizontal, gravity_vertical) = (
+    flip(gravity_horizontal, flip_x),
+    flip(gravity_vertical, flip_y),
+  );
+  let along = |start: i32, extent: u32, side: i8| -> i64 {
+    let start = i64::from(start);
+    match side {
+      -1 => start,
+      1 => start + i64::from(extent),
+      _ => start + i64::from(extent) / 2,
+    }
+  };
+  let (width, height) = (
+    i64::from(positioner.size.0.max(0)),
+    i64::from(positioner.size.1.max(0)),
+  );
+  let towards = |size: i64, side: i8| match side {
+    -1 => -size,
+    1 => 0,
+    _ => -size / 2,
+  };
+  let (offset_x, offset_y) = positioner.offset;
+  let offset_x = if flip_x { -offset_x } else { offset_x };
+  let offset_y = if flip_y { -offset_y } else { offset_y };
+  let x = along(rect.x, rect.width, horizontal)
+    + i64::from(offset_x)
+    + towards(width, gravity_horizontal);
+  let y = along(rect.y, rect.height, vertical)
+    + i64::from(offset_y)
+    + towards(height, gravity_vertical);
+  let clamp =
+    |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+  Rect::new(clamp(x), clamp(y), width as u32, height as u32)
+}
+
+/// The sides of the anchor rectangle `anchor` names: -1 for left or top,
+/// 1 for right or bottom, 0 for the middle.
+fn anchor_sides(anchor: xdg_positioner::Anchor) -> (i8, i8) {
+  use xdg_positioner::Anchor;
+  match anchor {
+    Anchor::Top => (0, -1),
+    Anchor::Bottom => (0, 1),
+    Anchor::Left => (-1, 0),
+    Anchor::Right => (1, 0),
+    Anchor::TopLeft => (-1, -1),
+    Anchor::BottomLeft => (-1, 1),
+    Anchor::TopRight => (1, -1),
+    Anchor::BottomRight => (1, 1),
+    _ => (0, 0),
+  }
+}
+
+/// The directions `gravity` grows the popup in from the anchor point, as
+/// [`anchor_sides`].
+fn gravity_sides(gravity: xdg_positioner::Gravity) -> (i8, i8) {
+  use xdg_positioner::Gravity;
+  match gravity {
+    Gravity::Top => (0, -1),
+    Gravity::Bottom => (0, 1),
+    Gravity::Left => (-1, 0),
+    Gravity::Right => (1, 0),
+    Gravity::TopLeft => (-1, -1),
+    Gravity::BottomLeft => (-1, 1),
+    Gravity::TopRight => (1, -1),
+    Gravity::BottomRight => (1, 1),
+    _ => (0, 0),
+  }
 }
 
 struct SessionLockData;
@@ -4764,3 +4891,6 @@ mod tests {
     assert_eq!(configures_of(&client, &toplevel, from), []);
   }
 }
+
+#[cfg(test)]
+mod popup_tests;

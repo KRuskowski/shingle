@@ -99,7 +99,9 @@ use wayland_protocols::{
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
   },
   xdg::{
-    shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+    shell::client::{
+      xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+    },
     xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1},
   },
   xwayland::shell::v1::client::{xwayland_shell_v1, xwayland_surface_v1},
@@ -210,6 +212,9 @@ pub(crate) struct Events {
   pub(crate) configures: Vec<(ObjectId, i32, i32)>,
   /// Every `xdg_toplevel.configure`, in order, with its state list.
   pub(crate) configure_states: Vec<(ObjectId, i32, i32, Vec<u32>)>,
+  /// Every `xdg_popup.configure`: x, y, width and height relative to the
+  /// parent.
+  pub(crate) popup_configures: Vec<(i32, i32, i32, i32)>,
   /// Toplevels that received `xdg_toplevel.close`, in order.
   pub(crate) closes: Vec<ObjectId>,
   /// Every `wl_pointer` event, in order.
@@ -615,6 +620,33 @@ impl TestClient {
       _xdg_surface: xdg_surface,
       toplevel,
     }
+  }
+
+  /// Creates an `xdg_popup` of `parent` placed by the positioner that
+  /// `rules` sets up, and commits it without a buffer; its configure is in
+  /// `events.popup_configures` after the round trip.
+  pub(crate) fn popup(
+    &mut self,
+    compositor: &mut Compositor,
+    parent: &Toplevel,
+    rules: impl FnOnce(&xdg_positioner::XdgPositioner),
+  ) -> (wl_surface::WlSurface, xdg_popup::XdgPopup) {
+    let wl_compositor = self.bind::<wl_compositor::WlCompositor>(4);
+    let wm_base = self.bind::<xdg_wm_base::XdgWmBase>(1);
+    let positioner = wm_base.create_positioner(&self.handle, ());
+    rules(&positioner);
+    let surface = wl_compositor.create_surface(&self.handle, ());
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &self.handle, ());
+    let popup = xdg_surface.get_popup(
+      Some(&parent._xdg_surface),
+      &positioner,
+      &self.handle,
+      (),
+    );
+    positioner.destroy();
+    surface.commit();
+    self.roundtrip(compositor);
+    (surface, popup)
   }
 
   /// Creates a `width` by `height` ARGB8888 shm buffer in a pool of its
@@ -1080,6 +1112,39 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Events {
       }
       xdg_toplevel::Event::Close => events.closes.push(toplevel.id()),
       _ => {}
+    }
+  }
+}
+
+impl Dispatch<xdg_positioner::XdgPositioner, ()> for Events {
+  fn event(
+    _: &mut Self,
+    _: &xdg_positioner::XdgPositioner,
+    _: xdg_positioner::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+  }
+}
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for Events {
+  fn event(
+    events: &mut Self,
+    _: &xdg_popup::XdgPopup,
+    event: xdg_popup::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    if let xdg_popup::Event::Configure {
+      x,
+      y,
+      width,
+      height,
+    } = event
+    {
+      events.popup_configures.push((x, y, width, height));
     }
   }
 }
