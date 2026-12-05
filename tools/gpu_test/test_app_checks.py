@@ -158,6 +158,31 @@ class AppsTest(unittest.TestCase):
                      ['firefox'])
     self.assertIn('select', app_checks.STEPS)
 
+  def test_only_firefox_has_the_buttons_step(self):
+    self.assertEqual([app.name for app in app_checks.APPS if app.buttons],
+                     ['firefox'])
+    self.assertIn('buttons', app_checks.STEPS)
+    self.assertIn('firefox-buttons', app_checks.CHECKS)
+
+  def test_config_changes_replace_sections_and_merge_mappings(self):
+    changed = app_checks.config({'workspaces': {'width': 3},
+                                 'outputs': [{'name': 'HEADLESS-1'}],
+                                 'window_rules': ['a rule']})
+    self.assertEqual(changed['workspaces'], {'width': 3, 'height': 1})
+    self.assertEqual(changed['outputs'], [{'name': 'HEADLESS-1'}])
+    self.assertEqual(changed['window_rules'], ['a rule'])
+    self.assertEqual(app_checks.config()['outputs'],
+                     [dict(output) for output in app_checks.OUTPUTS])
+
+  def test_the_button_setups_have_unique_names_and_valid_outputs(self):
+    names = [name for name, _ in app_checks.BUTTON_SETUPS]
+    self.assertEqual(len(names), len(set(names)))
+    for _, changes in app_checks.BUTTON_SETUPS:
+      outputs = app_checks.config(changes)['outputs']
+      self.assertEqual([output['name'] for output in outputs],
+                       [f'HEADLESS-{index + 1}'
+                        for index in range(len(outputs))])
+
   def test_only_vlc_has_an_orphan_dialog(self):
     orphans = [app.name for app in app_checks.APPS if app.orphan_dialog]
     self.assertEqual(orphans, ['vlc'])

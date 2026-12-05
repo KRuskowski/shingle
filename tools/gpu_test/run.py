@@ -243,7 +243,8 @@ REHEARSAL_HOME_VARIABLE = 'SHINGLE_REHEARSAL_HOME'
 APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
               'app-okular', 'app-evince', 'app-mpv', 'app-vlc', 'app-gimp',
               'app-inkscape', 'app-libreoffice', 'app-firefox',
-              'app-chromium', 'app-google-chrome', 'app-rofi', 'app-dunst')
+              'app-chromium', 'app-google-chrome', 'app-rofi', 'app-dunst',
+              'firefox-buttons')
 # checks.GROUPS, dmabuf_checks.GROUPS, output_checks.GROUPS,
 # nested_output_checks.GROUPS, wayfire_checks.GROUPS,
 # vswipe_checks.GROUPS, decoration_checks.GROUPS and

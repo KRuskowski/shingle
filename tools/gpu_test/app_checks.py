@@ -79,8 +79,8 @@ TOKEN_TYPED = 'shingle typed 42'
 BROWSER_SETTLE = 8
 TOKEN_PASTED = 'shingle pasted 7'
 STEPS = ('maps', 'tiles', 'draws', 'focus', 'typing', 'popup', 'dialog',
-         'copy', 'paste', 'select', 'resize-tiler', 'resize-drag', 'fullscreen',
-         'workspace', 'output', 'close', 'protocol', 'crash')
+         'copy', 'paste', 'select', 'buttons', 'resize-tiler', 'resize-drag',
+         'fullscreen', 'workspace', 'output', 'close', 'protocol', 'crash')
 # US layout: characters typed with Shift, and the key of each.
 SHIFTED = {'_': 'KEY_MINUS', '+': 'KEY_EQUAL', ':': 'KEY_SEMICOLON',
            '"': 'KEY_APOSTROPHE', '<': 'KEY_COMMA', '>': 'KEY_DOT',
@@ -112,6 +112,60 @@ SELECT_CHANGE = 30
 SELECT_ROW = 0.5
 # Seconds between the page's title and the click on its <select>.
 SELECT_SETTLE = 2
+# The buttons step's pages: one that writes when it loaded into its title,
+# so that a reload changes the title, and the second tab's.
+LOADED_PAGE = ("data:text/html,<script>document.title='loaded-'+Date.now()"
+               '</script>')
+SECOND_PAGE = 'data:text/html,<title>second-tab</title>'
+# Seconds the pointer rests on a toolbar button before it is pressed, long
+# enough for Firefox's tooltip to show.
+HOVER_SECONDS = 1.5
+# How the buttons step clicks, as (name, nudge, motion): resting still,
+# moving `motion` pixels between the press and the release as a hand does,
+# and first nudged `nudge` pixels right and down, onto where Shingle put
+# Firefox's tooltip before it took the positioner's offset.
+CLICK_MOTIONS = (('still', 0, 0), ('moving', 0, 4), ('nudged', 3, 0))
+# Where the buttons step clicks, from the top left of Firefox's window, or
+# its top right for a negative x: the second (selected) tab's close
+# button, and the reload button.
+TAB_CLOSE_AT = (476, 22)
+RELOAD_AT = (96, 64)
+# The tab drag between the rounds of clicks: from the middle of the first
+# tab, this many pixels to the right.
+TAB_DRAG_AT = (150, 22)
+TAB_DRAG = 60
+# At most this many wl_data_source.action events in one tab drag: one per
+# change. Echoing every answer of Firefox's made thousands.
+DRAG_ACTIONS = 20
+# The setups the firefox-buttons group runs in, as (name, config changes):
+# the sweep's, its first output at scale 1.5, and one like the operator's
+# workstation, where Firefox is on the middle of three monitors, at 1.5,
+# with its focus, dialog and tiling options.
+WORKSTATION_OUTPUTS = (
+    {'name': 'HEADLESS-1', 'mode': '1680x1050@60',
+     'position': {'x': 0, 'y': 0}},
+    {'name': 'HEADLESS-2', 'mode': '3840x2160@60', 'scale': 1.5,
+     'position': {'x': 1680, 'y': 0}},
+    {'name': 'HEADLESS-3', 'mode': '2560x1440@60',
+     'position': {'x': 4240, 'y': 0}},
+)
+BUTTON_SETUPS = (
+    ('firefox', {}),
+    ('firefox-scale-1.5', {'outputs': [dict(OUTPUTS[0], scale=1.5),
+                                       OUTPUTS[1]]}),
+    ('firefox-workstation', {
+        'outputs': list(WORKSTATION_OUTPUTS),
+        'workspaces': {'width': 3, 'height': 3},
+        'tiling': {'gaps': {'top': 0, 'right': 0, 'bottom': 0, 'left': 0,
+                            'inner': 1}},
+        'behavior': {'all_dialogs_modal': True,
+                     'keep_last_toplevel_activated': True,
+                     'preferred_decoration_mode': 'client'},
+        'focus': {'highlight': {'enabled': True, 'style': 'pop'}},
+        'window_rules': ['on created if app_id is "firefox-esr" then '
+                         'start_on_output "HEADLESS-2"'],
+    }),
+)
 MODIFIERS = {'ctrl': 'KEY_LEFTCTRL', 'shift': 'KEY_LEFTSHIFT',
              'alt': 'KEY_LEFTALT', 'super': 'KEY_LEFTMETA'}
 NAMED_KEYS = {'esc': 'KEY_ESC', 'enter': 'KEY_ENTER', 'tab': 'KEY_TAB',
@@ -480,7 +534,7 @@ class App:
                dialog=None, fullscreen_key=None, environment=None,
                heavy=False, prepare=None, kind='wayland', map_timeout=None,
                copy_paste=True, dismiss=None, orphan_dialog=None,
-               select=False):
+               select=False, buttons=False):
     """`command` may contain `{dir}` (the app's files) and `{home}`.
 
     `text` is how typed text is checked: 'shell' (typed commands write a
@@ -492,7 +546,8 @@ class App:
     closed before the scenario. `orphan_dialog`, when set, says why the
     app's dialog has no parent, so that it is tiled as Wayfire tiles it:
     the dialog step then checks only that it is drawn, focused and
-    closed. `select` runs the <select> step (SELECT_PAGE)."""
+    closed. `select` runs the <select> step (SELECT_PAGE), and `buttons`
+    the toolbar buttons step."""
     self.name = name
     self.command = command
     self.text = text
@@ -508,6 +563,7 @@ class App:
     self.dismiss = dismiss
     self.orphan_dialog = orphan_dialog
     self.select = select
+    self.buttons = buttons
 
 def changed_box(before, after, area):
   """The box (left, top, right, bottom) of the tallest run of rows of
@@ -638,7 +694,7 @@ APPS = (
     App('firefox', ['firefox', '--no-remote', '--new-instance', '--profile',
                     '{dir}/profile', 'about:blank'],
         text='browser', dialog='ctrl+o', heavy=True, prepare=_prepare_firefox,
-        select=True),
+        select=True, buttons=True),
     App('chromium', ['chromium', *CHROMIUM_FLAGS], text='browser',
         dialog='ctrl+o', heavy=True),
     App('google-chrome', ['google-chrome', *CHROMIUM_FLAGS], text='browser',
@@ -646,10 +702,12 @@ APPS = (
 )
 SPECIAL = ('rofi', 'dunst')
 GROUPS = ('apps',) + tuple(f'app-{app.name}' for app in APPS) + tuple(
-    f'app-{name}' for name in SPECIAL)
+    f'app-{name}' for name in SPECIAL) + ('firefox-buttons',)
 
-def config():
-  """The YAML config of each sweep's Shingle, as JSON."""
+def config(changes=None):
+  """The YAML config of each sweep's Shingle, as JSON, with `changes`:
+  a section given there replaces the sweep's, but for the keys of a
+  section that both give as mappings, which are merged."""
   result = json.loads(json.dumps(checks.BASE_CONFIG))
   result['xwayland'] = {'mode': 'lazy'}
   result['workspaces'] = {'width': 2, 'height': 1}
@@ -659,6 +717,11 @@ def config():
   # the output still black from animate's startup fade.
   result['animate'] = {'open_animation': 'none', 'startup_duration_ms': 0}
   result['tiling'] = {'animation_duration': 0, 'gaps': dict(GAPS)}
+  for key, value in json.loads(json.dumps(changes or {})).items():
+    if isinstance(value, dict) and isinstance(result.get(key), dict):
+      result[key].update(value)
+    else:
+      result[key] = value
   return result
 
 class Bus:
@@ -688,12 +751,14 @@ class Bus:
 class Sweep:
   """One application's Shingle, bus, home and helpers."""
 
-  def __init__(self, binary, name, captures_directory):
+  def __init__(self, binary, name, captures_directory, changes=None):
     self.name = name
     self.before = namespace_pids()
+    settings = config(changes)
     self.shingle = checks.Shingle(
-        binary, f'app-{name}', config(),
-        backend=('--backend', 'offscreen', '--outputs', str(len(OUTPUTS))))
+        binary, f'app-{name}', settings,
+        backend=('--backend', 'offscreen', '--outputs',
+                 str(len(settings['outputs']))))
     self.directory = os.path.join(self.shingle.directory, 'app')
     self.home = os.path.join(self.directory, 'home')
     for sub in ('home', 'config', 'data', 'cache', 'runtime-x', 'files',
@@ -832,6 +897,29 @@ class Sweep:
     self.shingle.call('stipc/move_cursor', {'x': point[0], 'y': point[1]})
     self.shingle.call('stipc/feed_button', {'combo': button, 'mode': 'full'})
 
+  def hover_click(self, point, motion=0, nudge=0, hover=HOVER_SECONDS):
+    """Moves the STIPC pointer onto `point` in small steps, rests there
+    for `hover` seconds, moves `nudge` pixels right and down, and clicks
+    the left button, moving `motion` pixels right between the press and
+    the release."""
+    x, y = point
+    for index in range(4, -1, -1):
+      self.shingle.call('stipc/move_cursor', {'x': x - 3 * index, 'y': y})
+      time.sleep(0.03)
+    time.sleep(hover)
+    if nudge:
+      x, y = x + nudge, y + nudge
+      self.shingle.call('stipc/move_cursor', {'x': x, 'y': y})
+      time.sleep(0.2)
+    self.shingle.call('stipc/feed_button',
+                      {'combo': 'BTN_LEFT', 'mode': 'press'})
+    for step in range(1, motion + 1):
+      time.sleep(0.03)
+      self.shingle.call('stipc/move_cursor', {'x': x + step, 'y': y})
+    time.sleep(0.1)
+    self.shingle.call('stipc/feed_button',
+                      {'combo': 'BTN_LEFT', 'mode': 'release'})
+
   def x_properties(self, title):
     """WM_TRANSIENT_FOR, WM_CLIENT_LEADER and _NET_WM_WINDOW_TYPE of the
     X window named `title`, as xprop prints them, for the record."""
@@ -910,6 +998,8 @@ class Scenario:
     self.client = None
     self.main = None
     self.x11 = False
+    # The steps after `maps`, or None for all of them.
+    self.only = None
 
   def record(self, step, passed, detail=''):
     """One step's PASS or FAIL."""
@@ -948,11 +1038,13 @@ class Scenario:
     try:
       if not self.step_maps():
         return
-      for step in (self.step_tiles, self.step_draws, self.step_focus,
-                   self.step_typing, self.step_popup, self.step_dialog,
-                   self.step_copy_paste, self.step_select, self.step_resize,
-                   self.step_fullscreen, self.step_workspace,
-                   self.step_output, self.step_close):
+      steps = self.only or (
+          self.step_tiles, self.step_draws, self.step_focus,
+          self.step_typing, self.step_popup, self.step_dialog,
+          self.step_copy_paste, self.step_select, self.step_buttons,
+          self.step_resize, self.step_fullscreen, self.step_workspace,
+          self.step_output, self.step_close)
+      for step in steps:
         if step != self.step_close and self.main_view() is None:
           break
         try:
@@ -1348,6 +1440,172 @@ class Scenario:
     self.record('select', loaded and picked,
                 f'title {title()!r}, the dropdown at {box}')
 
+  def title(self):
+    """The main view's title, or ''."""
+    return (self.main_view() or {}).get('title', '')
+
+  def open_url(self, url, new_tab=False):
+    """Types `url` into the location bar, of a new tab if `new_tab`."""
+    self.sweep.chord('ctrl+t' if new_tab else 'ctrl+l')
+    time.sleep(1)
+    self.sweep.type_text(url, delay=0.01)
+    time.sleep(0.5)
+    self.sweep.chord('enter')
+
+  def toolbar_point(self, offset):
+    """A point `offset` (x, y) from the main view's top left, or from
+    its top right for a negative x."""
+    base = self.base()
+    x = offset[0] if offset[0] >= 0 else base['width'] + offset[0]
+    return (base['x'] + x, base['y'] + offset[1])
+
+  def step_buttons(self):
+    """Firefox's tab close and reload buttons work when clicked after the
+    pointer rested on them long enough for their tooltips: with the
+    pointer still, moving a few pixels between the press and the release,
+    and nudged onto where the tooltip shows; then again after a press
+    released outside the window, after a tab was dragged, and after a tab
+    was flicked so fast that the button was up before Firefox asked for
+    the drag (the operator's session, 2026-12-05). A drag must not echo
+    Firefox's answers back to it, and a drag asked for after the release
+    must end at once instead of eating the next click."""
+    if not self.app.buttons:
+      return self.skip('buttons', 'no toolbar buttons scenario')
+    self.open_url(LOADED_PAGE)
+    if not xw.wait_for(lambda: 'loaded-' in self.title(), timeout=20):
+      return self.record('buttons', False,
+                         f'the page did not load: {self.title()!r}')
+    problems = self.button_round('first')
+    self.release_outside()
+    problems += self.button_round('after a release outside')
+    actions = debug_events(self.log(), 'wl_data_source', 'action')
+    self.drag_tab()
+    echoed = debug_events(self.log(), 'wl_data_source', 'action') - actions
+    if echoed > DRAG_ACTIONS:
+      problems.append(f'a tab drag got {echoed} action events')
+    problems += self.button_round('after a tab drag')
+    problems += self.flick_ends()
+    problems += self.button_round('after a flicked tab')
+    self.record('buttons', not problems,
+                '; '.join(problems) or 'tab close and reload, still, '
+                'moving and nudged, after a release outside, a tab drag '
+                f'({echoed} action events) and a flicked tab')
+
+  def flick_ends(self):
+    """Flicks a tab; returns the problems if Firefox asked for a drag
+    that did not end without another click."""
+    log = self.log()
+    asked = debug_requests(log, 'wl_data_device', 'start_drag')
+    ended = (debug_events(log, 'wl_data_source', 'cancelled')
+             + debug_events(log, 'wl_data_source', 'dnd_drop_performed'))
+    self.drag_tab(flick=True)
+    log = self.log()
+    if debug_requests(log, 'wl_data_device', 'start_drag') == asked:
+      print(f'INFO {self.app.name}: the flicked tab started no drag',
+            flush=True)
+      return []
+    now = (debug_events(log, 'wl_data_source', 'cancelled')
+           + debug_events(log, 'wl_data_source', 'dnd_drop_performed'))
+    if now == ended:
+      return ['the drag Firefox asked for after the flick\'s release '
+              'was still going']
+    return []
+
+  def button_round(self, round_name):
+    """Clicks the tab close button of a second tab and the reload button,
+    in each of CLICK_MOTIONS; returns the problems."""
+    problems = []
+    for name, nudge, motion in CLICK_MOTIONS:
+      label = f'{round_name}, {name}'
+      self.open_url(SECOND_PAGE, new_tab=True)
+      if not xw.wait_for(lambda: 'second-tab' in self.title(), timeout=20):
+        problems.append(f'{label}: no second tab, {self.title()!r}')
+        continue
+      time.sleep(1)
+      self.sweep.capture(f'buttons-{name}-tabs')
+      popups = self.menus()[0]
+      self.sweep.hover_click(self.toolbar_point(TAB_CLOSE_AT), motion,
+                             nudge)
+      closed = xw.wait_for(lambda: 'loaded-' in self.title(), timeout=5)
+      self.sweep.capture(f'buttons-{name}-closed')
+      if closed:
+        # Firefox shows the first tab after the second closed, and after
+        # a click that only selected it; Ctrl+Tab tells them apart.
+        self.sweep.chord('ctrl+tab')
+        closed = not xw.wait_for(lambda: 'second-tab' in self.title(),
+                                 timeout=2)
+      if not closed:
+        problems.append(f'{label}: tab close left {self.title()!r}, '
+                        f'{self.menus()[0] - popups} popups shown')
+        self.sweep.chord('ctrl+w')
+        xw.wait_for(lambda: 'loaded-' in self.title(), timeout=5)
+      self.pointer_to_page()
+    for name, nudge, motion in CLICK_MOTIONS:
+      label = f'{round_name}, {name}'
+      before = self.title()
+      popups = self.menus()[0]
+      self.sweep.hover_click(self.toolbar_point(RELOAD_AT), motion, nudge)
+      reloaded = xw.wait_for(lambda: 'loaded-' in self.title()
+                             and self.title() != before, timeout=5)
+      self.sweep.capture(f'buttons-{name}-reloaded')
+      if not reloaded:
+        problems.append(f'{label}: reload left {self.title()!r}, '
+                        f'{self.menus()[0] - popups} popups shown')
+      self.pointer_to_page()
+    return problems
+
+  def pointer_to_page(self):
+    """Moves the pointer off the toolbar onto the page, so that the next
+    hover starts anew."""
+    base = self.base()
+    self.sweep.shingle.call(
+        'stipc/move_cursor', {'x': base['x'] + base['width'] // 2,
+                              'y': base['y'] + base['height'] // 2})
+    time.sleep(0.5)
+
+  def release_outside(self):
+    """Presses the left button on the page, drags out of the window
+    into the gap below it and releases there, as when selecting text."""
+    base = self.base()
+    x = base['x'] + base['width'] // 2
+    top = base['y'] + base['height'] // 2
+    bottom = base['y'] + base['height'] + GAPS['bottom'] // 2
+    self.sweep.shingle.call('stipc/move_cursor', {'x': x, 'y': top})
+    time.sleep(0.3)
+    self.sweep.shingle.call('stipc/feed_button',
+                            {'combo': 'BTN_LEFT', 'mode': 'press'})
+    for index in range(1, 21):
+      self.sweep.shingle.call('stipc/move_cursor', {
+          'x': x, 'y': top + (bottom - top) * index // 20})
+      time.sleep(0.02)
+    time.sleep(0.2)
+    self.sweep.shingle.call('stipc/feed_button',
+                            {'combo': 'BTN_LEFT', 'mode': 'release'})
+    time.sleep(0.3)
+    self.sweep.capture('buttons-released-outside')
+    self.pointer_to_page()
+
+  def drag_tab(self, flick=False):
+    """Drags the only tab right by TAB_DRAG pixels and drops it in the
+    tab strip, as a hand does by accident; a `flick` releases the button
+    right after the motion, before Firefox can start its drag."""
+    x, y = self.toolbar_point(TAB_DRAG_AT)
+    self.sweep.shingle.call('stipc/move_cursor', {'x': x, 'y': y})
+    time.sleep(0.3)
+    self.sweep.shingle.call('stipc/feed_button',
+                            {'combo': 'BTN_LEFT', 'mode': 'press'})
+    for step in range(1, TAB_DRAG + 1, 2 if not flick else 10):
+      self.sweep.shingle.call('stipc/move_cursor', {'x': x + step, 'y': y})
+      if not flick:
+        time.sleep(0.02)
+    if not flick:
+      time.sleep(0.3)
+    self.sweep.shingle.call('stipc/feed_button',
+                            {'combo': 'BTN_LEFT', 'mode': 'release'})
+    time.sleep(1)
+    self.sweep.capture('buttons-dragged')
+    self.pointer_to_page()
+
   def redrawn(self, step):
     """(passed, detail): the main view is drawn to its edges."""
     return self.wait_drawn(step, self.base)
@@ -1660,6 +1918,25 @@ def _bus_names(sweep):
       timeout=10)
   return done.stdout
 
+def firefox_buttons(results, binary, wl_probe, captures):
+  """Only Firefox's toolbar buttons step, without the rest of its
+  scenario."""
+  _prepare_namespace()
+  app = next(app for app in APPS if app.name == 'firefox')
+  for name, changes in BUTTON_SETUPS:
+    wait_for_load()
+    sweep = Sweep(binary, name, captures.directory, changes)
+    scenario = Scenario(results, sweep, app, wl_probe)
+    scenario.only = (scenario.step_focus, scenario.step_buttons,
+                     scenario.step_close)
+    print(f'INFO firefox: buttons in the setup {name}', flush=True)
+    try:
+      scenario.run()
+    finally:
+      panics = sweep.stop(results)
+      if panics:
+        scenario.record('crash', False, f'Shingle: {panics[:2]}')
+
 MATRIX = {}
 
 def _group(app):
@@ -1704,3 +1981,4 @@ CHECKS = {'apps': all_apps}
 CHECKS.update({f'app-{app.name}': _group(app) for app in APPS})
 CHECKS['app-rofi'] = _special(rofi_checks)
 CHECKS['app-dunst'] = _special(dunst_checks)
+CHECKS['firefox-buttons'] = firefox_buttons
