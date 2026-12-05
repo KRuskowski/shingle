@@ -889,6 +889,16 @@ The first machines are a Latitude 5400 (UHD 620, i915 display version 9) and a L
 2. Press Fn+F11 and Fn+F12 (the Latitudes' brightness keys): the panel dims and brightens by one step per press. `wev` (step 3) shows `brightnessdown` and `brightnessup` from the "Video Bus" or "Dell WMI hotkeys" device. Record the device name and whether the firmware also changed the brightness itself (two steps per press).
 3. Leave it idle past `idle.dpms_seconds`: the panel and its backlight go off; a key brings both back at the brightness set before.
 
+## Held page flips at startup
+
+Workspace `shingle-slow-start` (2026-12-05) changed what happens when NVIDIA holds the first page flips after login ([design](design/native-backend.md#held-page-flips-on-nvidia)); only the workstation's next login can show the result. This is not a bring-up step: log in from SDDM as usual, then read the log.
+
+1. Log in. Expected: the autostart clients (kitty, Chrome, Firefox, the panel) are usable within a few seconds, not after about 40 s.
+2. Read the start of this login: `awk '/seat seat0 enabled/{n=NR} {l[NR]=$0} END{for(i=n;i<=NR;i++) print l[i]}' ~/.local/state/shingle/native.log | grep -v 'page flip seq' | head -60`. Every line now starts with the local time and the seconds since start, such as `2026-12-05 18:49:27.123 +0.512 shingle: ...`.
+3. Expected if the flips are held again, per output: `DP-1: the page flip did not complete within 1 s (1 in a row)` about a second after `zero-copy scanout`, then once `frames wait for the GPU before their flip from now on, because a page flip with IN_FENCE_FD on DP-1 did not complete`, then `DP-1: drawing again without a modeset; a refused commit waits for the late flip` and possibly `DP-1: the kernel still holds an earlier page flip (Device or resource busy (os error 16)); waiting for its event`. If the held flip completes late, nothing more follows and the outputs stay on zero-copy. If it does not, `DP-1: the earlier page flip did not complete within 1 s (2 in a row)` and `the modeset of DP-1 took N ms` follow, N up to about 3000 on NVIDIA. Lines that must not appear any more: `the card refused IN_FENCE_FD: Device or resource busy` and `back to copy scanout, because the page flip to a GBM buffer failed: Device or resource busy`.
+4. Any step that blocked the loop 100 ms or more is in the log with its time: `the modeset of every output took N ms`, `the blocking flip of DP-1 to new buffers took N ms`, `creating the renderer took N ms`, `waiting for the frame's render fence took N ms`, and `a turn of the event loop took N ms (...); clients waited` with the phases that took 10 ms or more. In `~/.local/state/shingle/session.log` the same lines carry the same timestamps, and `Xwayland ready on :1, N ms after its start` gives Xwayland's start.
+5. Record in [status.md](status.md#slow-native-start-on-nvidia): the time from `seat seat0 enabled` to the first client being usable, every line of steps 3 and 4 with its timestamp, and whether the outputs are on zero-copy afterwards (`grep scanout`). If the flips were held, try one login with `SHINGLE_IN_FENCE=0` in the session's environment: no timeout then would confirm the render fence as the cause.
+
 ## Results
 
 Record results in [status.md](status.md#with-real-clients). None of the steps above has been run yet: the test machine does not exist so far.
