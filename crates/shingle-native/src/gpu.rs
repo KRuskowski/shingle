@@ -55,6 +55,8 @@ pub struct Card {
   pub boot_vga: bool,
   /// Its PCI slot, such as `0000:01:00.0`, if it is a PCI device.
   pub pci_slot: Option<String>,
+  /// Its kernel driver, such as `nvidia` or `i915`, if sysfs names one.
+  pub driver: Option<String>,
 }
 
 /// The number of a `cardN` name, which excludes connector entries such as
@@ -75,6 +77,15 @@ fn pci_slot(uevent: &str) -> Option<String> {
     .map(|slot| slot.trim().to_owned())
 }
 
+/// The kernel driver from a sysfs `uevent` file's `DRIVER=` line.
+fn driver(uevent: &str) -> Option<String> {
+  uevent
+    .lines()
+    .find_map(|line| line.strip_prefix("DRIVER="))
+    .map(|driver| driver.trim().to_owned())
+    .filter(|driver| !driver.is_empty())
+}
+
 /// Lists the cards under `root` (the real one is `/sys/class/drm`), by
 /// number. Their nodes are under `/dev/dri`.
 pub fn enumerate_cards(root: &Path) -> io::Result<Vec<Card>> {
@@ -88,15 +99,16 @@ pub fn enumerate_cards(root: &Path) -> io::Result<Vec<Card>> {
     let device = entry.path().join("device");
     let boot_vga = fs::read_to_string(device.join("boot_vga"))
       .is_ok_and(|value| value.trim() == "1");
-    let pci_slot = fs::read_to_string(device.join("uevent"))
-      .ok()
-      .and_then(|uevent| pci_slot(&uevent));
+    let uevent = fs::read_to_string(device.join("uevent")).ok();
+    let pci_slot = uevent.as_deref().and_then(pci_slot);
+    let driver = uevent.as_deref().and_then(driver);
     cards.push((
       number,
       Card {
         devnode: Path::new("/dev/dri").join(&name),
         boot_vga,
         pci_slot,
+        driver,
       },
     ));
   }
@@ -119,6 +131,7 @@ pub fn card_order(cards: &[Card], forced: Option<&OsStr>) -> Vec<Card> {
           devnode: path.to_owned(),
           boot_vga: false,
           pci_slot: None,
+          driver: None,
         }),
     ];
   }
@@ -870,6 +883,8 @@ pub(crate) mod tests {
     assert!(!cards[0].boot_vga);
     assert_eq!(cards[1].pci_slot.as_deref(), Some("0000:01:00.0"));
     assert_eq!(cards[2].pci_slot, None);
+    assert_eq!(cards[1].driver.as_deref(), Some("amdgpu"));
+    assert_eq!(cards[2].driver, None);
     fs::remove_dir_all(root).unwrap();
   }
 
@@ -878,6 +893,7 @@ pub(crate) mod tests {
       devnode: PathBuf::from(format!("/dev/dri/card{n}")),
       boot_vga,
       pci_slot: Some(format!("0000:0{n}:00.0")),
+      driver: None,
     }
   }
 

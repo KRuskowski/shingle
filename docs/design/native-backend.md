@@ -1233,6 +1233,8 @@ What changed (crates/shingle-native/src/display.rs, `check_timeout` and `flip`; 
 
 The next login's log decides whether fences are the cause; [native-testing.md](../native-testing.md#held-page-flips-at-startup) says what to look for.
 
+The next login (2026-12-06, build 7902097) showed it: all three first fenced flips were held, never completed, and each output's recovery modeset blocked about 6.1 s (`the modeset of DP-1 took 6233 ms`, then HDMI-A-1 6147 ms and HDMI-A-2 6144 ms), so the loop stood still for 18.6 s and clients were usable about 21.5 s after the seat opened. Render fences are now off on the `nvidia` kernel driver by default, as in KWin (crates/shingle-native/src/features.rs, `PlaneFeatures::for_driver`, with the card's driver read from sysfs `DRIVER=` in crates/shingle-native/src/gpu.rs, `enumerate_cards`); `SHINGLE_IN_FENCE=1` uses them anyway. The held-flip handling above stays for any other cause.
+
 ## Sleeping when idle
 
 Measured on the Latitude 5450 on 2026-11-28, native Shingle with nothing on screen changing (0 page flips in 5 s) used about 1.7 s of CPU a minute and made about 64 voluntary context switches a second: the loop woke every 16 ms (`TICK` in `Backend::timeout`), and the compositor's own 50 ms housekeeping timerfd woke it as well. Wayfire sleeps in its event loop until a descriptor or a timer fires. Shingle now does the same: no backend has a fixed tick, every source of work has a descriptor or a deadline, and the longest sleep is a safety cap, `shingle_frontend::MAX_SLEEP` (1 s, crates/shingle-frontend/src/lib.rs).

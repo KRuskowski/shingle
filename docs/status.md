@@ -386,6 +386,8 @@ Likely cause, from the code and nvidia-drm's source (no run on the workstation y
 
 Not verified on hardware: the operator's next login decides whether the held fenced flips recur and whether render fences are their cause; what to read in native.log is in [native-testing.md](native-testing.md#held-page-flips-at-startup).
 
+On the workstation, 2026-12-06 (build 7902097, operator's login): the held fenced flips recurred on all three outputs, each recovery modeset blocked about 6.1 s, one loop turn took 18.6 s and clients were usable about 21.5 s after the seat opened. Render fences are now off on the `nvidia` driver by default (`PlaneFeatures::for_driver`, `SHINGLE_IN_FENCE=1` overrides), with 2 new unit tests; the next login should log `the nvidia driver holds page flips that carry IN_FENCE_FD` and no flip timeouts.
+
 ### Clock widget
 
 `shingle-clock` (crates/shingle-clock), docs/design/clock-widget.md ([features.md](features.md#clock-widget)). Its Decisions were taken on the operator's behalf and wait for review.
@@ -405,7 +407,7 @@ Not verified on hardware: the operator's next login decides whether the held fen
 
 ### Automated
 
-`cargo test --workspace --no-fail-fast` runs 2304 tests and ignores 7 (2026-12-06, after `shingle-ff-clip-super`, on the host with its render node, none failing). Its 8 new tests ([Firefox: Super and the context menu's clipboard](#firefox-super-and-the-context-menus-clipboard)): 3 in crates/shingle/src/input/held_key_tests.rs, 3 in crates/shingle-frontend/src/frontend/tests/held_keys.rs and 2 in crates/shingle/src/input/popup_focus_tests.rs. tools/gpu_test's Python tests run 289, 7 new in test_firefox_input_checks.py (the WAYLAND_DEBUG keyboard parser and its held-key count, the page title, the popup's rectangle and its item rows).
+`cargo test --workspace --no-fail-fast` runs 2306 tests and ignores 7 (2026-12-06, after `shingle-nvidia-fence`, on the host with its render node, none failing). Its 8 new tests ([Firefox: Super and the context menu's clipboard](#firefox-super-and-the-context-menus-clipboard)): 3 in crates/shingle/src/input/held_key_tests.rs, 3 in crates/shingle-frontend/src/frontend/tests/held_keys.rs and 2 in crates/shingle/src/input/popup_focus_tests.rs. tools/gpu_test's Python tests run 289, 7 new in test_firefox_input_checks.py (the WAYLAND_DEBUG keyboard parser and its held-key count, the page title, the popup's rectangle and its item rows).
 
 Before it it ran 2296 tests and ignored 7 (2026-12-05, after `shingle-slow-start`, on the host with its render node, none failing). Its 10 new tests ([Slow native start on NVIDIA](#slow-native-start-on-nvidia)): 3 in crates/shingle-native/src/display/stall_tests.rs (held first flips on three zero-copy outputs waited for without blocking, a flip held past a second timeout recovered with a modeset, the old recovery's 9 s of blocking on the NVIDIA-like fake), 2 in crates/shingle-native/src/host/tests.rs (clients and IPC served while a flip is held; the slow-turn log line), 1 in crates/shingle-native/src/pacing.rs (the overdue state), 2 in crates/shingle-native/src/diagnostics.rs (slow steps) and 2 in crates/shingle/src/messages.rs (the timestamp format and the wall clock).
 

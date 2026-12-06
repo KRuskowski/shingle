@@ -227,8 +227,13 @@ pub fn run(
   }
   let mut display = display;
   display.set_scanout_choice(choice);
-  let (features, warnings) =
+  let (mut features, warnings) =
     PlaneFeatures::from_env(&|name| std::env::var_os(name));
+  let driver = cards
+    .iter()
+    .find(|card| card.devnode == devnode)
+    .and_then(|card| card.driver.as_deref());
+  features.for_driver(driver, std::env::var_os("SHINGLE_IN_FENCE").as_deref());
   for line in warnings.iter().chain(
     [
       &features.no_cursor_plane,
@@ -383,6 +388,7 @@ mod tests {
       devnode: PathBuf::from(format!("/dev/dri/card{n}")),
       boot_vga: n == 1,
       pci_slot: Some(slot.to_owned()),
+      driver: None,
     }
   }
 

@@ -14,8 +14,13 @@
 //!
 //! Unset, empty or `1` leaves a feature on; any other value too, with a
 //! warning for the log.
+//!
+//! Render fences are also off on NVIDIA's proprietary driver unless
+//! `SHINGLE_IN_FENCE=1` asks for them ([`PlaneFeatures::for_driver`]):
+//! there the first flips that carried `IN_FENCE_FD` never completed, and
+//! KWin does not use it on that driver either.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 /// Which features an override turned off, each with the reason the log
 /// gives.
@@ -85,6 +90,28 @@ impl PlaneFeatures {
       no_in_fence: fence,
     };
     (features, warnings)
+  }
+}
+
+impl PlaneFeatures {
+  /// Turns render fences off when the card's kernel `driver` is NVIDIA's
+  /// (`nvidia`), unless `in_fence`, the value of `SHINGLE_IN_FENCE`, is
+  /// `1`. On the operator's RTX 3060 every first flip with `IN_FENCE_FD`
+  /// was held by the kernel, and the recovery modesets stalled startup
+  /// for about 20 s.
+  pub fn for_driver(&mut self, driver: Option<&str>, in_fence: Option<&OsStr>) {
+    if self.no_in_fence.is_some() || in_fence.is_some_and(|value| value == "1")
+    {
+      return;
+    }
+    if driver == Some("nvidia") {
+      self.no_in_fence = Some(
+        "the nvidia driver holds page flips that carry IN_FENCE_FD, so the \
+         renderer waits for the GPU before each flip (SHINGLE_IN_FENCE=1 \
+         uses fences anyway)"
+          .to_owned(),
+      );
+    }
   }
 }
 
@@ -159,6 +186,36 @@ mod tests {
     assert_eq!(
       warnings,
       ["SHINGLE_IN_FENCE=no is neither 0 nor 1; leaving it on"]
+    );
+  }
+
+  #[test]
+  fn nvidia_turns_fences_off_unless_asked_for() {
+    let mut features = PlaneFeatures::default();
+    features.for_driver(Some("nvidia"), None);
+    assert!(features.no_in_fence.as_deref().unwrap().contains("nvidia"));
+
+    let mut features = PlaneFeatures::default();
+    features.for_driver(Some("nvidia"), Some(OsStr::new("1")));
+    assert_eq!(features, PlaneFeatures::default());
+
+    for driver in [Some("i915"), Some("amdgpu"), None] {
+      let mut features = PlaneFeatures::default();
+      features.for_driver(driver, None);
+      assert_eq!(features, PlaneFeatures::default(), "{driver:?}");
+    }
+  }
+
+  #[test]
+  fn an_override_keeps_its_own_reason_on_nvidia() {
+    let (mut features, _) = read(&[("SHINGLE_IN_FENCE", "0")]);
+    features.for_driver(Some("nvidia"), Some(OsStr::new("0")));
+    assert_eq!(
+      features.no_in_fence.as_deref(),
+      Some(
+        "SHINGLE_IN_FENCE=0 makes the renderer wait for the GPU before each \
+         flip"
+      )
     );
   }
 }
