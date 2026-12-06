@@ -268,6 +268,9 @@ pub(crate) struct PopupRole {
   pub(crate) resource: XdgPopup,
   pub(crate) parent: ObjectId,
   pub(crate) relative: Rect,
+  /// Whether the client asked for an explicit grab (`xdg_popup.grab`),
+  /// which lets a click on the popup give it the keyboard.
+  pub(crate) grab: bool,
 }
 
 /// The shell globals but `ext_session_lock_manager_v1`, which comes with
@@ -2508,6 +2511,7 @@ pub(crate) fn assign_pending_popup(
       resource: popup.clone(),
       parent: parent.clone(),
       relative,
+      grab: false,
     }));
     serials.clear();
     *initial_acked = false;
@@ -2823,6 +2827,7 @@ impl Dispatch<XdgSurface, XdgSurfaceData> for CompositorState {
             resource: popup.clone(),
             parent,
             relative,
+            grab: false,
           }));
           serials.clear();
           *initial_acked = false;
@@ -3058,7 +3063,17 @@ impl Dispatch<XdgPopup, XdgPopupData> for CompositorState {
           surface.buffer = None;
         }
       }
-      xdg_popup::Request::Grab { .. } => {}
+      xdg_popup::Request::Grab { .. } => {
+        if let Some(object) = object
+          && let Some(surface) = state.surfaces.get_mut(&object)
+          && let Role::Xdg {
+            kind: Some(XdgKind::Popup(popup)),
+            ..
+          } = &mut surface.role
+        {
+          popup.grab = true;
+        }
+      }
       xdg_popup::Request::Reposition { positioner, token } => {
         let Some(object) = object else {
           return;

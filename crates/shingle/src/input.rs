@@ -651,11 +651,8 @@ fn focus_object(
   // window's keyboard focus, or the client closes them as it does any
   // menu on a focus loss (Wayfire focuses the view's main surface).
   let object = role_surface(state, object);
-  let keyboard_target = if state.focus_main_surface_instead_of_popup {
-    main_surface(state, object)
-  } else {
-    object
-  };
+  let keyboard_target =
+    main_surface(state, object, state.focus_main_surface_instead_of_popup);
   set_keyboard_focus(state, Some(keyboard_target));
   set_pointer_focus(state, Some(pointer_target));
   if let Some(window) = window {
@@ -693,8 +690,21 @@ pub(crate) fn role_surface(
   object
 }
 
-/// Walks nested popups to their main surface for the optional Qt workaround.
-fn main_surface(state: &CompositorState, mut object: ObjectId) -> ObjectId {
+/// The surface a click on popup `object` gives the keyboard: the first
+/// popup up its chain that holds an explicit grab (`xdg_popup.grab`), or
+/// the toplevel or layer surface the chain hangs from. A popup without a
+/// grab never takes the keyboard, as in wlroots' compositors, where only
+/// a grab moves it there: Firefox's context menus have none, and a click
+/// on one that took the keyboard from its window closed the menu before
+/// the release could choose Paste or Copy (the operator's session,
+/// 2026-12-06). With `skip_grabs`, the
+/// `focus_main_surface_instead_of_popup` workaround for Qt, grabbing
+/// popups are passed over too.
+fn main_surface(
+  state: &CompositorState,
+  mut object: ObjectId,
+  skip_grabs: bool,
+) -> ObjectId {
   loop {
     let Some(surface) = state.surfaces.get(&object) else {
       return object;
@@ -706,7 +716,7 @@ fn main_surface(state: &CompositorState, mut object: ObjectId) -> ObjectId {
     else {
       return object;
     };
-    if popup.parent == object {
+    if popup.parent == object || (popup.grab && !skip_grabs) {
       return object;
     }
     object = popup.parent.clone();
@@ -2565,5 +2575,7 @@ mod tests {
 mod held_key_tests;
 #[cfg(test)]
 mod implicit_grab_tests;
+#[cfg(test)]
+mod popup_focus_tests;
 #[cfg(test)]
 mod subsurface_tests;
