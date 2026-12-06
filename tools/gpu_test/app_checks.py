@@ -87,7 +87,7 @@ SHIFTED = {'_': 'KEY_MINUS', '+': 'KEY_EQUAL', ':': 'KEY_SEMICOLON',
            '?': 'KEY_SLASH', '(': 'KEY_9', ')': 'KEY_0', '#': 'KEY_3',
            '!': 'KEY_1', '@': 'KEY_2', '%': 'KEY_5', '&': 'KEY_7',
            '*': 'KEY_8', '{': 'KEY_LEFTBRACE', '}': 'KEY_RIGHTBRACE',
-           '|': 'KEY_BACKSLASH', '~': 'KEY_GRAVE'}
+           '|': 'KEY_BACKSLASH', '~': 'KEY_GRAVE', '$': 'KEY_4'}
 PLAIN = {' ': 'KEY_SPACE', '\n': 'KEY_ENTER', '-': 'KEY_MINUS',
          '=': 'KEY_EQUAL', ';': 'KEY_SEMICOLON', "'": 'KEY_APOSTROPHE',
          ',': 'KEY_COMMA', '.': 'KEY_DOT', '/': 'KEY_SLASH',

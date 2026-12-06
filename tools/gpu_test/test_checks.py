@@ -191,6 +191,7 @@ class PatternTest(unittest.TestCase):
     import dmabuf_checks
     import drag_icon_checks
     import colour_checks
+    import firefox_input_checks
     import focus_across_checks
     import focus_checks
     import launcher_checks
@@ -273,14 +274,14 @@ class PatternTest(unittest.TestCase):
         + idle_checks.GROUPS + focus_across_checks.GROUPS
         + clock_checks.GROUPS + clock_feed_checks.GROUPS
         + wcm_checks.GROUPS + drag_effects_checks.GROUPS
-        + app_checks.GROUPS,
+        + app_checks.GROUPS + firefox_input_checks.GROUPS,
         checks.run.CHECK_GROUPS)
     # Every DB-4 and DB-5 group runs NVIDIA Vulkan clients but `syncobj`,
     # `resize-nested` runs nested Shingle on NVIDIA, and the swept
     # applications use the GPU.
     self.assertEqual(tuple(group for group in dmabuf_checks.GROUPS
                            if group != 'syncobj') + ('resize-nested',)
-                     + app_checks.GROUPS,
+                     + app_checks.GROUPS + firefox_input_checks.GROUPS,
                      checks.run.MODESET_GROUPS)
     self.assertEqual(set(checks.all_checks()), set(checks.run.CHECK_GROUPS))
 

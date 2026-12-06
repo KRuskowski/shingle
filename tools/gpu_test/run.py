@@ -186,7 +186,10 @@ and a flat drag with `[move] effects = false`.
 (app_checks.py) is the
 application compatibility sweep: every installed application, one at a
 time, through a scripted scenario against offscreen Shingle, and
-`app-NAME` runs one of them.
+`app-NAME` runs one of them. `--checks firefox-super firefox-clipboard`
+(firefox_input_checks.py) checks that Firefox is left with no key held
+after Super bindings, Expo and the switcher, and copy and paste through
+its context menu, its keys and kitty.
 
 It exits with the command's status, or 1 when a check failed. With
 `--checks` it prints one PASS or FAIL line per check and INFO lines for
@@ -205,7 +208,8 @@ test_rehearsal_checks.py, test_first_frame_checks.py,
 test_straddle_checks.py, test_expo_checks.py,
 test_screenshot_checks.py, test_power_checks.py,
 test_focus_across_checks.py, test_clock_checks.py,
-test_clock_feed_checks.py, test_drag_effects_checks.py).
+test_clock_feed_checks.py, test_drag_effects_checks.py,
+test_firefox_input_checks.py).
 The work directory under `target/` is removed afterwards unless `--keep`
 is given.
 """
@@ -245,6 +249,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
               'app-inkscape', 'app-libreoffice', 'app-firefox',
               'app-chromium', 'app-google-chrome', 'app-rofi', 'app-dunst',
               'firefox-buttons')
+# firefox_input_checks.GROUPS: Firefox's modifiers and clipboard.
+FIREFOX_INPUT_GROUPS = ('firefox-super', 'firefox-clipboard')
 # checks.GROUPS, dmabuf_checks.GROUPS, output_checks.GROUPS,
 # nested_output_checks.GROUPS, wayfire_checks.GROUPS,
 # vswipe_checks.GROUPS, decoration_checks.GROUPS and
@@ -271,12 +277,13 @@ CHECK_GROUPS = ('offscreen', 'nested', 'baseline', 'buffers', 'shm',
                 'first-frame', 'straddle', 'expo', 'screenshot',
                 'power', 'power-keyboard', 'idle', 'focus-across', 'clock',
                 'clock-window', 'clock-feeds', 'wcm',
-                'drag-effects') + APP_GROUPS
+                'drag-effects') + APP_GROUPS + FIREFOX_INPUT_GROUPS
 # DB-4's and DB-5's groups whose NVIDIA Vulkan swapchains need
 # nvidia-modeset, and nested Shingle's on NVIDIA in `resize-nested`;
 # `syncobj` runs no Vulkan client.
-MODESET_GROUPS = ('dmabuf', 'browsers', 'xwayland', 'nested-gpu', 'nodmabuf',
-                  'weston', 'nosyncobj', 'resize-nested') + APP_GROUPS
+MODESET_GROUPS = (('dmabuf', 'browsers', 'xwayland', 'nested-gpu',
+                   'nodmabuf', 'weston', 'nosyncobj', 'resize-nested')
+                  + APP_GROUPS + FIREFOX_INPUT_GROUPS)
 
 def allowed_devices(modeset):
   """The device nodes, relative to /dev, that the namespace exposes."""

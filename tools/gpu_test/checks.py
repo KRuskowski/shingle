@@ -782,6 +782,7 @@ def all_checks():
   import drag_icon_checks
   import dmabuf_checks
   import expo_checks
+  import firefox_input_checks
   import first_frame_checks
   import focus_across_checks
   import focus_checks
@@ -815,7 +816,7 @@ def all_checks():
           **app_checks.CHECKS, **idle_checks.CHECKS,
           **focus_across_checks.CHECKS, **clock_checks.CHECKS,
           **clock_feed_checks.CHECKS, **wcm_checks.CHECKS,
-          **drag_effects_checks.CHECKS}
+          **drag_effects_checks.CHECKS, **firefox_input_checks.CHECKS}
 
 def run_checks(groups, binary, wl_probe, captures_directory=None):
   """Runs the check `groups` in order; returns 0 when all passed."""

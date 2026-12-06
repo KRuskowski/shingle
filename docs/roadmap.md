@@ -183,6 +183,10 @@ Part 1 built in workspace `shingle-wcm-redesign` (2026-11-29), with its open que
 
 The operator's report of 2026-12-05: in Firefox, reload and the tab close button "do not work any more" in the native session. Workspace `shingle-ff-buttons` ([status.md](status.md#firefox-toolbar-buttons)): not reproduced with STIPC input on the session's build or on master, in three setups including one like the workstation; the app sweep now clicks both buttons (group `firefox-buttons` alone). Fixed on the way: popups take their positioner's offset and constraint adjustment on their parent's output (Firefox's tooltips sat on the pointer's tip), a drag asked for after the button's release is cancelled instead of eating the next click, and a drag no longer echoes Firefox's answers back thousands of times a second. Open: the operator's check with this build; if the buttons still fail, a `WAYLAND_DEBUG=1` log of Firefox from that moment.
 
+## 15. Firefox: Super held and the context menu's clipboard
+
+The operator's report of 2026-12-06 from the native session (build `4190c48`): Firefox behaves as if Super were held after Super bindings, and copy and paste through Firefox's context menu fail (Ctrl+C then the menu's Paste, and the menu's Copy then Ctrl+V), while Ctrl+C with Ctrl+V and the middle-click primary selection work. Workspace `shingle-ff-clip-super` ([status.md](status.md#firefox-super-and-the-context-menus-clipboard)): both reproduced with real Firefox in the GPU harness and fixed. A release that Expo, Scale, the switcher or a binding took now reaches the client that was sent the key's press, and a click on a popup without an explicit grab leaves the keyboard on its window. Groups `firefox-super` and `firefox-clipboard` check both. To be confirmed in the operator's next session.
+
 ## Open decisions
 
 - **Removing Tilefire fallbacks.** The rename kept fallbacks for old config, session, PAM service and environment variable names. Decide when they can be dropped.
