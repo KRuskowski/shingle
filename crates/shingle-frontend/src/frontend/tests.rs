@@ -35,6 +35,7 @@ mod cursor;
 mod drag;
 mod expo;
 mod frames;
+mod held_keys;
 mod highlight;
 mod idle;
 mod lock;

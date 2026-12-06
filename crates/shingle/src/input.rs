@@ -1728,6 +1728,28 @@ fn keyboard_key_inner(
   }
 }
 
+/// Sends the focused client the release of `key` if the seat delivered
+/// the key's press or listed it in an `enter`, bypassing input-method
+/// grabs: a binding took the release, and only a client that was told
+/// that the key is down must hear that it is up. Afterwards no `enter`
+/// lists the key.
+pub(crate) fn release_delivered_key(state: &mut CompositorState, key: u32) {
+  if !state.input.pressed_keys.remove(&key) {
+    return;
+  }
+  let Some(target) = state.input.keyboard_focus.clone() else {
+    return;
+  };
+  if !input_allowed(state, &target) {
+    return;
+  }
+  let serial = state.serial();
+  let time = timestamp(state);
+  for keyboard in keyboards_for(state, &target) {
+    keyboard.key(serial, time, key, wl_keyboard::KeyState::Released);
+  }
+}
+
 pub(crate) fn keyboard_modifiers(
   state: &mut CompositorState,
   modifiers: Modifiers,
@@ -2539,6 +2561,8 @@ mod tests {
   }
 }
 
+#[cfg(test)]
+mod held_key_tests;
 #[cfg(test)]
 mod implicit_grab_tests;
 #[cfg(test)]

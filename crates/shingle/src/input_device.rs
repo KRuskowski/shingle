@@ -452,6 +452,26 @@ pub(crate) fn keyboard_key(
   true
 }
 
+/// Releases `key` of seat keyboard `id` for the client that was told it
+/// is down, after a binding took its release
+/// ([`crate::Compositor::keyboard_key_taken`]). As with
+/// [`keyboard_key`], the client hears it once no other device holds it.
+pub(crate) fn keyboard_key_taken(
+  state: &mut CompositorState,
+  id: InputDeviceId,
+  key: u32,
+) {
+  let Some(held) = delivering_held(state, id, InputDeviceKind::Keyboard) else {
+    return;
+  };
+  if !held.keys.remove(&key)
+    || any_holds(state, |held| held.keys.contains(&key))
+  {
+    return;
+  }
+  input::release_delivered_key(state, key);
+}
+
 /// Feeds modifier state from a seat keyboard.
 pub(crate) fn keyboard_modifiers(
   state: &mut CompositorState,

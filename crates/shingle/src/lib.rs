@@ -2600,6 +2600,19 @@ impl Compositor {
     input_device::keyboard_key(&mut self.state, device, key, pressed);
   }
 
+  /// Ends seat key `key` of `device` for the focused client after a
+  /// binding or a compositor mode, such as Expo or the switcher, took its
+  /// release instead of passing it to [`Compositor::keyboard_key`]: a
+  /// client that was sent the key's press, or found it in the keys of an
+  /// `enter`, gets its release, as wlroots' seat sends every release of a
+  /// key it delivered. Without it Firefox was left with Super held after
+  /// Super+E, and every later `enter` listed Super as held. Does nothing
+  /// when no client was told that the key is down, so a frontend may call
+  /// it after every release.
+  pub fn keyboard_key_taken(&mut self, device: InputDeviceId, key: u32) {
+    input_device::keyboard_key_taken(&mut self.state, device, key);
+  }
+
   /// Sets the seat's modifier state, as computed by the frontend's xkb
   /// state, on behalf of a seat keyboard.
   pub fn keyboard_modifiers(

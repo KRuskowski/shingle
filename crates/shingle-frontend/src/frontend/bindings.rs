@@ -29,15 +29,16 @@ impl Frontend {
       .keyboard_modifiers(device, self.keyboard.modifiers());
   }
 
-  /// Ends the switcher once its modifiers are released and sends the new
-  /// modifier masks, after a key or focus change altered them.
+  /// Sends the new modifier masks, after a key or focus change altered
+  /// them, and then ends the switcher once its modifiers are released, so
+  /// that the window it focuses enters with the masks of now.
   pub(super) fn keyboard_modifiers_changed(&mut self, device: InputDeviceId) {
+    self.update_modifiers(device);
     if self.switcher.as_ref().is_some_and(|state| {
       !modifiers_held(state.modifiers, self.config_modifiers())
     }) {
       self.finish_switcher();
     }
-    self.update_modifiers(device);
   }
 
   pub(super) fn config_modifiers(&self) -> ConfigModifiers {
@@ -354,6 +355,12 @@ impl Frontend {
     if enabled {
       self.track_modifier_binding(&key);
       self.keyboard_input(host, device, &key);
+      // A release that Expo, Scale, the switcher or a binding took still
+      // reaches the client that was sent the key's press; this does
+      // nothing when the release went to it already.
+      if key.state == KeyState::Released {
+        self.compositor.keyboard_key_taken(device, code);
+      }
       if key.modifiers_changed {
         self.keyboard_modifiers_changed(device);
       }

@@ -11,8 +11,9 @@ use shingle::Compositor;
 use wayland_client::{
   Connection, Dispatch, EventQueue, Proxy, QueueHandle,
   protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry,
-    wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+    wl_surface,
   },
 };
 use wayland_protocols::{
@@ -113,6 +114,9 @@ pub(crate) struct Events {
   session_sizes: Vec<(wayland_client::backend::ObjectId, (u32, u32))>,
   /// The last lock surface configure: serial, width and height.
   lock_configure: Option<(u32, u32, u32)>,
+  /// `wl_keyboard` events: `enter [KEYS]`, `leave`, `key CODE pressed`,
+  /// `key CODE released` and `mods DEPRESSED`.
+  keyboard: Vec<String>,
   synced: bool,
 }
 
@@ -366,6 +370,18 @@ impl TestClient {
   /// The swipe events received, in order.
   pub(crate) fn swipes(&self) -> &[String] {
     &self.events.swipes
+  }
+
+  /// Binds the seat's keyboard, so that the client records its events.
+  pub(crate) fn listen_for_keys(&mut self, compositor: &mut Compositor) {
+    let seat = self.bind::<wl_seat::WlSeat>(5);
+    seat.get_keyboard(&self.handle, ());
+    self.roundtrip(compositor);
+  }
+
+  /// The keyboard events received since the last call, in order.
+  pub(crate) fn take_keys(&mut self) -> Vec<String> {
+    std::mem::take(&mut self.events.keyboard)
   }
 
   /// A `zwf_output_v2` of version 3 for the `nth` `wl_output` global
@@ -932,6 +948,41 @@ macro_rules! ignore_events {
       }
     )*
   };
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Events {
+  fn event(
+    events: &mut Self,
+    _: &wl_keyboard::WlKeyboard,
+    event: wl_keyboard::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    let line = match event {
+      wl_keyboard::Event::Enter { keys, .. } => {
+        let codes = keys
+          .chunks_exact(4)
+          .map(|code| u32::from_ne_bytes(code.try_into().unwrap()))
+          .collect::<Vec<_>>();
+        format!("enter {codes:?}")
+      }
+      wl_keyboard::Event::Leave { .. } => "leave".into(),
+      wl_keyboard::Event::Key { key, state, .. } => {
+        let pressed = matches!(
+          state,
+          wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)
+        );
+        let state = if pressed { "pressed" } else { "released" };
+        format!("key {key} {state}")
+      }
+      wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+        format!("mods {mods_depressed}")
+      }
+      _ => return,
+    };
+    events.keyboard.push(line);
+  }
 }
 
 impl Dispatch<ZwfOutputV2, ()> for Events {
