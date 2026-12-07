@@ -302,7 +302,11 @@ pub(crate) fn sync_selection(
     device.focused = focused_client.clone();
     device.selection = data.selection.clone();
     if focused_client.is_none() {
-      device.resource.selection(None);
+      // As for wl_data_device (crates/shingle/src/data_device.rs), a client
+      // without the keyboard hears nothing of the primary selection. Qt
+      // reads the event in its first roundtrip, before its clipboard
+      // exists, and crashed on `selection(nil)` sent to a new device
+      // (Okular on the operator's workstation, 2026-12-07).
       continue;
     }
     let Some(source_id) = data.selection.clone() else {
@@ -491,3 +495,6 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, OfferData> for CompositorState {
     state.primary_selection.offers.remove(&resource.id());
   }
 }
+
+#[cfg(test)]
+mod tests;

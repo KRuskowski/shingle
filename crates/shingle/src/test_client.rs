@@ -19,6 +19,12 @@ use wayland_client::{
     wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
   },
 };
+use wayland_protocols::wp::primary_selection::zv1::client::{
+  zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+  zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+  zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+  zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
 use wayland_protocols::xdg::foreign::{
   zv1::client::{
     zxdg_exported_v1, zxdg_exporter_v1, zxdg_imported_v1, zxdg_importer_v1,
@@ -312,6 +318,9 @@ pub(crate) struct Events {
   /// `wl_data_device.selection` events, in order: whether each named an
   /// offer.
   pub(crate) selections: Vec<bool>,
+  /// `zwp_primary_selection_device_v1.selection` events, in order:
+  /// whether each named an offer.
+  pub(crate) primary_selections: Vec<bool>,
   /// `wl_data_source` events, in order: `target MIME` (or `target -`),
   /// `action BITS`, `send MIME`, `dnd_drop_performed`, `dnd_finished` and
   /// `cancelled`.
@@ -1031,6 +1040,26 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Events {
   }
 }
 
+impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Events {
+  fn event(
+    events: &mut Self,
+    _: &ZwpPrimarySelectionDeviceV1,
+    event: zwp_primary_selection_device_v1::Event,
+    _: &(),
+    _: &Connection,
+    _: &QueueHandle<Self>,
+  ) {
+    if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
+      events.primary_selections.push(id.is_some());
+    }
+  }
+
+  wayland_client::event_created_child!(Events, ZwpPrimarySelectionDeviceV1, [
+    zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE
+      => (ZwpPrimarySelectionOfferV1, ()),
+  ]);
+}
+
 impl Dispatch<wl_touch::WlTouch, ()> for Events {
   fn event(
     events: &mut Self,
@@ -1724,6 +1753,12 @@ macro_rules! ignore_events {
     )*
   };
 }
+
+ignore_events!(
+  ZwpPrimarySelectionDeviceManagerV1,
+  ZwpPrimarySelectionOfferV1,
+  ZwpPrimarySelectionSourceV1,
+);
 
 impl Dispatch<wl_surface::WlSurface, ()> for Events {
   fn event(
