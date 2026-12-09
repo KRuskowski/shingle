@@ -2902,7 +2902,7 @@ impl Dispatch<XdgSurface, XdgSurfaceData> for CompositorState {
 impl Dispatch<XdgToplevel, XdgToplevelData> for CompositorState {
   fn request(
     state: &mut Self,
-    _client: &Client,
+    client: &Client,
     resource: &XdgToplevel,
     request: xdg_toplevel::Request,
     _data: &XdgToplevelData,
@@ -2956,13 +2956,25 @@ impl Dispatch<XdgToplevel, XdgToplevelData> for CompositorState {
         };
         let _ = set_minimized(state, window, true);
       }
+      // A move or resize starts only from a button still held on one of
+      // the client's surfaces, as wlroots checks the request's serial
+      // against the pointer's grab. Firefox asks to move on a press in its
+      // tab bar; after a quick click the release came first, and the move
+      // went on until the next click, which dropped the tile and never
+      // reached Firefox.
       xdg_toplevel::Request::Move { .. } => {
+        if !crate::input::holds_implicit_grab(state, &client.id()) {
+          return;
+        }
         let Some(window) = materialize_toplevel(state, &object) else {
           return;
         };
         state.events.push(Event::BeginMove { window });
       }
       xdg_toplevel::Request::Resize { edges, .. } => {
+        if !crate::input::holds_implicit_grab(state, &client.id()) {
+          return;
+        }
         let Some(window) = materialize_toplevel(state, &object) else {
           return;
         };
@@ -4907,5 +4919,7 @@ mod tests {
   }
 }
 
+#[cfg(test)]
+mod move_request_tests;
 #[cfg(test)]
 mod popup_tests;
