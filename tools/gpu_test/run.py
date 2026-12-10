@@ -189,7 +189,9 @@ time, through a scripted scenario against offscreen Shingle, and
 `app-NAME` runs one of them. `--checks firefox-super firefox-clipboard`
 (firefox_input_checks.py) checks that Firefox is left with no key held
 after Super bindings, Expo and the switcher, and copy and paste through
-its context menu, its keys and kitty.
+its context menu, its keys and kitty; `--checks firefox-tabs` that its
+tabs, tiled as on the operator's workstation, select on a click, move no
+tile on a click on the empty strip, reorder, detach and go back.
 
 It exits with the command's status, or 1 when a check failed. With
 `--checks` it prints one PASS or FAIL line per check and INFO lines for
@@ -250,7 +252,8 @@ APP_GROUPS = ('apps', 'app-kitty', 'app-konsole', 'app-kate', 'app-dolphin',
               'app-chromium', 'app-google-chrome', 'app-rofi', 'app-dunst',
               'firefox-buttons')
 # firefox_input_checks.GROUPS: Firefox's modifiers and clipboard.
-FIREFOX_INPUT_GROUPS = ('firefox-super', 'firefox-clipboard')
+FIREFOX_INPUT_GROUPS = ('firefox-super', 'firefox-clipboard',
+                        'firefox-tabs')
 # checks.GROUPS, dmabuf_checks.GROUPS, output_checks.GROUPS,
 # nested_output_checks.GROUPS, wayfire_checks.GROUPS,
 # vswipe_checks.GROUPS, decoration_checks.GROUPS and

@@ -187,6 +187,10 @@ The operator's report of 2026-12-05: in Firefox, reload and the tab close button
 
 The operator's report of 2026-12-06 from the native session (build `4190c48`): Firefox behaves as if Super were held after Super bindings, and copy and paste through Firefox's context menu fail (Ctrl+C then the menu's Paste, and the menu's Copy then Ctrl+V), while Ctrl+C with Ctrl+V and the middle-click primary selection work. Workspace `shingle-ff-clip-super` ([status.md](status.md#firefox-super-and-the-context-menus-clipboard)): both reproduced with real Firefox in the GPU harness and fixed. A release that Expo, Scale, the switcher or a binding took now reaches the client that was sent the key's press, and a click on a popup without an explicit grab leaves the keyboard on its window. Groups `firefox-super` and `firefox-clipboard` check both. To be confirmed in the operator's next session.
 
+## 16. Firefox tabs
+
+The operator's report of 2026-12-10 from the native session (build `8200c96`): "clicking on the tab line is like super+click", a tab moved to a new window could not be put back, and tabs could no longer be moved. Workspace `shingle-ff-tabs` ([status.md](status.md#firefox-tabs)): the first reproduced with real Firefox in the GPU harness and fixed: a tile is held in place on a move until the pointer has gone the snap-off threshold, as Wayfire holds a tiled view, so a wobbling click on the empty tab strip, where Firefox asks to move the window, no longer lifts the tile. Reordering, detaching and dragging a tab back worked in the harness before and after; drops now end as in wlroots (a target that accepted nothing hears `leave`, a dropped offer destroyed unfinished cancels the source). Group `firefox-tabs` checks all of it. To be confirmed in the operator's next session; if tabs still cannot be moved there, a `WAYLAND_DEBUG=1` log of Firefox from that moment.
+
 ## Open decisions
 
 - **Removing Tilefire fallbacks.** The rename kept fallbacks for old config, session, PAM service and environment variable names. Decide when they can be dropped.

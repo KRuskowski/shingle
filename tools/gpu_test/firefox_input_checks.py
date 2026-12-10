@@ -19,6 +19,18 @@ context menu's Copy must be pasted by Ctrl+V and read by `wl-paste`,
 and text must go from Firefox to kitty and from kitty to Firefox. The
 menu's items are chosen with the pointer, as a hand does, at the rows
 found in a capture of the open menu, and also by their access keys.
+
+`firefox-tabs`: Firefox with three tabs tiled beside a `wl_probe` in
+the setup like the operator's workstation (Firefox on the middle of
+three outputs, at scale 1.5). Clicks on the tabs, still and wobbling,
+select them and ask for no move; a wobbling click on the empty tab
+strip, where Firefox asks for `xdg_toplevel.move` at its first motion,
+must lift no tile and leave nothing following the pointer (the
+operator's session, 2026-12-10); a tab dragged along the strip lands
+there; and a tab dropped on the probe or on its own page, where nothing
+accepts it, detaches into a window of its own without a
+`wl_data_device.drop`, and dragged into the first window's strip goes
+back.
 """
 
 import base64
@@ -30,7 +42,7 @@ import app_checks
 import checks
 
 xw = checks.xw
-GROUPS = ('firefox-super', 'firefox-clipboard')
+GROUPS = ('firefox-super', 'firefox-clipboard', 'firefox-tabs')
 # The page of `firefox-super`: the title holds the last EVENTS_KEPT
 # events as TYPE-KEY-META, KEY being the button number for a mouse event.
 EVENTS_KEPT = 3
@@ -188,13 +200,15 @@ def item_rows(shot, rect, inset=6, tallest_separator=3):
 class Firefox:
   """Firefox in its own sweep, with helpers for its pages."""
 
-  def __init__(self, results, binary, wl_probe, captures, name):
+  def __init__(self, results, binary, wl_probe, captures, name,
+               changes=None):
     app_checks.wait_for_load()
     if captures.directory:
       os.makedirs(captures.directory, exist_ok=True)
     self.results = results
     self.name = name
-    self.sweep = app_checks.Sweep(binary, name, captures.directory)
+    self.sweep = app_checks.Sweep(binary, name, captures.directory,
+                                  changes)
     app = next(app for app in app_checks.APPS if app.name == 'firefox')
     self.scenario = app_checks.Scenario(results, self.sweep, app, wl_probe)
     self.wl_probe = wl_probe
@@ -554,5 +568,281 @@ def _terminal(firefox):
                 problem or f'wl-paste read {sweep.wl_paste()!r}, title '
                 f'{firefox.title()!r}')
 
+# `firefox-tabs`: the tabs' pages, and where the tab strip is clicked and
+# dragged, from the top left of Firefox's window at its default density:
+# tabs are 225 pixels apart from the first one's middle, the strip's
+# middle is TAB_ROW down, and the strip is empty from TABS_END on.
+TAB_PAGES = ('tab-a', 'tab-b', 'tab-c')
+FIRST_TAB = 132
+TAB_STEP = 225
+TAB_ROW = 22
+TABS_END = 800
+# A click's wobble, in pixels: below the snap-off threshold of 10.
+WOBBLE = 3
+# Past this share of changed samples a capture taken while a click on the
+# tab strip is held shows more than hover effects: a lifted window.
+LIFT_SHARE = 0.02
+
+def tab_point(base, index):
+  """The middle of tab `index` of a window whose client rectangle is
+  `base`."""
+  return (base['x'] + FIRST_TAB + TAB_STEP * index, base['y'] + TAB_ROW)
+
+def drag_outcome(log):
+  """What a WAYLAND_DEBUG log says of the drags in it: (start_drag
+  requests, xdg_toplevel.move requests, drops performed, drags
+  cancelled, drops finished)."""
+  return (app_checks.debug_requests(log, 'wl_data_device', 'start_drag'),
+          app_checks.debug_requests(log, 'xdg_toplevel', 'move'),
+          app_checks.debug_events(log, 'wl_data_source',
+                                  'dnd_drop_performed'),
+          app_checks.debug_events(log, 'wl_data_source', 'cancelled'),
+          app_checks.debug_events(log, 'wl_data_source', 'dnd_finished'))
+
+def unanswered_drops(log):
+  """How many `wl_data_device.drop` events a WAYLAND_DEBUG log has beyond
+  its `dnd_drop_performed` ones: a drop told to a target for an offer the
+  source heard was cancelled."""
+  return max(0, app_checks.debug_events(log, 'wl_data_device', 'drop')
+             - app_checks.debug_events(log, 'wl_data_source',
+                                       'dnd_drop_performed'))
+
+class Tabs:
+  """Firefox with three tabs, tiled beside a probe, as on the operator's
+  workstation, and STIPC's pointer on its tab strip."""
+
+  def __init__(self, firefox):
+    self.firefox = firefox
+    self.sweep = firefox.sweep
+    self.watcher = xw.Ipc(self.sweep.shingle.ipc_path)
+    self.watcher.call('window-rules/events/watch',
+                      {'events': ['plugin-activation-state-changed']})
+
+  def pointer(self, point):
+    """Moves STIPC's pointer to `point`."""
+    self.sweep.shingle.call('stipc/move_cursor',
+                            {'x': point[0], 'y': point[1]})
+
+  def button(self, mode):
+    """Presses or releases the left button."""
+    self.sweep.shingle.call('stipc/feed_button',
+                            {'combo': 'BTN_LEFT', 'mode': mode})
+
+  def activations(self):
+    """The plugin activations heard since the last call."""
+    found = []
+    while True:
+      try:
+        event = self.watcher.receive(0.05)
+      except TimeoutError:
+        return found
+      if event.get('event') == 'plugin-activation-state-changed':
+        found.append((event.get('plugin'), event.get('state')))
+
+  def others(self):
+    """Firefox's views but the first."""
+    return [view for view in self.sweep.app_views()
+            if view['id'] != self.firefox.view()['id']]
+
+  def rect(self, view):
+    """`view`'s client rectangle in layout coordinates."""
+    return app_checks.in_layout(view['base-geometry'], view.get('output-id'),
+                                self.sweep.outputs)
+
+  def order(self):
+    """The titles of the first window's tabs, chosen by Alt+1 to Alt+N."""
+    self.firefox.focus(self.firefox.view()['id'])
+    time.sleep(0.3)
+    titles = []
+    for index in range(1, len(TAB_PAGES) + 1):
+      self.sweep.chord(f'alt+{index}')
+      time.sleep(0.6)
+      titles.append(self.firefox.title())
+    return titles
+
+  def click(self, point, wobble=0, held=None):
+    """Clicks `point`, moving `wobble` pixels right and down while the
+    button is down; returns a capture taken while it is held if `held`
+    names it."""
+    self.pointer((point[0], point[1] + 40))
+    time.sleep(0.2)
+    self.pointer(point)
+    time.sleep(0.3)
+    self.button('press')
+    for step in range(1, wobble + 1):
+      time.sleep(0.03)
+      self.pointer((point[0] + step, point[1] + step // 2))
+    time.sleep(0.3)
+    shot = self.sweep.capture(held) if held else None
+    self.button('release')
+    time.sleep(0.5)
+    return shot
+
+  def drag(self, start, end, label, steps=40):
+    """Drags from `start` to `end` with the left button; returns what the
+    log says of it (drag_outcome) and the log of it."""
+    since = len(self.firefox.log())
+    self.pointer(start)
+    time.sleep(0.3)
+    self.button('press')
+    for index in range(1, steps + 1):
+      self.pointer((start[0] + (end[0] - start[0]) * index // steps,
+                    start[1] + (end[1] - start[1]) * index // steps))
+      time.sleep(0.02)
+    time.sleep(0.4)
+    self.button('release')
+    time.sleep(2.5)
+    self.sweep.capture(label)
+    log = self.firefox.log()[since:]
+    return drag_outcome(log), log
+
+def _tab_clicks(tabs):
+  """Clicks on tabs select them, and moving a few pixels while the button
+  is down changes nothing; no click asks to move the window."""
+  firefox = tabs.firefox
+  geometry = firefox.view()['geometry']
+  since = len(firefox.log())
+  problems = []
+  for index, page in enumerate(TAB_PAGES):
+    for wobble in (0, WOBBLE):
+      tabs.click(tab_point(firefox.base(), index), wobble)
+      if not xw.wait_for(lambda: firefox.title() == page, timeout=3):
+        problems.append(f'tab {index} with a {wobble} pixel wobble left '
+                        f'{firefox.title()!r}')
+  moves = drag_outcome(firefox.log()[since:])[1]
+  firefox.check('tabs: clicks select tabs and move no tile',
+                not problems and not moves
+                and firefox.view()['geometry'] == geometry,
+                '; '.join(problems) or f'{moves} xdg_toplevel.move, '
+                f'geometry {firefox.view()["geometry"]}')
+
+def _strip_click(tabs):
+  """A click on the empty tab strip that wobbles: Firefox asks to move the
+  window on its first motion, and the tile must stay where it is, as
+  Wayfire holds a tiled view until the snap-off threshold, and nothing
+  may follow the pointer after the release."""
+  firefox = tabs.firefox
+  base = firefox.base()
+  point = (base['x'] + TABS_END, base['y'] + TAB_ROW)
+  tabs.pointer(point)
+  time.sleep(0.5)
+  rest = tabs.sweep.capture('strip-rest')
+  tabs.activations()
+  since = len(firefox.log())
+  held = tabs.click(point, WOBBLE, held='strip-held')
+  moves = drag_outcome(firefox.log()[since:])[1]
+  full = {'x': 0, 'y': 0, 'width': rest.width if rest else 0,
+          'height': rest.height if rest else 0}
+  lifted = app_checks.changed_share(rest, held, full, step=16)
+  # Away from the strip, nothing follows the pointer.
+  tabs.pointer((base['x'] + base['width'] // 2,
+                base['y'] + base['height'] // 2))
+  time.sleep(0.5)
+  activations = tabs.activations()
+  after = tabs.sweep.capture('strip-after')
+  tabs.pointer((base['x'] + TABS_END, base['y'] + base['height'] // 2))
+  time.sleep(0.5)
+  later = tabs.sweep.capture('strip-later')
+  following = app_checks.changed_share(after, later, full, step=16)
+  ended = not activations or activations[-1][1] is False
+  firefox.check('tabs: a wobbling click on the empty tab strip moves no tile',
+                lifted < LIFT_SHARE and ended and following < LIFT_SHARE,
+                f'{moves} xdg_toplevel.move, {lifted:.3f} of the capture '
+                f'changed while held, activations {activations}, '
+                f'{following:.3f} changed with the pointer after')
+
+def _reorder(tabs):
+  """The first tab dragged past the third ends up last."""
+  firefox = tabs.firefox
+  base = firefox.base()
+  (starts, _, performed, _, finished), log = tabs.drag(
+      tab_point(base, 0), (tab_point(base, 2)[0] + 60, base['y'] + TAB_ROW),
+      'reorder')
+  order = tabs.order()
+  expected = [TAB_PAGES[1], TAB_PAGES[2], TAB_PAGES[0]]
+  firefox.check('tabs: a tab dragged along the strip moves there',
+                order == expected and starts == 1 and performed == 1
+                and finished == 1 and len(tabs.sweep.app_views()) == 1,
+                f'order {order}, {starts} start_drag, {performed} drops '
+                f'performed, {finished} finished, '
+                f'{unanswered_drops(log)} drops nobody accepted')
+
+def _detach_and_back(tabs, where, drop):
+  """A tab dropped at `drop`, where nothing takes it, opens a window of
+  its own, and dragged from there into the first window's strip it goes
+  back. Firefox's own page refuses the tab, so the drag must leave it
+  instead of dropping there, as wlroots ends a drop nobody accepted."""
+  firefox = tabs.firefox
+  base = firefox.base()
+  (starts, _, _, cancelled, _), log = tabs.drag(
+      tab_point(base, 1), drop, f'detach-{where}', steps=60)
+  others = xw.wait_for(tabs.others, timeout=15) or []
+  if not firefox.check(f'tabs: a tab dropped on {where} detaches',
+                       len(others) == 1 and starts == 1 and cancelled == 1
+                       and not unanswered_drops(log),
+                       f'{len(others)} new windows, {starts} start_drag, '
+                       f'{cancelled} cancelled, {unanswered_drops(log)} '
+                       'drops nobody accepted'):
+    return
+  time.sleep(2)
+  detached = tabs.rect(others[0])
+  base = firefox.base()
+  (starts, _, performed, _, _), _ = tabs.drag(
+      tab_point(detached, 0), (base['x'] + TAB_STEP, base['y'] + TAB_ROW),
+      f'back-from-{where}', steps=60)
+  gone = xw.wait_for(lambda: not tabs.others(), timeout=10)
+  order = tabs.order()
+  firefox.check(f'tabs: the tab detached on {where} dragged back joins the '
+                'first window',
+                bool(gone) and sorted(order) == sorted(TAB_PAGES)
+                and starts == 1 and performed == 1,
+                f'{len(tabs.others())} other windows, order {order}, '
+                f'{starts} start_drag, {performed} drops performed')
+
+def tab_checks(results, binary, wl_probe, captures):
+  """Firefox's tabs tiled as on the operator's workstation: clicks, a
+  click on the empty strip, reordering, detaching and dragging back."""
+  app_checks._prepare_namespace()
+  changes = dict(app_checks.BUTTON_SETUPS)['firefox-workstation']
+  firefox = Firefox(results, binary, wl_probe, captures, 'firefox-tabs',
+                    changes)
+  try:
+    if not firefox.mapped:
+      return
+    probe = _probe_beside(firefox)
+    if probe is None:
+      return firefox.check('tabs: the probe maps', False)
+    firefox.focus(firefox.view()['id'])
+    opened = firefox.open(f'data:text/html,<title>{TAB_PAGES[0]}</title>',
+                          TAB_PAGES[0])
+    for page in TAB_PAGES[1:]:
+      firefox.scenario.open_url(f'data:text/html,<title>{page}</title>',
+                                new_tab=True)
+      opened = opened and xw.wait_for(lambda: page in firefox.title(),
+                                      timeout=20)
+    time.sleep(1)
+    tabs = Tabs(firefox)
+    if not firefox.check('tabs: three tabs open',
+                         opened and tabs.order() == list(TAB_PAGES),
+                         repr(firefox.title())):
+      return
+    _tab_clicks(tabs)
+    _strip_click(tabs)
+    _reorder(tabs)
+    target = tabs.rect(probe)
+    _detach_and_back(tabs, 'the probe',
+                     (target['x'] + target['width'] // 2,
+                      target['y'] + target['height'] // 2))
+    base = firefox.base()
+    _detach_and_back(tabs, 'its own page',
+                     (base['x'] + base['width'] // 3,
+                      base['y'] + base['height'] * 2 // 3))
+    firefox.check('tabs: no protocol error',
+                  not app_checks.protocol_errors(firefox.log()),
+                  repr(app_checks.protocol_errors(firefox.log())[:2]))
+  finally:
+    firefox.stop()
+
 CHECKS = {'firefox-super': super_checks,
-          'firefox-clipboard': clipboard_checks}
+          'firefox-clipboard': clipboard_checks,
+          'firefox-tabs': tab_checks}

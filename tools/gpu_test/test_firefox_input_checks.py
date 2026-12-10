@@ -85,6 +85,36 @@ class MenuTest(unittest.TestCase):
     self.assertEqual(fic.item_rows(shot, (0, 0, width, height)),
                      [(10, 17), (32, 39)])
 
+DRAG_LOG = '\n'.join([
+    '[1.0] {Default Queue}  -> wl_data_device#29.start_drag('
+    'wl_data_source#69, wl_surface#57, wl_surface#78, 318)',
+    '[2.0] {Default Queue} wl_data_device#29.drop()',
+    '[2.1] {Default Queue} wl_data_source#69.dnd_drop_performed()',
+    '[3.0] {Default Queue} wl_data_source#69.dnd_finished()',
+    '[4.0] {Default Queue}  -> wl_data_device#29.start_drag('
+    'wl_data_source#83, wl_surface#57, wl_surface#87, 328)',
+    '[5.0] {Default Queue} wl_data_device#29.drop()',
+    '[5.1] {Default Queue} wl_data_source#83.cancelled()',
+    '[6.0] {Default Queue}  -> xdg_toplevel#55.move(wl_seat#26, 311)',
+])
+
+class TabsTest(unittest.TestCase):
+  """The helpers of `firefox-tabs`."""
+
+  def test_tabs_are_found_along_the_strip(self):
+    base = {'x': 1680, 'y': 0, 'width': 1279, 'height': 1440}
+    self.assertEqual(fic.tab_point(base, 0), (1680 + 132, 22))
+    self.assertEqual(fic.tab_point(base, 2), (1680 + 132 + 450, 22))
+
+  def test_drags_are_counted_from_the_log(self):
+    self.assertEqual(fic.drag_outcome(DRAG_LOG), (2, 1, 1, 1, 1))
+    self.assertEqual(fic.drag_outcome(''), (0, 0, 0, 0, 0))
+
+  def test_a_drop_without_its_performed_drop_is_unanswered(self):
+    self.assertEqual(fic.unanswered_drops(DRAG_LOG), 1)
+    self.assertEqual(fic.unanswered_drops(DRAG_LOG[:DRAG_LOG.index('[4.0]')]),
+                     0)
+
 class GroupsTest(unittest.TestCase):
   """The groups run.py offers."""
 
