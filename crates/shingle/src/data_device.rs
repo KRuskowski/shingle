@@ -153,6 +153,9 @@ struct Drag {
   source_action: Option<wl_data_device_manager::DndAction>,
   offer_action: Option<wl_data_device_manager::DndAction>,
   dropped: bool,
+  /// Whether the drop is over for the source: it heard `dnd_finished`,
+  /// or `cancelled` once the target let the dropped offer go unfinished.
+  finished: bool,
   /// The pointer position `current` last heard of, so that `motion` is
   /// sent only when it moves.
   position: (f64, f64),
@@ -179,6 +182,7 @@ impl Drag {
       source_action: None,
       offer_action: None,
       dropped: false,
+      finished: false,
       position: (f64::NAN, f64::NAN),
       grab,
       released: None,
@@ -670,11 +674,14 @@ fn motion(state: &CompositorState, target: &ObjectId) {
   }
 }
 
-/// Drops a Wayland client's drag when the button is released: on a
-/// Wayland surface with `wl_data_device.drop`, and the source learns
-/// whether the drop was performed. Over an X window that accepted it the
-/// drop is performed too, and the XWayland bridge sends `XdndDrop`. An X
-/// client's drag is dropped by its `XdndDrop` instead ([`drop_x11_drag`]).
+/// Drops a Wayland client's drag when the button is released. As in
+/// wlroots' `drag_handle_pointer_button`, a drag whose target accepted a
+/// type and an action is dropped on a Wayland surface with
+/// `wl_data_device.drop` and the source hears `dnd_drop_performed`;
+/// otherwise the target hears `leave` and the source `cancelled`. Over an
+/// X window that accepted it the drop is performed too, and the XWayland
+/// bridge sends `XdndDrop`. An X client's drag is dropped by its
+/// `XdndDrop` instead ([`drop_x11_drag`]).
 pub(crate) fn drop_drag(state: &mut CompositorState) {
   let Some(drag) = &mut state.data_devices.drag else {
     return;
@@ -698,18 +705,61 @@ pub(crate) fn drop_drag(state: &mut CompositorState) {
   let accepted = drag.is_accepted();
   if let Some(target) = &drag.current
     && !is_x11(state, target)
-    && let Some(surface) = state.surfaces.get(target)
   {
-    for device in state.data_devices.devices.values() {
-      if device.client.id() == surface.client {
-        device.resource.drop();
+    if accepted {
+      if let Some(surface) = state.surfaces.get(target) {
+        for device in state.data_devices.devices.values() {
+          if device.client.id() == surface.client {
+            device.resource.drop();
+          }
+        }
       }
+    } else {
+      // Only an offer the target accepted is dropped; the drag leaves
+      // any other, so that the target does not take a drop the source
+      // was told did not happen.
+      leave(state, target);
     }
   }
   if accepted {
     source.dnd_drop_performed();
   } else {
     source.cancelled();
+  }
+}
+
+/// Ends a Wayland client's drop whose target destroyed the dropped
+/// `offer` without `finish`, as wlroots' `data_offer_destroy` does: a
+/// target of version 3 or later gave up, so the source hears `cancelled`;
+/// an older one never finishes, so the source hears `dnd_finished`.
+/// Without either the source waited for ever, and GTK's and Firefox's
+/// drag session with it.
+fn end_unfinished_drop(state: &mut CompositorState, offer: &WlDataOffer) {
+  let Some(drag) = &mut state.data_devices.drag else {
+    return;
+  };
+  if drag.source.is_x11()
+    || !drag.dropped
+    || drag.finished
+    || !drag.is_accepted()
+    || drag.offer.as_ref() != Some(&offer.id())
+  {
+    return;
+  }
+  drag.finished = true;
+  let version = drag.offer_version;
+  let Some(source) = state
+    .data_devices
+    .sources
+    .get(&drag.source)
+    .and_then(Source::resource)
+  else {
+    return;
+  };
+  if version >= 3 {
+    source.cancelled();
+  } else {
+    source.dnd_finished();
   }
 }
 
@@ -1387,9 +1437,10 @@ impl Dispatch<WlDataOffer, OfferData> for CompositorState {
         {
           let action = drag.action;
           end_x11_drag(state, Some(action));
-        } else if let Some(drag) = &state.data_devices.drag
+        } else if let Some(drag) = &mut state.data_devices.drag
           && drag.offer.as_ref() == Some(&resource.id())
           && drag.dropped
+          && !drag.finished
           && drag.is_accepted()
           && let Some(source) = state
             .data_devices
@@ -1397,6 +1448,7 @@ impl Dispatch<WlDataOffer, OfferData> for CompositorState {
             .get(&drag.source)
             .and_then(Source::resource)
         {
+          drag.finished = true;
           source.dnd_finished();
         }
       }
@@ -1427,6 +1479,8 @@ impl Dispatch<WlDataOffer, OfferData> for CompositorState {
         && drag.offer.as_ref() == Some(&resource.id())
     }) {
       end_x11_drag(state, None);
+      return;
     }
+    end_unfinished_drop(state, resource);
   }
 }

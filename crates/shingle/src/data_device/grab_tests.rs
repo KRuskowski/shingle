@@ -1,10 +1,13 @@
 //! Drags start only from the implicit grab of a held button, as in
-//! wlroots ([`super::refuse_drag`]), and a target's repeated answers are
-//! not echoed back.
+//! wlroots ([`super::refuse_drag`]), a target's repeated answers are not
+//! echoed back, and a drop ends as wlroots ends it: dropped only on an
+//! accepting target, and cancelled when the target lets the dropped offer
+//! go unfinished.
 
 use wayland_client::protocol::{
   wl_data_device::WlDataDevice,
   wl_data_device_manager::{DndAction, WlDataDeviceManager},
+  wl_data_offer::WlDataOffer,
   wl_data_source::WlDataSource,
   wl_seat::WlSeat,
 };
@@ -90,6 +93,18 @@ impl Fixture {
     source
   }
 
+  /// The offer the window under the pointer got last.
+  fn offer(&self) -> WlDataOffer {
+    self
+      .client
+      .events
+      .drag_offers
+      .last()
+      .cloned()
+      .flatten()
+      .expect("the window under the pointer gets an offer")
+  }
+
   fn dragging(&self) -> bool {
     self.compositor.state.data_devices.drag.is_some()
   }
@@ -119,8 +134,82 @@ fn a_drag_asked_for_while_the_button_is_held_starts_and_drops() {
   let _source = fixture.start_drag();
   assert!(fixture.dragging());
   assert!(fixture.client.events.data_source.is_empty());
+  let offer = fixture.offer();
+  offer.accept(1, Some("text/plain".into()));
+  offer.set_actions(DndAction::Copy, DndAction::Copy);
+  fixture.client.roundtrip(&mut fixture.compositor);
   fixture.button(false);
   assert_eq!(fixture.client.events.drag.last(), Some(&"drop"));
+  assert_eq!(
+    fixture.client.events.data_source.last().map(String::as_str),
+    Some("dnd_drop_performed")
+  );
+  offer.finish();
+  offer.destroy();
+  fixture.client.roundtrip(&mut fixture.compositor);
+  assert_eq!(
+    fixture.client.events.data_source.last().map(String::as_str),
+    Some("dnd_finished")
+  );
+  assert!(
+    !fixture
+      .client
+      .events
+      .data_source
+      .contains(&"cancelled".to_string())
+  );
+}
+
+#[test]
+fn a_drop_nobody_accepted_leaves_the_target_and_cancels_the_source() {
+  // As wlroots' drag_handle_pointer_button: the target hears `leave`, not
+  // a `drop` the source was told did not happen. Firefox detaches a tab
+  // dropped where nothing took it.
+  let mut fixture = Fixture::new();
+  fixture.button(true);
+  let _source = fixture.start_drag();
+  let offer = fixture.offer();
+  offer.accept(1, None);
+  fixture.client.roundtrip(&mut fixture.compositor);
+  fixture.button(false);
+  assert_eq!(fixture.client.events.drag.last(), Some(&"leave"));
+  assert!(!fixture.client.events.drag.contains(&"drop"));
+  assert_eq!(
+    fixture.client.events.data_source.last().map(String::as_str),
+    Some("cancelled")
+  );
+}
+
+#[test]
+fn a_dropped_offer_destroyed_without_finish_cancels_the_source() {
+  // As wlroots' data_offer_destroy: a version 3 target that lets the
+  // dropped offer go unfinished gave up; the source must not wait for a
+  // `dnd_finished` that never comes.
+  let mut fixture = Fixture::new();
+  fixture.button(true);
+  let _source = fixture.start_drag();
+  let offer = fixture.offer();
+  offer.accept(1, Some("text/plain".into()));
+  offer.set_actions(DndAction::Copy, DndAction::Copy);
+  fixture.client.roundtrip(&mut fixture.compositor);
+  fixture.button(false);
+  assert_eq!(fixture.client.events.drag.last(), Some(&"drop"));
+  offer.destroy();
+  fixture.client.roundtrip(&mut fixture.compositor);
+  assert_eq!(
+    fixture.client.events.data_source.last().map(String::as_str),
+    Some("cancelled")
+  );
+  // Once only.
+  fixture.client.roundtrip(&mut fixture.compositor);
+  let ends = fixture
+    .client
+    .events
+    .data_source
+    .iter()
+    .filter(|line| *line == "cancelled" || *line == "dnd_finished")
+    .count();
+  assert_eq!(ends, 1);
 }
 
 #[test]
