@@ -10,12 +10,13 @@ the dragged `wl_probe --pattern`'s red quadrant, the box of the magenta
 outline and a few pixels (`measure`), and deletes it. Two plain
 `wl_probe`s tile beside it. STIPC drives a super+left drag:
 
-- `drag-effects`: held still on its own tile, the dragged tile is
-  drawn at 0.92 of its size about the pointer, its empty slot showing
-  the background darkened by its shadow; moved over the second tile's
-  right half and then over the third's, the target's rounded outline
-  rests inset in each, and between them it glides through frames with
-  boxes in between rather than jumping; the second and third tiles slide
+- `drag-effects`: pulled past the snap-off threshold and held still
+  on its own tile, the dragged tile is drawn at 0.92 of its size about
+  the pointer, its empty slot showing the background darkened by its
+  shadow; moved over the second tile's right half and then over the
+  third's, the target's rounded outline rests inset in each, and
+  between them it glides through frames with boxes in between rather
+  than jumping; the second and third tiles slide
   one tile left to make room before the drop; held still, no frames are
   presented; dropped, the window flies from the pointer to the third
   slot, growing back to its size, over several frames and within 0.4 s,
@@ -303,6 +304,12 @@ def lifted_checks(results, shingle, reader, tiles, captures):
   time.sleep(0.3)
   pressed = time.monotonic()
   button(shingle, 'press')
+  # A tile is held in place until the pointer has gone the snap-off
+  # threshold, 10 pixels, as Wayfire holds a tiled view; back where it
+  # was grabbed, it stays lifted.
+  move_cursor(shingle, pointer[0] + 12, pointer[1])
+  time.sleep(0.05)
+  move_cursor(shingle, *pointer)
   time.sleep(0.8)
   held = time.monotonic()
   time.sleep(0.5)

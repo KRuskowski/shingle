@@ -20,6 +20,17 @@ use crate::{
 /// they stay smooth on outputs scaled up to twice.
 const MASK_SCALE: u32 = 2;
 
+/// Whether a move drag of a window in `state` holds it in place until
+/// the pointer has gone the snap-off threshold: Wayfire holds a view
+/// that is fullscreen or has tiled edges, as simple-tile's tiles, grid
+/// slots and maximized views have.
+fn held_in_place(state: &shingle_core::LeafState) -> bool {
+  state.fullscreen
+    || state.maximized
+    || state.snapped.is_some()
+    || state.tiled_edges != 0
+}
+
 /// The layout a drop of `source` on a candidate would give
 /// ([`Frontend::drop_candidate`]).
 pub(super) struct DropRoom {
@@ -493,7 +504,7 @@ impl Frontend {
   }
 
   pub(super) fn move_drag(&mut self, x: f64, y: f64) {
-    let (source, changed) = {
+    let (source, released, moved) = {
       let Some(DragState::Move {
         source,
         last_x,
@@ -503,13 +514,13 @@ impl Frontend {
       else {
         return;
       };
-      let mut released = false;
+      let mut released = None;
       let (dx, dy) = if let Some((origin_x, origin_y)) = *snap_off_origin {
         if (x - origin_x).hypot(y - origin_y)
           >= f64::from(self.snap_off_threshold)
         {
           *snap_off_origin = None;
-          released = true;
+          released = Some((origin_x, origin_y));
           ((x - origin_x).round() as i32, (y - origin_y).round() as i32)
         } else {
           (0, 0)
@@ -517,7 +528,9 @@ impl Frontend {
       } else {
         ((x - *last_x).round() as i32, (y - *last_y).round() as i32)
       };
-      if released && let Err(error) = self.compositor.restore_snapped(*source) {
+      if released.is_some()
+        && let Err(error) = self.compositor.restore_snapped(*source)
+      {
         shingle::report!("shingle: snap-off failed: {error}");
       }
       let moved = if snap_off_origin.is_some() {
@@ -538,8 +551,13 @@ impl Frontend {
       };
       *last_x = x;
       *last_y = y;
-      (*source, released || moved)
+      (*source, released, moved)
     };
+    let changed = released.is_some() || moved;
+    // Snapped off: it lifts from where it was grabbed.
+    if let Some(grab) = released {
+      self.lift(source, grab);
+    }
     self.follow_drag_output();
     self.update_drop_preview(source);
     if changed {
@@ -613,39 +631,48 @@ impl Frontend {
 }
 
 impl Frontend {
-  /// Starts a move drag of `window` from the pointer, lifting it when the
-  /// drag effects are on.
+  /// Starts a move drag of `window` from the pointer. A tiled, snapped,
+  /// maximized or fullscreen window is held in place until the pointer
+  /// has gone `snap_off_threshold` pixels, as Wayfire's move plugin holds
+  /// a view with tiled edges or fullscreen
+  /// (wayfire:plugins/single_plugins/move.cpp, `initiate`, and
+  /// plugins/common/move-drag-interface.cpp, `handle_motion`). Firefox
+  /// asks to move on the first motion after a press in its tab bar, so a
+  /// click there that moved a pixel lifted the whole tile until the
+  /// release (the operator's session, 2026-12-10). The drag effects lift
+  /// the window once it follows the pointer.
   pub(super) fn begin_move(&mut self, window: TileWindowId) {
-    let floating = self
-      .compositor
-      .core()
-      .window_info(window)
-      .ok()
-      .and_then(|info| info.state.floating);
+    let info = self.compositor.core().window_info(window).ok();
+    let floating = info.as_ref().and_then(|info| info.state.floating);
+    let held = self.enable_snap_off
+      && info.as_ref().is_some_and(|info| held_in_place(&info.state));
     self.drag = Some(DragState::Move {
       source: window,
       last_x: self.pointer_x,
       last_y: self.pointer_y,
-      snap_off_origin: (self.enable_snap_off
-        && self
-          .compositor
-          .core()
-          .window_info(window)
-          .is_ok_and(|info| info.state.snapped.is_some()))
-      .then_some((self.pointer_x, self.pointer_y)),
+      snap_off_origin: held.then_some((self.pointer_x, self.pointer_y)),
     });
     self.drag_origin = floating;
     self.drag_cancelled = false;
     self.drop_candidate = None;
     self.drop_room = None;
-    if self.drag_effects_config.enabled {
-      self.drag_effects.lift = Some(Lift::new(
-        window,
-        (self.pointer_x, self.pointer_y),
-        floating.is_none(),
-      ));
-      self.request_redraw();
+    if !held {
+      self.lift(window, (self.pointer_x, self.pointer_y));
     }
+  }
+
+  /// Lifts `window`, grabbed at `grab`, when the drag effects are on.
+  fn lift(&mut self, window: TileWindowId, grab: (f64, f64)) {
+    if !self.drag_effects_config.enabled {
+      return;
+    }
+    let tiled = self
+      .compositor
+      .core()
+      .window_info(window)
+      .is_ok_and(|info| info.state.floating.is_none());
+    self.drag_effects.lift = Some(Lift::new(window, grab, tiled));
+    self.request_redraw();
   }
 
   /// The visible geometry of `window`, as the drag effects move it.

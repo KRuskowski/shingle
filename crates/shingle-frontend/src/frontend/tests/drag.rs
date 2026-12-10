@@ -1,4 +1,5 @@
-//! The drag effects through the frontend: a move drag lifts the tile,
+//! The drag effects through the frontend: a move drag lifts the tile
+//! once it snaps off,
 //! the drop target glides, the tiles that would move make room, a drop
 //! flies the window into its tile, Esc flies it back, a floating window
 //! keeps the lift without a target, and nothing moves at rest
@@ -34,12 +35,15 @@ fn place(fixture: &Fixture, window: TileWindowId) -> RenderRect {
   }
 }
 
-/// Starts a super+drag of `window` from its centre.
+/// Starts a super+drag of `window` from its centre, past the snap-off
+/// threshold that holds a tile in place, and back to the centre.
 fn grab(fixture: &mut Fixture, window: TileWindowId) {
   let (x, y) = fixture.center(window);
   fixture.move_pointer(x, y);
   fixture.key(KEY_LEFTMETA, true);
   fixture.button(BTN_LEFT, true);
+  fixture.move_pointer(x + 12.0, y);
+  fixture.move_pointer(x, y);
 }
 
 fn close(one: RenderRect, other: RenderRect, slack: i32) -> bool {
@@ -343,6 +347,80 @@ fn the_glide_and_the_room_are_drawn_through_the_scene() {
     .position(|tile| *tile == (corner, true))
     .expect("the outline's corner");
   assert!(outline_at < lifted);
+  fixture.button(BTN_LEFT, false);
+  fixture.key(KEY_LEFTMETA, false);
+}
+
+#[test]
+fn a_tile_is_held_in_place_until_the_pointer_snaps_it_off() {
+  // A move the client asked for, as Firefox does on the first motion
+  // after a press in its tab bar: the button was pressed on the window.
+  let (mut fixture, [alpha, bravo, charlie]) = three_windows();
+  let home = place(&fixture, alpha);
+  let (x, y) = fixture.center(alpha);
+  fixture.move_pointer(x, y);
+  fixture.button(BTN_LEFT, true);
+  fixture.frontend.compositor_mut().begin_move_window(alpha);
+  fixture.process();
+  assert!(matches!(
+    fixture.frontend.drag,
+    Some(DragState::Move { source, .. }) if source == alpha
+  ));
+  // A hand's wobble below the threshold: nothing lifts or moves.
+  fixture.move_pointer(x + 3.0, y + 2.0);
+  fixture.move_pointer(x - 6.0, y + 5.0);
+  assert!(fixture.frontend.drag_effects.lift.is_none());
+  assert!(fixture.frontend.drag_draws().is_empty());
+  fixture.button(BTN_LEFT, false);
+  assert!(fixture.frontend.drag.is_none());
+  assert!(!fixture.frontend.drag_effects.active());
+  assert_eq!(fixture.tiles(), [alpha, bravo, charlie]);
+  assert_eq!(place(&fixture, alpha), home);
+
+  // Past the threshold it lifts, grabbed where the button went down.
+  let mut now = Instant::now();
+  fixture.move_pointer(x, y);
+  fixture.button(BTN_LEFT, true);
+  fixture.frontend.compositor_mut().begin_move_window(alpha);
+  fixture.process();
+  fixture.move_pointer(x + 6.0, y);
+  assert!(fixture.frontend.drag_effects.lift.is_none());
+  fixture.move_pointer(x + 10.0, y);
+  let lift = fixture.frontend.drag_effects.lift.expect("lifted");
+  assert_eq!(lift.window, alpha);
+  fixture.frontend.advance_drag_effects(now);
+  run(&mut fixture, &mut now, 400);
+  let draw = fixture.frontend.drag_draws()[&alpha];
+  assert!(draw.lifted);
+  let middle = f64::from(draw.to.x) + f64::from(draw.to.width) / 2.0;
+  assert!((middle - (x + 10.0)).abs() < 2.0, "{draw:?}");
+  fixture.button(BTN_LEFT, false);
+  assert!(fixture.frontend.drag.is_none());
+  assert_eq!(fixture.tiles(), [alpha, bravo, charlie]);
+}
+
+#[test]
+fn a_floating_window_follows_the_pointer_at_once() {
+  let mut fixture = Fixture::new(ShingleConfig::default());
+  fixture.window("alpha");
+  let [alpha] = fixture.tiles()[..] else {
+    panic!("one window");
+  };
+  let reply = fixture.ipc(&format!(
+    concat!(
+      r#"{{"method":"window-rules/configure-view","data":{{"id":{},"#,
+      r#""geometry":{{"x":100,"y":100,"width":300,"height":200}}}}}}"#
+    ),
+    alpha.0
+  ));
+  assert_eq!(reply, r#"{"result":"ok"}"#);
+  fixture.process();
+  fixture.move_pointer(250.0, 200.0);
+  fixture.key(KEY_LEFTMETA, true);
+  fixture.button(BTN_LEFT, true);
+  assert!(fixture.frontend.drag_effects.lift.is_some());
+  fixture.move_pointer(253.0, 200.0);
+  assert_eq!(place(&fixture, alpha).x, 103);
   fixture.button(BTN_LEFT, false);
   fixture.key(KEY_LEFTMETA, false);
 }
